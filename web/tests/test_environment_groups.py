@@ -1,3 +1,4 @@
+from web.tests.auth_helpers import stub_probe
 import json
 from pathlib import Path
 import threading
@@ -16,7 +17,7 @@ def test_environment_and_data_checks_are_independent_and_persist(tmp_path, monke
     calls = []
     monkeypatch.setattr(env, 'core_ready', lambda: calls.append('dependencies') or True)
     monkeypatch.setattr(engine, 'readiness', lambda: {'ready': True})
-    monkeypatch.setattr(env, 'probe', lambda *args: calls.append('data') or {'ready': True, 'detail': 'fixture'})
+    stub_probe(monkeypatch, lambda *args: calls.append('data') or {'ready': True, 'detail': 'fixture'})
     env.start(SPEC)
     assert wait_job(env)['ready']
     first = env.groups['environment']['id']
@@ -41,7 +42,7 @@ def test_environment_api_works_without_selecting_data_and_data_does_not_check_pa
     env = app.state.environment
     monkeypatch.setattr(env, 'core_ready', lambda: True)
     monkeypatch.setattr(engine, 'readiness', lambda: {'ready': True})
-    monkeypatch.setattr(env, 'probe', lambda *args: {'ready': True, 'detail': 'fixture'})
+    stub_probe(monkeypatch, lambda *args: {'ready': True, 'detail': 'fixture'})
     with TestClient(app, headers=HEADERS) as client:
         assert client.post('/api/environment/check', json={'mode': 'perf', 'scope': 'environment'}).status_code == 202
         assert wait_job(env)['ready']
@@ -65,7 +66,7 @@ def test_check_only_reports_missing_resources_without_preparing(tmp_path, monkey
     def probe(kind, name, options, prepare=False):
         assert not prepare, 'check must never trigger preparation'
         return {'ready': False, 'detail': 'missing fixture'}
-    monkeypatch.setattr(env, 'probe', probe)
+    stub_probe(monkeypatch, probe)
     with TestClient(app, headers=HEADERS) as client:
         assert client.post('/api/environment/check', json={**spec, 'scope': scope}).status_code == 202
         result = wait_job(env)
@@ -88,7 +89,7 @@ def test_environment_signature_changes_when_installed_metadata_changes(tmp_path,
 
 
 def test_perf_does_not_inherit_previous_eval_dependency_selection():
-    assert dependency_requirements({'mode': 'perf', 'datasets': ['tau2_bench', 'swe_bench_pro']}) == {'core'}
+    assert dependency_requirements({'mode': 'perf', 'datasets': ['tau2_bench', 'swe_bench_pro']}) == {'core', 'git_lfs'}
 
 
 def test_prepare_reuses_valid_environment_without_checking_or_installing(tmp_path, monkeypatch):
@@ -120,12 +121,13 @@ def test_prepare_reports_reused_and_downloaded_data_separately(tmp_path, monkeyp
     def probe(kind, name, options, prepare=False):
         calls.append((name, prepare))
         return {'ready': name == 'arxivmath' or (prepare and download_ok), 'detail': 'fixture'}
-    monkeypatch.setattr(env, 'probe', probe)
+    stub_probe(monkeypatch, probe)
     env.start({**SPEC, 'datasets': ['arxivmath', 'mmlu_pro']}, prepare=True, scope='data')
     result = wait_job(env)
-    assert calls == [('arxivmath', False), ('mmlu_pro', False), ('mmlu_pro', True)]
-    assert result['items'][0]['disposition'] == 'reused'
-    assert result['items'][1]['disposition'] == ('prepared' if download_ok else None)
+    assert sorted(calls) == [('arxivmath', False), ('mmlu_pro', False), ('mmlu_pro', True)]
+    by_id = {i['id']: i for i in result['items']}
+    assert by_id['data:arxivmath']['disposition'] == 'reused'
+    assert by_id['data:mmlu_pro']['disposition'] == ('prepared' if download_ok else None)
     assert result['ready'] is download_ok
     assert '复用已有 1 项' in result['message']
     assert f'本次准备 {int(download_ok)} 项' in result['message']

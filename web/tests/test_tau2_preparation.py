@@ -1,3 +1,4 @@
+from web.tests.auth_helpers import stub_probe
 import builtins
 import json
 from pathlib import Path
@@ -78,7 +79,7 @@ def test_data_preparation_blocks_missing_tau2_without_install_or_download(tmp_pa
     def probe(kind, name, options, prepare=False):
         calls.append(prepare)
         return failure_details('ImportError: `tau2` not found. Please run `pip install ' + REQUIREMENT + '` to use τ²-bench.')
-    monkeypatch.setattr(env, 'probe', probe)
+    stub_probe(monkeypatch, probe)
     env.check_data({'mode': 'eval', 'datasets': ['tau2_bench'], 'options': {}}, prepare=True)
     assert calls == [False]
     item = env.current['items'][0]

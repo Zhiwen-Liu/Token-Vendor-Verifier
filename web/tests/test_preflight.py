@@ -1,3 +1,4 @@
+from web.tests.auth_helpers import stub_probe
 import json
 import threading
 import time
@@ -101,7 +102,7 @@ def test_preparation_downloads_only_missing_selected_resources_and_rechecks(tmp_
     def probe(kind, name, options, prepare=False):
         calls.append((kind, name, prepare))
         return {'ready': prepare, 'detail': '已下载' if prepare else '缺失'}
-    monkeypatch.setattr(env, 'probe', probe)
+    stub_probe(monkeypatch, probe)
     env.start(SPEC, prepare=True)
     assert wait_job(env)['ready']
     monkeypatch.setattr(engine, 'readiness', lambda: {'ready': True})
@@ -119,7 +120,7 @@ def test_environment_does_not_claim_ready_when_manual_component_missing(tmp_path
     env = Environment(tmp_path, threading.RLock(), lambda: False)
     monkeypatch.setattr(env, 'core_ready', lambda: True)
     monkeypatch.setattr('web.environment.inspect_component', lambda *args: {'ready': False, 'automatic': False, 'detail': 'fixture missing'})
-    monkeypatch.setattr(env, 'probe', lambda *args: {'ready': True, 'detail': '数据已缓存'})
+    stub_probe(monkeypatch, lambda *args: {'ready': True, 'detail': '数据已缓存'})
     env.start({**SPEC, 'datasets': ['live_code_bench']})
     result = wait_job(env)
     assert not result['ready']

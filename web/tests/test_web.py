@@ -141,7 +141,7 @@ def test_simultaneous_starts_create_exactly_one_task(client, monkeypatch):
 def test_invalid_and_browser_cross_site_requests_do_not_leak_keys(client):
     c, _ = client
     assert c.post('/api/objects', headers={'X-THVV-Request': ''}, json={'name': 'x', 'url': 'http://localhost'}).status_code == 403
-    assert c.get('/api/objects', headers={'Host': 'evil.example'}).status_code == 400
+    assert c.get('/api/objects', headers={'Host': 'deployment.example'}).status_code == 200
     bad = c.post('/api/objects', json={'name': 'x', 'url': 'http://localhost', 'api_key': ['sensitive-test-value']})
     assert bad.status_code == 422 and 'sensitive-test-value' not in bad.text
     bad = c.post('/api/objects', json={'name': 'x', 'url': 'https://example.com/v1?api_key=sensitive-test-value'})

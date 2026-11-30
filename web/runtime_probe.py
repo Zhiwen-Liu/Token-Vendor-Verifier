@@ -199,13 +199,7 @@ def main():
     options = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
     configure_downloads(os.environ)
     if command.startswith('check-'):
-        if command == 'check-data':
-            native = load_native()
-            ds_config = native.SUPPORTED_DATASETS.get(value, {})
-            if not ds_config.get('multimodal'):
-                offline()
-        else:
-            offline()
+        offline()
     try:
         if command.endswith('data'):
             result = load_data(value, options, prepare=command.startswith('prepare-'))

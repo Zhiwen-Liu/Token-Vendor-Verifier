@@ -16,7 +16,7 @@ from thvv.prepare_linux import runtime_env
 ROOT = Path(__file__).resolve().parents[1]
 BUCKETS = ['1k', '9k', '16k', '32k', '64k', '128k', '200k', '512k', '1m']
 PERF_ENV = {'buckets': 'BUCKETS', 'ladder': 'CONCURRENCY_LADDER', 'cooldown': 'BUCKET_COOLDOWN', 'success': 'SUCCESS_RATE_MIN', 'warmup': 'WARMUP_NUM', 'tokenizer': 'TOKENIZER'}
-EVAL_FLAGS = {'limit': '--limit', 'repeats': '--repeats', 'batch': '--eval_batch_size', 'judge-model': '--judge_model', 'judge-url': '--judge_base_url', 'sandbox': '--sandbox'}
+EVAL_FLAGS = {'limit': '--limit', 'repeats': '--repeats', 'batch': '--eval_batch_size', 'judge-model': '--judge_model', 'judge-url': '--judge_base_url', 'sandbox': '--sandbox', 'timeout': '--request_timeout'}
 
 
 _registry_cache = {'stamp': None, 'value': None}
@@ -132,7 +132,7 @@ def normalize_spec(data):
     allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', *PERF_ENV, *EVAL_FLAGS, *('n-' + b for b in BUCKETS)}
     if options.keys() - allowed:
         raise ValueError('包含未支持的测试参数')
-    for key in ['number', 'parallel', 'limit', 'repeats', 'batch', 'warmup', 'cooldown', *('n-' + b for b in BUCKETS)]:
+    for key in ['number', 'parallel', 'limit', 'repeats', 'batch', 'timeout', 'warmup', 'cooldown', *('n-' + b for b in BUCKETS)]:
         if key in options:
             if not options[key].isdigit() or int(options[key]) < (0 if key in ('warmup', 'cooldown') else 1):
                 raise ValueError(f'{key} 的数值无效')
@@ -169,17 +169,23 @@ def normalize_spec(data):
 
 def prepare_run(task, workspace, secrets):
     """Real source directories keep all native outputs inside this task's workspace."""
+    if workspace.is_symlink():
+        raise ValueError('任务工作目录不能是符号链接')
     for mode in ('perf', 'eval'):
         dest = workspace / mode
-        dest.mkdir(parents=True)
-        shutil.copytree(ROOT / 'thvv' / mode / 'scripts', dest / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+        if dest.is_symlink():
+            raise ValueError('任务工作目录无效')
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(ROOT / 'thvv' / mode / 'scripts', dest / 'scripts', ignore=shutil.ignore_patterns('__pycache__'), dirs_exist_ok=True)
         shutil.copy2(ROOT / 'thvv' / mode / 'run.sh', dest / 'run.sh')
         shutil.copy2(ROOT / 'thvv' / mode / 'requirements.txt', dest / 'requirements.txt')
         for name in ('datasets', 'datasets_clean', 'references'):
             source = ROOT / 'thvv' / mode / name
             if source.exists():
-                (dest / name).symlink_to(source, target_is_directory=True)
-    (workspace / 'configs').mkdir()
+                link = dest / name
+                if not link.exists() and not link.is_symlink():
+                    link.symlink_to(source, target_is_directory=True)
+    (workspace / 'configs').mkdir(exist_ok=True)
     # No .env is copied: the selected endpoint must not be overridden by a global .env.
     env = engine_env()
     spec, obj = task['spec'], task['object']

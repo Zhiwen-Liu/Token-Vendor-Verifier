@@ -20,3 +20,8 @@ class AuthenticatedClient(TestClient):
         response = client.post('/api/auth/login', headers=HEADERS, json={'username': 'admin', 'password': PASSWORD})
         assert response.status_code == 200, response.text
         return client
+
+
+def stub_probe(monkeypatch, probe):
+    from web.environment import WorkerContext
+    monkeypatch.setattr(WorkerContext, 'probe', lambda self, *args, **kwargs: probe(*args, **kwargs))

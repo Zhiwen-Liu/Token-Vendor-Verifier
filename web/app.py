@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
 import html
@@ -93,6 +93,10 @@ class EnvironmentInput(BaseModel):
     scope: Literal['environment', 'data'] = 'environment'
 
 
+class EngineVersionInput(EnvironmentInput):
+    version: Literal['1.9.0', '1.9.1']
+
+
 class CleanupInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     plan_id: str
@@ -145,6 +149,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript('''
         PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS console_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,url TEXT NOT NULL,secret TEXT NOT NULL,updated TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,payload TEXT NOT NULL,secrets TEXT NOT NULL,status TEXT NOT NULL,created TEXT NOT NULL,started TEXT,finished TEXT,error TEXT,exit_code INTEGER);
         CREATE TABLE IF NOT EXISTS baselines(model TEXT NOT NULL,dataset TEXT NOT NULL,score REAL NOT NULL,source TEXT NOT NULL DEFAULT 'manual',updated TEXT NOT NULL,PRIMARY KEY(model,dataset));
@@ -178,16 +183,39 @@ class Store:
             row['secrets'] = self.decrypt(secret)
         return row
 
-    def snapshot_baselines(self, label):
+    def _snapshot_baselines(self, label):
+        eval_data = json.dumps([dict(r) for r in self.db.execute('SELECT * FROM baselines')])
+        perf_data = json.dumps([dict(r) for r in self.db.execute('SELECT * FROM perf_baselines')])
+        self.db.execute('INSERT INTO baseline_snapshots(created_at,label,eval_data,perf_data) VALUES(?,?,?,?)',
+                        (now(), label, eval_data, perf_data))
+        self.db.execute('DELETE FROM baseline_snapshots WHERE id NOT IN '
+                        '(SELECT id FROM baseline_snapshots ORDER BY id DESC LIMIT 200)')
+
+    @contextmanager
+    def baseline_change(self, label):
+        # The snapshot and the whole user operation commit or roll back together.
         with self.lock, self.db:
-            eval_data = json.dumps([dict(r) for r in self.db.execute(
-                'SELECT model,dataset,score,source,updated FROM baselines').fetchall()])
-            perf_data = json.dumps([dict(r) for r in self.db.execute(
-                'SELECT model,scenario,metric,value,source,updated FROM perf_baselines').fetchall()])
-            self.db.execute('INSERT INTO baseline_snapshots(created_at,label,eval_data,perf_data) VALUES(?,?,?,?)',
-                            (now(), label, eval_data, perf_data))
-            self.db.execute('DELETE FROM baseline_snapshots WHERE id NOT IN '
-                            '(SELECT id FROM baseline_snapshots ORDER BY id DESC LIMIT 200)')
+            self._snapshot_baselines(label)
+            yield self.db
+
+    def snapshot_baselines(self, label):
+        with self.baseline_change(label):
+            pass
+
+    def initialize_baselines(self, seed_path):
+        with self.lock, self.db:
+            if self.db.execute("SELECT 1 FROM console_settings WHERE key='baseline_initialized'").fetchone():
+                return
+            # Existing rows/snapshots indicate an older installation, including a
+            # deliberate empty state after deletion or rollback.
+            existing = self.db.execute('SELECT 1 FROM baselines LIMIT 1').fetchone()
+            history = self.db.execute('SELECT 1 FROM baseline_snapshots LIMIT 1').fetchone()
+            if not existing and not history and seed_path.is_file():
+                for row in json.loads(seed_path.read_text()).get('rows', []):
+                    for model, score in row.get('scores', {}).items():
+                        self.db.execute('INSERT OR IGNORE INTO baselines VALUES(?,?,?,?,?)',
+                                        (model, row['dataset_id'], score, 'seed', now()))
+            self.db.execute("INSERT INTO console_settings VALUES('baseline_initialized','1')")
 
     def rollback_baselines(self, snapshot_id):
         with self.lock, self.db:
@@ -265,6 +293,7 @@ class Runner:
         self.store, self.jobs = store, queue.Queue()
         self.stop_event = threading.Event()
         self.cancel_event = threading.Event()
+        self.control_lock = threading.RLock()
         self.process = None
         self.current_task_id = None
         self.paused = False
@@ -308,20 +337,27 @@ class Runner:
             self.run(task_id)
 
     def run(self, task_id):
-        task = self.store.task(task_id, private=True)
+        with self.control_lock:
+            claimed = self.store.execute("UPDATE tasks SET status='running',started=?,finished=NULL,error='',exit_code=NULL WHERE id=? AND status='queued'", (now(), task_id))
+            if claimed.rowcount != 1:
+                return
+            task = self.store.task(task_id, private=True)
+            self.current_task_id = task_id
+            self.cancel_event.clear()
         folder = self.store.directory / 'tasks' / task_id
         workspace = folder / 'work'
         is_resume = workspace.exists() and (workspace / 'eval').exists()
         folder.mkdir(parents=True, exist_ok=True)
-        self.current_task_id = task_id
-        self.cancel_event.clear()
-        self.store.execute("UPDATE tasks SET status='running',started=? WHERE id=?", (now(), task_id))
         status, error, code = 'failed', '', None
         try:
             cmd, env = engine.prepare_run(task, workspace, task['secrets'])
             if is_resume and task['spec']['mode'] == 'eval':
-                results_dir = str(workspace / 'eval' / 'results')
-                cmd.extend(['--use-cache', results_dir])
+                result_root = workspace / 'eval' / 'results'
+                runs = [p for p in result_root.iterdir() if p.is_dir()] if result_root.is_dir() else []
+                if len(runs) > 1:
+                    raise ValueError('存在多个结果目录，无法确认续跑缓存，请重放任务')
+                if runs:
+                    cmd.extend(['--use_cache', str(runs[0])])
             retry_of = task.get('retry_of')
             if retry_of:
                 src_eval = self.store.directory / 'tasks' / retry_of / 'artifacts' / 'eval'
@@ -334,13 +370,17 @@ class Runner:
                             if ds_dir.is_dir() and (ds_dir / 'predictions').is_dir():
                                 shutil.copytree(ds_dir, cache_root / ds_dir.name, dirs_exist_ok=True)
                 if cache_root.is_dir() and any(cache_root.iterdir()):
-                    cmd.extend(['--use-cache', str(cache_root)])
+                    cmd.extend(['--use_cache', str(cache_root)])
             from thvv.prepare_linux import runtime_env
             env = runtime_env(env, self.store.directory)
             with (folder / 'run.log').open('a' if is_resume else 'w') as log:
                 if is_resume:
                     log.write('\n\n--- 续跑恢复 ---\n\n')
-                self.process = subprocess.Popen(cmd, cwd=workspace, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True)
+                with self.control_lock:
+                    if self.cancel_event.is_set() or self.stop_event.is_set():
+                        status, error = 'interrupted', '任务已取消或服务已关闭'
+                        return
+                    self.process = subprocess.Popen(cmd, cwd=workspace, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True)
                 for line in self.process.stdout:
                     log.write(redact(line, task['secrets']))
                     log.flush()
@@ -358,32 +398,31 @@ class Runner:
         except Exception as exc:
             error = redact(str(exc), task['secrets'])
         finally:
-            interrupted = self.stop_event.is_set() or self.cancel_event.is_set()
             if status == 'succeeded':
                 shutil.rmtree(workspace, ignore_errors=True)
-            self.process = None
-            self.current_task_id = None
-            self.store.execute('UPDATE tasks SET status=?,finished=?,error=?,exit_code=? WHERE id=?', (status, now(), error, code, task_id))
+            with self.control_lock:
+                self.process = None
+                self.current_task_id = None
+                self.paused = False
+                self.store.execute('UPDATE tasks SET status=?,finished=?,error=?,exit_code=? WHERE id=?', (status, now(), error, code, task_id))
 
     def stop_task(self, task_id):
-        if self.current_task_id == task_id and self.process and self.process.poll() is None:
-            if self.paused:
-                try:
-                    os.killpg(self.process.pid, signal.SIGCONT)
-                except (OSError, ProcessLookupError):
-                    pass
+        with self.control_lock:
+            if self.current_task_id == task_id:
+                self.cancel_event.set()
+                if self.process and self.process.poll() is None:
+                    try:
+                        if self.paused:
+                            os.killpg(self.process.pid, signal.SIGCONT)
+                        os.killpg(self.process.pid, signal.SIGTERM)
+                    except (OSError, ProcessLookupError):
+                        pass
                 self.paused = False
-            self.cancel_event.set()
-            try:
-                os.killpg(self.process.pid, signal.SIGTERM)
-            except (OSError, ProcessLookupError):
-                pass
-            return True
-        rows = self.store.rows("SELECT id FROM tasks WHERE id=? AND status='queued'", (task_id,))
-        if rows:
-            self.store.execute("UPDATE tasks SET status='interrupted',finished=?,error='任务已被用户取消' WHERE id=?", (now(), task_id))
-            return True
-        return False
+                return True
+            changed = self.store.execute(
+                "UPDATE tasks SET status='interrupted',finished=?,error='任务已被用户取消' WHERE id=? AND status='queued'",
+                (now(), task_id))
+            return changed.rowcount == 1
 
     def pause_task(self, task_id):
         if self.current_task_id != task_id or not self.process or self.process.poll() is not None:
@@ -418,7 +457,9 @@ class Runner:
         workspace = folder / 'work'
         if not workspace.exists():
             return False
-        self.store.execute("UPDATE tasks SET status='queued',error='' WHERE id=?", (task_id,))
+        changed = self.store.execute("UPDATE tasks SET status='queued',error='',finished=NULL,exit_code=NULL WHERE id=? AND status='interrupted'", (task_id,))
+        if changed.rowcount != 1:
+            return False
         self.jobs.put(task_id)
         return True
 
@@ -433,15 +474,7 @@ def create_app(data_dir=None, run_jobs=True):
     operation_gate = threading.RLock()
     environment = Environment(store.directory, operation_gate, lambda: bool(store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")))
 
-    if not store.rows('SELECT 1 FROM baselines LIMIT 1'):
-        seed_path = Path(__file__).parent / 'static' / 'baseline.json'
-        if seed_path.exists():
-            seed = json.loads(seed_path.read_text())
-            seed_time = datetime.now(timezone.utc).isoformat()
-            for row in seed.get('rows', []):
-                for model, score in row.get('scores', {}).items():
-                    store.execute('INSERT OR IGNORE INTO baselines VALUES(?,?,?,?,?)',
-                                  (model, row['dataset_id'], score, 'seed', seed_time))
+    store.initialize_baselines(Path(__file__).parent / 'static' / 'baseline.json')
 
     @asynccontextmanager
     async def lifespan(app):
@@ -516,7 +549,7 @@ def create_app(data_dir=None, run_jobs=True):
     @app.get('/api/meta')
     def meta():
         datasets, excluded = engine.registry()
-        return {'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '6e7a150', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS}
+        return {'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '6e7a150', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
 
     @app.get('/api/objects')
     def objects():
@@ -608,6 +641,13 @@ def create_app(data_dir=None, run_jobs=True):
     def prepare_environment(data: EnvironmentInput):
         return environment.start(environment_spec(data), prepare=True, scope=data.scope)
 
+    @app.post('/api/environment/evalscope', status_code=202)
+    def prepare_evalscope(data: EngineVersionInput):
+        if data.scope != 'environment':
+            raise HTTPException(422, '版本准备属于运行环境')
+        spec = environment_spec(EnvironmentInput(**data.model_dump(exclude={'version'})))
+        return environment.start(spec, prepare=True, scope='environment', evalscope_version=data.version)
+
     @app.post('/api/environment/stop')
     def stop_environment():
         return environment.stop()
@@ -654,21 +694,7 @@ def create_app(data_dir=None, run_jobs=True):
                     pids.append((worker.process.pid, key))
         return collect_all(active_pids=pids)
 
-    def enqueue(data, source=None, retry_of=None):
-        # A preparation cannot start between preflight validation and task creation.
-        with operation_gate:
-            return enqueue_checked(data, source, retry_of=retry_of)
-
-    def enqueue_checked(data, source=None, retry_of=None):
-        active = store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")
-        if active:
-            raise HTTPException(409, '已有测试任务正在进行（' + active[0]['id'][:8] + '），请等待结束后再开始测试')
-        spec = engine.normalize_spec(data.model_dump())
-        obj, secrets = resolve_object(spec['object_id'], source)
-        if data.judge_api_key is not None:
-            secrets['judge_api_key'] = data.judge_api_key
-        if any(any(ord(c) < 32 for c in v) for v in secrets.values()):
-            raise ValueError('密钥不能包含控制字符')
+    def validate_start(spec, obj, secrets):
         needs_judge = engine.requires_judge(spec)
         if needs_judge and not secrets.get('judge_api_key', '').strip():
             raise ValueError('所选数据集需要裁判模型 API 密钥')
@@ -686,6 +712,23 @@ def create_app(data_dir=None, run_jobs=True):
             judge = judge_check(spec['options'], secrets['judge_api_key'])
             if not judge['ready']:
                 raise HTTPException(409, '裁判模型连通性检查失败，任务未启动：' + judge['message'])
+
+    def enqueue(data, source=None, retry_of=None):
+        # A preparation cannot start between preflight validation and task creation.
+        with operation_gate:
+            return enqueue_checked(data, source, retry_of=retry_of)
+
+    def enqueue_checked(data, source=None, retry_of=None):
+        active = store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")
+        if active:
+            raise HTTPException(409, '已有测试任务正在进行（' + active[0]['id'][:8] + '），请等待结束后再开始测试')
+        spec = engine.normalize_spec(data.model_dump())
+        obj, secrets = resolve_object(spec['object_id'], source)
+        if data.judge_api_key is not None:
+            secrets['judge_api_key'] = data.judge_api_key
+        if any(any(ord(c) < 32 for c in v) for v in secrets.values()):
+            raise ValueError('密钥不能包含控制字符')
+        validate_start(spec, obj, secrets)
         task_id = uuid.uuid4().hex
         payload = {'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
                    'retry_of': retry_of, 'framework_commit': '6e7a150'}
@@ -704,7 +747,7 @@ def create_app(data_dir=None, run_jobs=True):
 
     def retryable_failed(task, folder):
         """A succeeded eval task keeps predictions and has skipped samples."""
-        if task['status'] != 'succeeded' or task['spec']['mode'] != 'eval':
+        if task['status'] != 'succeeded' or task.get('spec', {}).get('mode') != 'eval':
             return False
         eval_dir = folder / 'artifacts' / 'eval'
         if not eval_dir.is_dir() or not any(eval_dir.rglob('predictions')):
@@ -742,7 +785,7 @@ def create_app(data_dir=None, run_jobs=True):
             if task['status'] in ('queued', 'running'):
                 task['progress'] = task_progress(task, store.directory / 'tasks' / task['id'])
             task['paused'] = runner.paused and runner.current_task_id == task['id']
-            task['can_continue'] = task['status'] == 'interrupted' and (store.directory / 'tasks' / task['id'] / 'work').exists()
+            task['can_continue'] = task['status'] == 'interrupted' and task.get('spec', {}).get('mode') == 'eval' and (store.directory / 'tasks' / task['id'] / 'work').exists()
             task['can_retry_failed'] = retryable_failed(task, store.directory / 'tasks' / task['id'])
             result.append(task)
         return result
@@ -757,7 +800,7 @@ def create_app(data_dir=None, run_jobs=True):
         folder = task_folder(task_id)
         task['progress'] = task_progress(task, folder)
         task['paused'] = runner.paused and runner.current_task_id == task_id
-        task['can_continue'] = task['status'] == 'interrupted' and (folder / 'work').exists()
+        task['can_continue'] = task['status'] == 'interrupted' and task.get('spec', {}).get('mode') == 'eval' and (folder / 'work').exists()
         task['can_retry_failed'] = retryable_failed(task, folder)
         root = folder / 'artifacts'
         task['artifacts'] = [{'path': str(p.relative_to(root)), 'size': p.stat().st_size} for p in sorted(root.rglob('*')) if p.is_file()]
@@ -790,12 +833,14 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.delete('/api/tasks/{task_id}')
     def delete_task(task_id: str):
-        task = store.task(task_id)
-        if task['status'] in ('queued', 'running'):
-            raise HTTPException(409, '任务仍在运行，结束后可删除')
-        shutil.rmtree(task_folder(task_id), ignore_errors=False) if task_folder(task_id).exists() else None
-        store.execute('DELETE FROM tasks WHERE id=?', (task_id,))
-        return {'deleted': True}
+        with operation_gate:
+            task = store.task(task_id)
+            if task['status'] in ('queued', 'running'):
+                raise HTTPException(409, '任务仍在运行，结束后可删除')
+            shutil.rmtree(task_folder(task_id), ignore_errors=False) if task_folder(task_id).exists() else None
+            store.execute('DELETE FROM tasks WHERE id=?', (task_id,))
+            return {'deleted': True}
+
 
     @app.post('/api/tasks/{task_id}/stop')
     def stop_task(task_id: str):
@@ -826,15 +871,23 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.post('/api/tasks/{task_id}/continue')
     def continue_task(task_id: str):
-        task = store.task(task_id)
-        if task['status'] != 'interrupted':
-            raise HTTPException(409, '只有已中断的任务可以继续')
-        folder = store.directory / 'tasks' / task_id / 'work'
-        if not folder.exists():
-            raise HTTPException(409, '任务工作目录已被清理，无法续跑，请使用重放')
-        if runner.resume_interrupted(task_id):
-            return {'continued': True}
-        raise HTTPException(409, '未能恢复任务')
+        with operation_gate:
+            active = store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")
+            if active:
+                raise HTTPException(409, '已有测试任务正在进行，请等待结束后再继续')
+            task = store.task(task_id, private=True)
+            if task['status'] != 'interrupted':
+                raise HTTPException(409, '只有已中断的任务可以继续')
+            if task['spec']['mode'] != 'eval':
+                raise HTTPException(409, '框架性能压测不支持缓存续跑，请使用重放')
+            folder = store.directory / 'tasks' / task_id / 'work'
+            if not folder.exists():
+                raise HTTPException(409, '任务工作目录已被清理，无法续跑，请使用重放')
+            spec = engine.normalize_spec(task['spec'])
+            validate_start(spec, task['object'], task['secrets'])
+            if runner.resume_interrupted(task_id):
+                return {'continued': True}
+            raise HTTPException(409, '未能恢复任务')
 
     @app.get('/api/baselines')
     def list_baselines():
@@ -858,15 +911,14 @@ def create_app(data_dir=None, run_jobs=True):
         by_dataset = {}
         for r in rows:
             by_dataset.setdefault(r['dataset'], {})[r['model']] = r['score']
-        return {'rows': [{'dataset_id': ds, 'scores': scores, 'tolerance': '±2-4%'}
+        return {'rows': [{'dataset_id': ds, 'scores': scores}
                          for ds, scores in by_dataset.items()]}
 
     @app.post('/api/baselines', status_code=201)
     def upsert_baseline(data: BaselineEntry):
-        store.snapshot_baselines('手动录入')
-        now = datetime.now(timezone.utc).isoformat()
-        store.execute('INSERT OR REPLACE INTO baselines VALUES(?,?,?,?,?)',
-                      (data.model.strip(), data.dataset.strip(), data.score, 'manual', now))
+        with store.baseline_change('手动录入') as db:
+            db.execute('INSERT OR REPLACE INTO baselines VALUES(?,?,?,?,?)',
+                       (data.model.strip(), data.dataset.strip(), data.score, 'manual', now()))
         return {'ok': True}
 
     @app.post('/api/baselines/import')
@@ -907,17 +959,21 @@ def create_app(data_dir=None, run_jobs=True):
                     perf_entries.append((model_name, scenario, metric, round(float(perf[metric]), 4), source, now))
         if not eval_entries and not perf_entries:
             raise HTTPException(409, '该任务无可导入的结果')
-        store.snapshot_baselines(f'任务导入: {data.task_id[:8]}')
-        for e in eval_entries:
-            store.execute('INSERT OR REPLACE INTO baselines VALUES(?,?,?,?,?)', e)
-        for e in perf_entries:
-            store.execute('INSERT OR REPLACE INTO perf_baselines VALUES(?,?,?,?,?,?)', e)
+        with store.baseline_change(f'任务导入: {data.task_id[:8]}') as db:
+            db.executemany('INSERT OR REPLACE INTO baselines VALUES(?,?,?,?,?)', eval_entries)
+            db.executemany('INSERT OR REPLACE INTO perf_baselines VALUES(?,?,?,?,?,?)', perf_entries)
         return {'imported': len(eval_entries), 'perf_imported': len(perf_entries), 'model': model_name}
 
-    @app.delete('/api/baselines/{model}/{dataset}')
+    @app.delete('/api/baselines')
     def delete_baseline(model: str, dataset: str):
-        store.snapshot_baselines('删除基线')
-        store.execute('DELETE FROM baselines WHERE model=? AND dataset=?', (model, dataset))
+        with store.baseline_change('删除基线') as db:
+            db.execute('DELETE FROM baselines WHERE model=? AND dataset=?', (model, dataset))
+        return {'ok': True}
+
+    @app.delete('/api/baselines/rows')
+    def delete_baseline_row(dataset: str):
+        with store.baseline_change('删除效果基线整行') as db:
+            db.execute('DELETE FROM baselines WHERE dataset=?', (dataset,))
         return {'ok': True}
 
     @app.get('/api/perf-baselines')
@@ -930,16 +986,21 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.post('/api/perf-baselines', status_code=201)
     def upsert_perf_baseline(data: PerfBaselineEntry):
-        store.snapshot_baselines('手动录入性能基线')
-        ts = datetime.now(timezone.utc).isoformat()
-        store.execute('INSERT OR REPLACE INTO perf_baselines VALUES(?,?,?,?,?,?)',
-                      (data.model.strip(), data.scenario.strip(), data.metric.strip(), data.value, 'manual', ts))
+        with store.baseline_change('手动录入性能基线') as db:
+            db.execute('INSERT OR REPLACE INTO perf_baselines VALUES(?,?,?,?,?,?)',
+                       (data.model.strip(), data.scenario.strip(), data.metric.strip(), data.value, 'manual', now()))
         return {'ok': True}
 
-    @app.delete('/api/perf-baselines/{model}/{scenario}/{metric}')
+    @app.delete('/api/perf-baselines')
     def delete_perf_baseline(model: str, scenario: str, metric: str):
-        store.snapshot_baselines('删除性能基线')
-        store.execute('DELETE FROM perf_baselines WHERE model=? AND scenario=? AND metric=?', (model, scenario, metric))
+        with store.baseline_change('删除性能基线') as db:
+            db.execute('DELETE FROM perf_baselines WHERE model=? AND scenario=? AND metric=?', (model, scenario, metric))
+        return {'ok': True}
+
+    @app.delete('/api/perf-baselines/rows')
+    def delete_perf_baseline_row(model: str, scenario: str):
+        with store.baseline_change('删除性能基线整行') as db:
+            db.execute('DELETE FROM perf_baselines WHERE model=? AND scenario=?', (model, scenario))
         return {'ok': True}
 
     @app.get('/api/baselines/snapshots')

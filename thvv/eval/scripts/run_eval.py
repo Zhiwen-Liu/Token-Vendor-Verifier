@@ -662,14 +662,19 @@ def build_eval_command(args, dataset_key, run_dir=None, *, use_cached_tau2=True)
 
     output_dir = args.output_dir or get_result_dir(args.provider, args.model_name, dataset_key, run_dir)
 
-    # use_cache 支持传 run 根目录：当 <cache>/<数据集label>/predictions 存在时，
+    # use_cache 支持传 run 根目录：当 <cache>/<数据集key>/predictions 存在时，
     # 就地续跑该数据集目录（work-dir 与 use-cache 同目录，evalscope 原地恢复）。
     use_cache_arg = args.use_cache
     if use_cache_arg:
-        per_ds_cache = os.path.join(use_cache_arg, ds_config['label'])
+        per_ds_cache = os.path.join(use_cache_arg, dataset_key)
         if os.path.isdir(os.path.join(per_ds_cache, 'predictions')):
             output_dir = per_ds_cache
             use_cache_arg = per_ds_cache
+        elif os.path.isdir(os.path.join(use_cache_arg, 'predictions')):
+            output_dir = use_cache_arg
+        else:
+            # This dataset has not started yet; do not point it at another dataset's cache.
+            use_cache_arg = None
 
     cmd = _evalscope_launcher() + [
         'eval',
@@ -686,7 +691,9 @@ def build_eval_command(args, dataset_key, run_dir=None, *, use_cached_tau2=True)
         cmd.append('--ignore-errors')
 
     # generation_config
-    gen_config = {"max_tokens": max_tokens, "timeout": 1800}
+    gen_config = {"max_tokens": max_tokens}
+    if args.request_timeout is not None:
+        gen_config['timeout'] = args.request_timeout
     if temperature is not None:
         gen_config["temperature"] = float(temperature)
     if args.top_p is not None:
@@ -1283,6 +1290,7 @@ def parse_args():
     parser.add_argument('--eval_batch_size', default=None, type=int, help='并发数')
     parser.add_argument('--repeats', default=None, type=int, help='重复次数/pass@k')
     parser.add_argument('--limit', default=None, type=int, help='最多跑多少条')
+    parser.add_argument('--request_timeout', type=int, default=None, help='覆盖单次请求超时（秒）；留空沿用框架/SDK 默认')
     parser.add_argument('--max_tokens', default=None, type=int, help='最大输出 token 数')
     parser.add_argument('--provider_override', default=os.environ.get('PROVIDER_OVERRIDE', ''),
                         type=str, help='供应商路由覆盖（注入 X-Provider-Override 请求头），留空不注入')
@@ -1344,7 +1352,10 @@ def parse_args():
     parser.add_argument('--output_dir', default=None, type=str, help='输出目录')
     parser.add_argument('--debug', action='store_true', help='开启 debug 模式')
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.request_timeout is not None and args.request_timeout <= 0:
+        parser.error('--request_timeout 必须大于 0')
+    return args
 
 
 # ---------------------------------------------------------------------------
@@ -1387,6 +1398,8 @@ def main():
     # 保证 eval_summary / all_eval_summary / tar.gz / HTML 可被单一 run 目录圈定，
     # 避免 eval/results/*/*/eval_summary.json 捞到其他历史 run 的结果。
     run_dir = args.output_dir or make_run_dir(args.provider, args.model_name)
+    if args.use_cache and not args.output_dir and os.path.isdir(args.use_cache):
+        run_dir = os.path.abspath(args.use_cache)
 
     # 确定结果根目录（run 目录本身，即所有产物的共同父目录）
     scripts_dir = os.path.dirname(os.path.abspath(__file__))

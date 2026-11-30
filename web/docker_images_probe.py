@@ -133,11 +133,13 @@ def main():
 
     from thvv.perf.scripts.setup_tokenizer import configure_downloads
     configure_downloads(os.environ)
+    from web.runtime_probe import offline, OfflineCacheMiss
+    offline()
 
     try:
         images = collect_images(dataset_name, options)
         result = {'ready': True, 'images': images}
-    except Exception as exc:
+    except (Exception, OfflineCacheMiss) as exc:
         result = {'ready': False, 'images': [], 'error': f'{type(exc).__name__}: {exc}'}
 
     Path(output_path).write_text(json.dumps(result, ensure_ascii=False))

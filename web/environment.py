@@ -136,6 +136,8 @@ def dependency_requirements(spec):
                        ('requires_swebench', 'swebench'), ('requires_ms_enclave', 'ms_enclave')]:
         if any(d.get(flag) for d in chosen):
             required.add(name)
+    if 'tvbench' in datasets:
+        required.add('evalscope>=1.9.1')
     if 'tau2_bench' in datasets:
         required.add('tau2')
     if 'msr_vtt' in datasets:
@@ -280,15 +282,37 @@ class Environment:
         env = engine.engine_env(self.directory.parent)
         return all(inspect_component(component, env)['ready'] for component in sorted(required))
 
-    def start(self, spec, prepare=False, scope='environment'):
+    def version_policy(self):
+        path = self.directory / 'evalscope-version.json'
+        if path.is_file():
+            version = json.loads(path.read_text()).get('version')
+            if version in ('1.9.0', '1.9.1'):
+                return version
+        return '1.9.0'
+
+    def engine_requirements(self):
+        source = engine.ROOT / 'web/engine-requirements.txt'
+        if self.version_policy() == '1.9.0':
+            return 'web/engine-requirements.txt'
+        content = re.sub(r'(?m)^evalscope\[perf\]==1\.9\.0$', 'evalscope[perf]==1.9.1', source.read_text())
+        path = self.directory / 'engine-requirements.txt'
+        path.write_text(content)
+        return str(path)
+
+    def start(self, spec, prepare=False, scope='environment', evalscope_version=None):
         with self.gate, self.lock:
+            if evalscope_version is not None:
+                if evalscope_version not in ('1.9.0', '1.9.1') or scope != 'environment' or not prepare:
+                    raise ValueError('无效的版本准备请求')
+                if evalscope_version == '1.9.1' and (spec['mode'] != 'eval' or 'tvbench' not in spec['datasets']):
+                    raise ValueError('请先选择 TVBench，再显式升级')
             if scope not in self.groups:
                 raise ValueError('未知准备范围')
             if self.busy():
                 raise ValueError('环境检查或准备正在进行，请等待结束')
             if prepare and self.tasks_active():
                 raise ValueError('请等当前测试任务结束后再准备环境，避免安装过程影响正在运行的测试')
-            if prepare and scope == 'environment' and self.readiness(spec)['environment'] and self.system_ready(spec):
+            if not evalscope_version and prepare and scope == 'environment' and self.readiness(spec)['environment'] and self.system_ready(spec):
                 # A valid dependency check authorizes reuse, not another installation.
                 self.current = copy.deepcopy(self.groups[scope])
                 now = time.time()
@@ -300,11 +324,18 @@ class Environment:
                 self.groups[scope] = self.current
                 self.persist()
                 return self.snapshot()
+            if evalscope_version is not None:
+                policy = self.directory / 'evalscope-version.json'
+                policy.write_text(json.dumps({'version': evalscope_version}))
+                self.groups['environment'] = None
+                self.groups['data'] = None
             job_id = uuid.uuid4().hex
             prior_items = {}
             if prepare:
                 prior = self.groups.get(scope)
-                if prior and prior.get('status') == 'completed':
+                if (scope == 'environment' and prior and prior.get('status') == 'completed'
+                        and prior.get('stamp') == dependency_stamp()
+                        and prior.get('fingerprint') == fingerprint(spec)):
                     prior_items = {i['id']: i for i in prior.get('items', []) if i.get('state') == 'ready'}
             self.current = {'id': job_id, 'status': 'running', 'action': 'prepare' if prepare else 'check',
                             'scope': scope, 'requirements': sorted(dependency_requirements(spec)),
@@ -387,7 +418,7 @@ class Environment:
         """If preparing and this item was ready in the prior check, reuse it directly."""
         with self.lock:
             prior = self.current.get('prior_ready', {}).get(key)
-        if not prior:
+        if not prior or self.current.get('scope') == 'data':
             return False
         prior_copy = {**prior, 'disposition': 'reused', 'started': time.time(), 'elapsed_seconds': 0}
         with self.lock:
@@ -446,13 +477,13 @@ class Environment:
                     return False
                 self.stopping.wait(.2)
 
-    def core_ready(self, evalscope_min=None):
+    def core_ready(self):
         if not engine.readiness()['ready']:
             self.core_report = {}
             return False
         args = ['core']
-        if evalscope_min:
-            args.append(evalscope_min)
+        if self.version_policy() != '1.9.0':
+            args.append(self.version_policy())
         self.core_report = self.dependency_report(*args)
         return self.core_report['ready'] and self.command([str(engine.engine_python()), '-m', 'pip', 'check'], timeout=30)
 
@@ -480,7 +511,7 @@ class Environment:
             self.item(key, name, 'preparing', '正在安装框架要求的可选依赖', True)
             # The same pinned source tag, without cloning the current default branch first.
             source = 'https://github.com/sierra-research/tau2-bench/archive/refs/tags/v0.2.0.zip' if module == 'tau2' else requirement
-            installed = self.command([str(engine.engine_python()), '-m', 'pip', 'install', '-r', 'web/engine-requirements.txt', source], timeout=600)
+            installed = self.command([str(engine.engine_python()), '-m', 'pip', 'install', '-r', self.engine_requirements(), source], timeout=600)
             report = self.dependency_report('optional', requirement, module)
             ok = installed and report['ready']
         self.item(key, name, 'ready' if ok else 'missing', '版本与组件加载检查通过' if ok else '组件缺失、版本不符或加载失败，在运行环境中点击“准备缺失项”修复。', True,
@@ -540,35 +571,28 @@ class Environment:
                       versions=[{'name': 'Git LFS', 'required': '已安装', 'installed': '未检测到', 'matches': False}])
 
     def check_environment(self, spec, prepare):
-        from packaging.version import Version
-        datasets = spec.get('datasets', []) if spec['mode'] == 'eval' else []
-        evalscope_min = None
-        for ds in datasets:
-            min_ver = DATASET_MIN_EVALSCOPE.get(ds)
-            if min_ver:
-                if evalscope_min is None or Version(min_ver) > Version(evalscope_min):
-                    evalscope_min = min_ver
         if not (prepare and self.reuse_prior('core', '评测框架核心依赖')):
             self.item('core', '评测框架核心依赖', 'checking', '检查版本与实际导入', True)
-            core = self.core_ready(evalscope_min=evalscope_min)
+            core = self.core_ready()
             reused = core
             if not core and prepare:
                 self.item('core', '评测框架核心依赖', 'preparing', '正在安装核心依赖', True)
                 env = engine.engine_env()
                 env['THVV_PYTHON'] = sys.executable
+                env['THVV_ENGINE_REQUIREMENTS'] = self.engine_requirements()
                 if os.environ.get('THVV_ENGINE_PYTHON'):
-                    core = self.command([str(engine.engine_python()), '-m', 'pip', 'install', '-r', 'web/engine-requirements.txt'], timeout=600, env=env)
+                    core = self.command([str(engine.engine_python()), '-m', 'pip', 'install', '-r', self.engine_requirements()], timeout=600, env=env)
                 else:
                     core = self.command(['bash', 'web/install-engine.sh'], timeout=600, env=env)
-                core = core and self.core_ready(evalscope_min=evalscope_min)
+                core = core and self.core_ready()
             self.item('core', '评测框架核心依赖', 'ready' if core else 'missing',
                       '版本、导入及依赖冲突检查通过' if core else '依赖缺失、版本不符或加载失败，在运行环境中点击"准备缺失项"修复。', True,
                       versions=self.core_report.get('versions', []), error_details=self.core_report.get('error_details', ''),
                       disposition=('reused' if reused else 'prepared') if core else None)
         else:
-            core = self.core_ready(evalscope_min=evalscope_min)
+            core = self.core_ready()
         if core:
-            self.check_evalscope_upgrade(spec, prepare)
+            self.check_evalscope_compatibility(spec)
         registry, _ = engine.registry()
         chosen = [registry[d] for d in spec['datasets']]
         if any(d.get('requires_docker') or d.get('requires_sandbox') for d in chosen):
@@ -618,71 +642,17 @@ class Environment:
                     return match.group(1)
         return '1.9.0'
 
-    def check_evalscope_upgrade(self, spec, prepare):
+    def check_evalscope_compatibility(self, spec):
+        if spec['mode'] != 'eval' or 'tvbench' not in spec.get('datasets', []):
+            return
         from packaging.version import Version
-        datasets = spec.get('datasets', []) if spec['mode'] == 'eval' else []
-        needed = {}
-        for ds in datasets:
-            min_ver = DATASET_MIN_EVALSCOPE.get(ds)
-            if min_ver:
-                needed[ds] = min_ver
         installed = self._get_evalscope_installed()
-        pinned = self._get_evalscope_pinned()
-        if needed:
-            max_required = max(needed.values(), key=Version)
-            if Version(installed) >= Version(max_required):
-                ds_names = '、'.join(needed.keys())
-                self.item('evalscope_version', 'evalscope 版本兼容性',
-                          'ready', f'当前 evalscope {installed} 满足 {ds_names} 的要求（>= {max_required}）', True,
-                          disposition='reused',
-                          versions=[{'name': 'evalscope', 'required': f'>= {max_required}', 'installed': installed, 'matches': True}])
-                return
-            ds_names = '、'.join(needed.keys())
-            detail = f'{ds_names} 需要 evalscope >= {max_required}，当前版本 {installed}'
-            if not prepare:
-                self.item('evalscope_version', 'evalscope 版本兼容性',
-                          'missing', detail + '。请在"准备缺失项"中升级，或手动执行：pip install evalscope[perf]==' + max_required, True,
-                          versions=[{'name': 'evalscope', 'required': f'>= {max_required}', 'installed': installed, 'matches': False}])
-                return
-            self.item('evalscope_version', 'evalscope 版本兼容性',
-                      'preparing', f'正在升级 evalscope 到 {max_required}', True)
-            ok = self.command([str(engine.engine_python()), '-m', 'pip', 'install',
-                               f'evalscope[perf]=={max_required}'], timeout=600)
-            new_ver = self._get_evalscope_installed() if ok else installed
-            if ok and Version(new_ver) >= Version(max_required):
-                self.item('evalscope_version', 'evalscope 版本兼容性',
-                          'ready', f'已升级 evalscope {installed} → {new_ver}', True,
-                          disposition='prepared',
-                          versions=[{'name': 'evalscope', 'required': f'>= {max_required}', 'installed': new_ver, 'matches': True}])
-            else:
-                self.item('evalscope_version', 'evalscope 版本兼容性',
-                          'missing', '升级失败，请查看日志', True,
-                          error_details=f'尝试升级 evalscope 到 {max_required} 失败',
-                          versions=[{'name': 'evalscope', 'required': f'>= {max_required}', 'installed': installed, 'matches': False}])
-        else:
-            if installed == pinned:
-                return
-            detail = f'当前 evalscope {installed} 与锁定版本 {pinned} 不一致（可能因其他数据集升级过）'
-            if not prepare:
-                self.item('evalscope_version', 'evalscope 版本回退',
-                          'missing', detail + '。请在"准备缺失项"中回退，或手动执行：pip install evalscope[perf]==' + pinned, True,
-                          versions=[{'name': 'evalscope', 'required': f'== {pinned}', 'installed': installed, 'matches': False}])
-                return
-            self.item('evalscope_version', 'evalscope 版本回退',
-                      'preparing', f'正在回退 evalscope 到锁定版本 {pinned}', True)
-            ok = self.command([str(engine.engine_python()), '-m', 'pip', 'install',
-                               f'evalscope[perf]=={pinned}'], timeout=600)
-            new_ver = self._get_evalscope_installed() if ok else installed
-            if ok and new_ver == pinned:
-                self.item('evalscope_version', 'evalscope 版本回退',
-                          'ready', f'已回退 evalscope {installed} → {pinned}', True,
-                          disposition='prepared',
-                          versions=[{'name': 'evalscope', 'required': f'== {pinned}', 'installed': new_ver, 'matches': True}])
-            else:
-                self.item('evalscope_version', 'evalscope 版本回退',
-                          'missing', '回退失败，请查看日志', True,
-                          error_details=f'尝试回退 evalscope 到 {pinned} 失败',
-                          versions=[{'name': 'evalscope', 'required': f'== {pinned}', 'installed': new_ver, 'matches': False}])
+        ok = Version(installed or '0') >= Version('1.9.1')
+        detail = ('TVBench 版本要求已满足；当前使用显式选择的评测环境' if ok else
+                  '框架默认锁定 EvalScope 1.9.0；TVBench 需要 1.9.1。请点击“升级到 1.9.1”确认准备，或取消选择 TVBench。普通准备不会自动升级。')
+        self.item('evalscope_version', 'TVBench 版本兼容性', 'ready' if ok else 'blocked', detail, False,
+                  versions=[{'name': 'evalscope', 'required': '>=1.9.1（TVBench；默认锁定 1.9.0）',
+                             'installed': installed, 'matches': ok}], disposition='reused' if ok else None)
 
     def check_data(self, spec, prepare):
         core = engine.readiness()['ready']
@@ -707,7 +677,8 @@ class Environment:
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
                 futures = {pool.submit(self._check_data_item, kind, name, label, key, spec, prepare): key
                            for kind, name, label, key in tasks}
-                concurrent.futures.wait(futures)
+                for future in concurrent.futures.as_completed(futures):
+                    future.result()
         if spec['mode'] == 'eval' and core and not self.stopping.is_set():
             self.check_docker_images(spec, prepare)
 
@@ -843,7 +814,8 @@ class Environment:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = {pool.submit(self._check_docker_images_item, ds, spec, prepare): ds
                        for ds in docker_datasets}
-            concurrent.futures.wait(futures)
+            for future in concurrent.futures.as_completed(futures):
+                future.result()
 
     def _check_docker_images_item(self, dataset_name, spec, prepare):
         key = 'docker_images:' + dataset_name

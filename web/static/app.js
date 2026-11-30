@@ -25,7 +25,8 @@
   ];
   const excluded=['aime25','aime26','swe_bench_pro'];
   const buckets=['1k','9k','16k','32k','64k','128k','200k','512k','1m'];
-  const fields=['th-judge-model','th-judge-url','th-sandbox','th-model','th-protocol','th-provider-name','th-perf-command','th-bucket','th-number','th-parallel','th-buckets','th-ladder','th-cooldown','th-success','th-warmup','th-tokenizer','th-limit','th-repeats','th-batch',...buckets.map(b=>'th-n-'+b)];
+  const fields=['th-judge-model','th-judge-url','th-sandbox','th-model','th-protocol','th-provider-name','th-perf-command','th-bucket','th-number','th-parallel','th-buckets','th-ladder','th-cooldown','th-success','th-warmup','th-tokenizer','th-limit','th-repeats','th-batch','th-timeout',...buckets.map(b=>'th-n-'+b)];
+  let evalscopePolicy='1.9.0';
   const state={version:7,stage:2,mode:'perf',datasets:[],all:false,fields:{},connections:[],connectionId:'',taskId:'',replay:null,taskTab:'results'};
   let connectionDirty=false,editingId='',returnToTest=false,pendingDeleteId='';
   const connectionFields=['th-connection-name','th-api-url'];
@@ -54,6 +55,7 @@
     'th-provider-name':'未配置时默认：unknown。',
     'th-judge-model':'未配置时默认：deepseek-v4-pro。',
     'th-judge-url':'未配置时默认：https://api.deepseek.com/v1。',
+    'th-timeout':'默认不传 timeout，由框架及所用 SDK 决定；填写正整数秒数可覆盖单次请求超时。',
     'th-limit':'默认不指定 limit，不额外限制题数；数据集子集规则仍生效。',
     'th-repeats':'默认按所选数据集预设，具体轮次见各数据集卡片。',
     'th-batch':'默认按所选数据集预设，具体并发见各数据集卡片。',
@@ -85,7 +87,18 @@
     const chosen=new Set(selected().map(d=>d.id));
     q('#th-datasets').innerHTML=datasets.map(d=>'<label class="th-dataset"><input type="checkbox" data-dataset="'+d.id+'" data-native="--datasets '+d.id+'"'+(chosen.has(d.id)?' checked':'')+(state.all?' disabled':'')+'><span>'+d.name+(d.multimodal==='video'?' 🎬':d.multimodal==='image'?' 🖼️':'')+'<small>默认 '+d.repeats+' 轮 · 并发 '+d.batch+(d.judge?' · Judge':'')+(d.multimodal?' · '+({video:'视频多模态',image:'图像多模态'}[d.multimodal]):'')+'</small></span></label>').join('');
   }
+  function renderEnginePolicy(){
+    const tvbench=state.mode==='eval'&&selected().some(d=>d.id==='tvbench');
+    const overridden=evalscopePolicy!=='1.9.0';
+    q('#web-evalscope-notice').hidden=!tvbench&&!overridden;
+    q('#web-evalscope-message').textContent=overridden
+      ?'当前显式选择 EvalScope '+evalscopePolicy+'，框架默认锁定 1.9.0。此选择用于整个评测环境；切换数据集不会自动回退。'
+      :'框架默认锁定 EvalScope 1.9.0；TVBench 的原生支持需要 1.9.1。可取消选择 TVBench，或单独确认升级。普通“准备缺失项”不会自动升级。';
+    q('#web-evalscope-upgrade').hidden=!tvbench||overridden;
+    q('#web-evalscope-restore').hidden=!overridden;
+  }
   function update(){
+    renderEnginePolicy();
     const perf=state.mode==='perf',all=q('#th-perf-command').value==='bench-all';
     const protocol=q('#th-protocol').value||'openai';
     const current=state.replay?.object||state.connections.find(c=>c.id===state.connectionId);
@@ -110,11 +123,6 @@
     const mmImage=chosen.filter(d=>d.multimodal==='image');
     if(mmVideo.length)notes.push('⚠️ '+mmVideo.map(d=>d.name).join('、')+' 为视频多模态数据集，需要模型支持视频输入，纯文本模型不适用。');
     if(mmImage.length)notes.push('⚠️ '+mmImage.map(d=>d.name).join('、')+' 为图像多模态数据集，需要模型支持图像输入，纯文本模型不适用。');
-    const upgradeNeeded=chosen.filter(d=>d.min_evalscope);
-    if(upgradeNeeded.length){
-      const versions=[...new Set(upgradeNeeded.map(d=>d.min_evalscope))];
-      notes.push('⚠️ '+upgradeNeeded.map(d=>d.name).join('、')+' 需要 evalscope >= '+versions.join(' / ')+'（当前锁定 1.9.0）。在运行环境中"准备缺失项"时会检测并提示升级。');
-    }
     if(chosen.some(d=>d.id==='aime26'))notes.push('AIME2026 在框架中标记为已废弃，数学类改用 ArXiv-Math。');
     if(chosen.some(d=>d.id==='mvbench'))notes.push('MVBench 默认子集为 action_antonym。');
     if(chosen.some(d=>d.id==='tvbench'))notes.push('TVBench 默认子集为 action_count。');
@@ -437,13 +445,14 @@
     if(environmentJob.status!=='completed')throw new Error(environmentJob.message);
     return environmentJob;
   }
-  async function runEnvironment(prepare,scope='environment',fromFlow=false){
+  async function runEnvironment(prepare,scope='environment',fromFlow=false,version=null){
     if(!fromFlow)environmentFlowScopes=new Set();
     environmentBusy=true;environmentScope=scope;environmentAction=prepare?'prepare':'check';environmentSelection[scope]=JSON.stringify(environmentBody());environmentButtons();
     q('#web-'+scope+'-status').textContent='正在提交操作，请稍候…';
     try{
-      const job=await api('/environment/'+environmentAction,'POST',{...environmentBody(),scope});
+      const job=await api('/environment/'+(version?'evalscope':environmentAction),'POST',{...environmentBody(),scope,...(version?{version}:{} )});
       const result=await followEnvironment(job);
+      if(version){evalscopePolicy=(await api('/meta')).evalscope_policy;renderEnginePolicy();}
       if(!starting)feedback(result.message,result.ready?'success':'warning');
       return result;
     }finally{environmentBusy=false;environmentButtons();}
@@ -543,17 +552,15 @@
           if(sc!=null){
             const modelKey=(t.spec.model||'').toLowerCase().trim();
             const exact=Object.keys(b.scores).find(k=>k.toLowerCase().trim()===modelKey);
-            const sorted=[...vals].sort((a,c)=>a-c);
-            const median=sorted[Math.floor(sorted.length/2)];
-            const refName=exact||'中位';
-            const ref=exact?b.scores[exact]:median;
-            const gap=sc-ref;
-            const ok=sc>=ref*0.96;
-            const verdict=Math.abs(gap)<=ref*0.04?'容差内':(gap>=0?'+'+gap.toFixed(1):gap.toFixed(1));
-            scoreCell='<strong style="color:'+(ok?'#28603b':'#b32a36')+'">'+sc.toFixed(2)+'</strong><div style="font-size:11px;color:'+(ok?'#28603b':'#b32a36')+';margin-top:2px">'+(ok?'✔ ':'✘ ')+'vs '+esc(refName)+' '+esc(ref)+' ('+verdict+')</div>';
+            if(exact){
+              const gap=sc-b.scores[exact];
+              scoreCell+='<div class="th-note" style="font-size:11px;margin-top:2px">同名基线 '+esc(b.scores[exact])+' · 差值 '+(gap>0?'+':'')+gap.toFixed(2)+' 分</div>';
+            }else{
+              scoreCell+='<div class="th-note" style="font-size:11px;margin-top:2px">暂无同名模型基线</div>';
+            }
           }
           const detailRows=Object.entries(b.scores).map(([m,v])=>'<tr><td style="text-align:left;padding:3px 8px;font-size:12px">'+esc(m)+'</td><td style="text-align:right;padding:3px 8px;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums">'+esc(v)+'</td></tr>').join('');
-          baseCell='<div style="font-weight:600">'+mn+' ~ '+mx+'</div><details style="margin-top:4px;font-size:11px"><summary style="cursor:pointer;color:var(--th-accent)">'+Object.keys(b.scores).length+' 个模型基线 '+esc(b.tolerance)+'</summary><table style="margin-top:4px;width:100%"><tbody>'+detailRows+'</tbody></table></details>';
+          baseCell='<div style="font-weight:600">'+mn+' ~ '+mx+'</div><details style="margin-top:4px;font-size:11px"><summary style="cursor:pointer;color:var(--th-accent)">'+Object.keys(b.scores).length+' 个模型基线（仅供参考）'+'</summary><table style="margin-top:4px;width:100%"><tbody>'+detailRows+'</tbody></table></details>';
         }
         return '<tr><td>'+esc(dName)+'</td><td style="text-align:center">'+scoreCell+'</td><td style="text-align:center;min-width:120px">'+baseCell+'</td><td style="text-align:center">'+esc(r.num_samples??'—')+'</td><td style="text-align:center">'+esc(r.skipped_count??0)+'</td><td style="text-align:center">'+(r.success?'完成':'<span style="color:#b32a36">失败</span>')+'</td></tr>';
       }).join('')+'</tbody></table></div><p class="th-note">基线来自基线管理数据库，各模型精度可在 ±2-4% 上下浮动；展开可查看各模型基线分数。</p>';
@@ -642,6 +649,14 @@
       if(b.id==='web-select-all-datasets'){state.all=false;state.datasets=datasets.map(d=>d.id);renderDatasets();update();save();invalidateChecks();return;}
       if(b.id==='web-deselect-all-datasets'){state.all=false;state.datasets=[];renderDatasets();update();save();invalidateChecks();return;}
       if(b.dataset.viewTask){await withButton(b,'加载中…',()=>viewTask(b.dataset.viewTask));return;}
+      if(b.dataset.evalscopeVersion){
+        if(environmentBusy||starting||activeTask())throw new Error('请等待当前测试或环境操作完成');
+        const version=b.dataset.evalscopeVersion;
+        if(confirm('确认将评测环境切换为 EvalScope '+version+'？此操作会安装依赖，并使环境和数据检查结果失效。')){
+          await withButton(b,'准备版本中…',()=>runEnvironment(true,'environment',false,version));
+        }
+        return;
+      }
       if(b.dataset.skipItem){await api('/environment/stop-item','POST',{item_id:b.dataset.skipItem});return;}
       if(b.dataset.replayTask){await withButton(b,'载入中…',()=>replayTask(b.dataset.replayTask));return;}
       if(b.dataset.deleteTask){if(confirm('确定删除此任务及其报告？'))await withButton(b,'删除中…',async()=>{await api('/tasks/'+b.dataset.deleteTask,'DELETE');await loadTasks();feedback('任务及报告已删除');});return;}
@@ -651,10 +666,10 @@
       if(b.dataset.continueTask){await withButton(b,'续跑中…',async()=>{await api('/tasks/'+b.dataset.continueTask+'/continue','POST');await loadTasks();feedback('任务已恢复执行');});return;}
       if(b.dataset.retryFailed){await withButton(b,'创建中…',async()=>{await api('/tasks/'+b.dataset.retryFailed+'/retry-failed','POST');await loadTasks();feedback('已创建补跑任务，将只重跑失败样本，已成功的直接复用');});return;}
       if(b.dataset.importTask){await withButton(b,'刷入中…',async()=>{const res=await api('/baselines/import','POST',{task_id:b.dataset.importTask});baseline=null;baselineRequest=null;feedback('已导入 '+res.imported+' 条效果基线'+(res.perf_imported?' + '+res.perf_imported+' 条性能基线':'')+'（模型: '+res.model+'）');if(currentBlTab==='eval')loadBaselineDB();if(currentBlTab==='perf')loadPerfBaselineDB();});return;}
-      if(b.dataset.blDel){const[m,d]=b.dataset.blDel.split('|');if(confirm('删除 '+m+' 在 '+d+' 上的基线？')){await api('/baselines/'+encodeURIComponent(m)+'/'+encodeURIComponent(d),'DELETE');baseline=null;baselineRequest=null;loadBaselineDB();}return;}
-      if(b.dataset.blDelRow){const d=b.dataset.blDelRow;const ds=baselineDB?.datasets.find(x=>x.dataset_id===d);if(!ds)return;if(confirm('删除 '+d+' 的所有基线（'+ds.entries.length+' 条）？')){for(const e of ds.entries)await api('/baselines/'+encodeURIComponent(e.model)+'/'+encodeURIComponent(d),'DELETE');baseline=null;baselineRequest=null;loadBaselineDB();}return;}
-      if(b.dataset.perfBlDel){const[m,s,met]=b.dataset.perfBlDel.split('||');if(confirm('删除 '+m+' 在 '+s+' 的 '+met+'？')){await api('/perf-baselines/'+encodeURIComponent(m)+'/'+encodeURIComponent(s)+'/'+encodeURIComponent(met),'DELETE');loadPerfBaselineDB();}return;}
-      if(b.dataset.perfBlDelRow){const[m,s]=b.dataset.perfBlDelRow.split('||');const entries=perfBaselineDB?.rows.filter(r=>r.model===m&&r.scenario===s)||[];if(confirm('删除 '+m+' 在 '+s+' 的所有指标（'+entries.length+' 条）？')){for(const e of entries)await api('/perf-baselines/'+encodeURIComponent(m)+'/'+encodeURIComponent(s)+'/'+encodeURIComponent(e.metric),'DELETE');loadPerfBaselineDB();}return;}
+      if(b.dataset.blDel){const[m,d]=b.dataset.blDel.split('|');if(confirm('删除 '+m+' 在 '+d+' 上的基线？')){await api('/baselines?'+new URLSearchParams({model:m,dataset:d}),'DELETE');baseline=null;baselineRequest=null;loadBaselineDB();}return;}
+      if(b.dataset.blDelRow){const d=b.dataset.blDelRow;const ds=baselineDB?.datasets.find(x=>x.dataset_id===d);if(!ds)return;if(confirm('删除 '+d+' 的所有基线（'+ds.entries.length+' 条）？')){await api('/baselines/rows?'+new URLSearchParams({dataset:d}),'DELETE');baseline=null;baselineRequest=null;loadBaselineDB();}return;}
+      if(b.dataset.perfBlDel){const[m,s,met]=b.dataset.perfBlDel.split('||');if(confirm('删除 '+m+' 在 '+s+' 的 '+met+'？')){await api('/perf-baselines?'+new URLSearchParams({model:m,scenario:s,metric:met}),'DELETE');loadPerfBaselineDB();}return;}
+      if(b.dataset.perfBlDelRow){const[m,s]=b.dataset.perfBlDelRow.split('||');const entries=perfBaselineDB?.rows.filter(r=>r.model===m&&r.scenario===s)||[];if(confirm('删除 '+m+' 在 '+s+' 的所有指标（'+entries.length+' 条）？')){await api('/perf-baselines/rows?'+new URLSearchParams({model:m,scenario:s}),'DELETE');loadPerfBaselineDB();}return;}
       if(b.id==='web-bl-add'){const dlg=q('#web-bl-dialog');if(!dlg.hidden){dlg.hidden=true;}else{showBaselineForm();}return;}
       if(b.id==='web-bl-form-submit'){await withButton(b,'保存中…',submitBaselineForm);return;}
       if(b.id==='web-bl-dialog-close'){q('#web-bl-dialog').hidden=true;return;}
@@ -685,6 +700,7 @@
       syncAllDropdowns();
       render();
       const meta=await api('/meta');
+      evalscopePolicy=meta.evalscope_policy||'1.9.0';renderEnginePolicy();
       for(const [id,value] of meta.judge_defaults?[['th-judge-model',meta.judge_defaults.model],['th-judge-url',meta.judge_defaults.url]]:[]){
         q('#'+id).placeholder='框架默认：'+value;
         q('#'+id).parentElement.querySelector('.th-default').textContent='未配置时默认：'+value+'。';

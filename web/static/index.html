@@ -86,6 +86,7 @@
         <p class="th-note" id="th-all-note" hidden>框架 all 默认排除 AIME25、AIME2026 和 SWE-Bench Pro；仍可单独选择它们。</p>
         <div style="margin:8px 0 4px;display:flex;gap:12px"><button type="button" class="th-link-button" id="web-select-all-datasets">全选</button><button type="button" class="th-link-button" id="web-deselect-all-datasets">取消全选</button></div>
         <div class="th-grid" id="th-datasets" aria-label="框架已注册的 18 个数据集"></div>
+        <div class="th-rules th-space" id="web-evalscope-notice" hidden><p id="web-evalscope-message"></p><div class="th-save-row"><button type="button" class="th-link-button" data-evalscope-version="1.9.1" id="web-evalscope-upgrade">升级到 1.9.1</button> <button type="button" class="th-link-button" data-evalscope-version="1.9.0" id="web-evalscope-restore" hidden>恢复默认 1.9.0</button></div></div>
         <div class="th-notice" id="th-dependencies" role="status" hidden></div>
         <div id="th-judge-fields" class="th-space" hidden>
           <h3>裁判模型（Judge）</h3>
@@ -100,6 +101,7 @@
         <label class="th-field th-space" id="th-sandbox-field" hidden>Docker Sandbox 配置<textarea rows="3" id="th-sandbox" data-native="--sandbox" placeholder='{"memory_limit": "8g", "cpu_limit": 4, "platform": "linux/amd64"}'></textarea><small class="th-default">SWE-Bench Pro 必填。JSON 格式，可选字段：memory_limit（容器内存，如 "8g"）、cpu_limit（CPU 核数）、platform（架构，默认 linux/amd64）、network_enabled（容器网络，默认 true）、timeout（命令超时秒数，默认 30）。</small></label>
         <details class="th-advanced"><summary>高级设置 · 留空沿用框架参数</summary><div class="th-fields">
           <label class="th-field">每数据集最多评测题数<input id="th-limit" data-native="--limit" type="number" min="1" step="1" placeholder="留空沿用框架默认"></label>
+        <label class="th-field">请求超时覆盖（秒）<input type="number" id="th-timeout" min="1" step="1" data-native="--request_timeout" placeholder="留空沿用框架默认"></label>
           <label class="th-field">重复次数<input id="th-repeats" data-native="--repeats" type="number" min="1" step="1" placeholder="留空沿用各数据集默认值"></label>
           <label class="th-field">同时评测题数<input id="th-batch" data-native="--eval_batch_size" type="number" min="1" step="1" placeholder="留空沿用各数据集默认值"></label>
         </div><p class="th-note">卡片显示框架的默认轮次与并发；以上填写值覆盖本次所选数据集的对应参数。实际样本范围还受数据集子集配置影响。</p></details>
