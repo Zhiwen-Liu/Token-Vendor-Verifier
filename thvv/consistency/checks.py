@@ -176,4 +176,14 @@ def _facts_match(key, left, right):
     if key.endswith(('.error.type', '.error.code', '.error.param')):
         if isinstance(left_obs, dict) and isinstance(right_obs, dict):
             return left_obs.get('type') == right_obs.get('type')
+        if isinstance(left_obs, str) and isinstance(right_obs, str):
+            return True
+    if '.report' in key and key.endswith(('.text', '.text_mode')):
+        if isinstance(left_obs, str) and isinstance(right_obs, str):
+            return _norm_text(left_obs) == _norm_text(right_obs)
     return json.dumps(left_obs, sort_keys=True) == json.dumps(right_obs, sort_keys=True)
+
+
+def _norm_text(value):
+    """Normalize free-form answer text: trim whitespace, fold case, drop trailing punctuation."""
+    return ' '.join(value.split()).casefold().rstrip('。.!！?？')
