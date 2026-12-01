@@ -263,6 +263,19 @@ def expectation(a, b):
 
 
 
+def root_causes(rows):
+    groups={}
+    for number,(c,a,b) in enumerate(rows,1):
+        comparison=c.get('comparison',{})
+        if comparison.get('status')!='different': continue
+        findings=finding_rows(a,b,comparison,True)
+        if not findings: continue
+        key=tuple(sorted(f['label']+'|'+'/'.join(sorted(i.split('.',1)[-1] for i in f['ids'])) for f in findings))
+        group=groups.setdefault(key,dict(label='；'.join(dict.fromkeys(f['label'] for f in findings)),fields='、'.join(dict.fromkeys(i.split('.',1)[-1] for f in findings for i in f['ids'])),numbers=[],a=findings[0]['a'],b=findings[0]['b']))
+        group['numbers'].append(number)
+    return sorted(groups.values(),key=lambda g:-len(g['numbers']))
+
+
 def render(directory, task):
     report=read(directory,'summary.json')
     if not report: return '<!doctype html><meta charset="utf-8"><p>报告尚未生成。</p>'
@@ -305,6 +318,13 @@ def render(directory, task):
     parts.append('</div><section class="report-summary"><h2>本次结果</h2><p>'+esc(summary)+'</p><div class="stats">')
     for label,n,kind in stats: parts.append('<div class="stat '+kind+'"><strong>'+str(n)+'</strong><span>'+label+'</span></div>')
     parts.append('</div></section>')
+    causes=root_causes(rows) if paired else []
+    if causes:
+        parts.append('<section class="report-summary"><h2>差异按根因归并</h2><p class="scope">共 '+str(counts['different'])+' 个不一致用例，归并为 '+str(len(causes))+' 类差异；同一根因在多个用例中重复出现，只算一类。</p>')
+        for g in causes:
+            nums=' '.join('#'+str(n).zfill(2) for n in g['numbers'][:30])+(' 等' if len(g['numbers'])>30 else '')
+            parts.append('<section class="finding-row"><h5>'+esc(g['label'])+' · '+str(len(g['numbers']))+' 个用例</h5><p class="scope">涉及字段：'+esc(g['fields'])+'</p><div class="finding-values"><div><span>平台 A 实际（示例）</span><p>'+esc(short(g['a'],200))+'</p></div><div><span>平台 B 实际（示例）</span><p>'+esc(short(g['b'],200))+'</p></div></div><p class="finding-meaning">用例编号：'+esc(nums)+'</p></section>')
+        parts.append('</section>')
     if operation!='direct':
         parts.append('<p class="notice">这是历史任务，保留当时的判断，不重新判分。“一致”只表示原记录中的对照结果；基础规则检查保留在展开明细中。</p>')
     parts.append('<section class="toolbar"><input id="search" type="search" placeholder="搜索测试内容或差异" aria-label="搜索用例"><select id="status" aria-label="按结果筛选"><option value="">全部结果</option><option value="issues">只看差异与问题</option>')
