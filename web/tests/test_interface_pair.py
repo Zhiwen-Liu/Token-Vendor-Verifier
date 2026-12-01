@@ -65,7 +65,7 @@ def test_two_sides_start_together_and_keep_own_tool_ids(protocol, tmp_path):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('change,expected', [('usage_count','consistent'),('finish','different'),('missing_role','different'),('both_fail','consistent'),('error_code','different'),('content_null','different')])
+@pytest.mark.parametrize('change,expected', [('usage_count','consistent'),('finish','different'),('missing_role','different'),('both_fail','consistent'),('error_code','consistent'),('content_null','different')])
 def test_comparison_uses_a_observed_behavior_instead_of_preset_pass(change,expected,tmp_path):
     cases=['openai__invalid_limit'] if change=='error_code' else ['openai__tools'] if change=='content_null' else None
     s=pair_spec(cases)

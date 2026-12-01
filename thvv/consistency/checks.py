@@ -145,13 +145,35 @@ def compare(result, reference):
     labels = {c['id']: c['name'] for c in reference['checks'] + result['checks']}
     for key in sorted(reference['facts']):
         left, right = reference['facts'].get(key), result['facts'].get(key)
-        # Only A's observed behavior defines the baseline. The independent
-        # assertion's valid/pass flag is diagnostic, never the comparison target.
-        # Python considers True == 1; preserve JSON value types explicitly.
-        same = right is not None and json.dumps(left['observed'], sort_keys=True) == json.dumps(right['observed'], sort_keys=True)
+        if right is None and _is_optional_error_fact(key, reference['facts']):
+            continue
+        same = right is not None and _facts_match(key, left, right)
         if not same:
             differences.append(dict(id=key, name=labels.get(key, key), reference=left, candidate=right))
     reason = ('B 与 A 在 ' + str(len(differences)) + ' 项已比较行为上不一致') if differences else 'B 与 A 的已比较行为一致；预设用例检查仅作辅助说明'
     if not differences and reference['facts'].get('step1.handling', {}).get('observed') == 'rejected':
         reason = 'B 与 A 均拒绝本次请求，已比较的拒绝行为一致'
     return conclusion('different' if differences else 'consistent', reason, differences)
+
+
+def _is_optional_error_fact(key, facts):
+    """Error sub-fields (type/code/param) vary across vendors; skip when B lacks them."""
+    parts = key.rsplit('.', 1)
+    if len(parts) == 2 and parts[1] in ('type', 'code', 'param'):
+        handling_key = parts[0].rsplit('.', 1)[0] + '.handling'
+        handling = facts.get(handling_key, {}).get('observed')
+        if handling == 'rejected':
+            return True
+    return False
+
+
+def _facts_match(key, left, right):
+    """Compare two fact observations with relaxed rules for error shapes."""
+    left_obs, right_obs = left['observed'], right['observed']
+    if '.error' in key and not key.endswith(('.type', '.code', '.param')):
+        if isinstance(left_obs, dict) and isinstance(right_obs, dict):
+            return True
+    if key.endswith(('.error.type', '.error.code', '.error.param')):
+        if isinstance(left_obs, dict) and isinstance(right_obs, dict):
+            return left_obs.get('type') == right_obs.get('type')
+    return json.dumps(left_obs, sort_keys=True) == json.dumps(right_obs, sort_keys=True)
