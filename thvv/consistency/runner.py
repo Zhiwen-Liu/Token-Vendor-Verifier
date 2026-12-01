@@ -1,0 +1,189 @@
+"""Run fixed cases sequentially and persist evidence after every request."""
+import asyncio
+from collections import Counter
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+
+from .catalog import plan, signature
+from .checks import compare, evaluate
+from .wire import capture, continuation
+from . import wire
+from . import suite
+
+
+def save(path, value, key=''):
+    keys = [key] if isinstance(key, str) else list(key)
+    def clean(item):
+        if isinstance(item, str):
+            for secret in keys:
+                if secret: item = item.replace(secret, '[REDACTED]')
+            return item
+        if isinstance(item, list): return [clean(v) for v in item]
+        if isinstance(item, dict): return {clean(k): clean(v) for k, v in item.items()}
+        return item
+    raw = json.dumps(clean(value), ensure_ascii=False, indent=2, allow_nan=False)
+    temp = path.with_suffix(path.suffix + '.tmp')
+    temp.write_text(raw, encoding='utf-8')
+    temp.replace(path)
+
+
+async def execute(spec, url, key, output, reference=None, transport=None):
+    output = Path(output); output.mkdir(parents=True, exist_ok=True)
+    selected = plan(spec)
+    report = dict(schema='tvv-interface/v1', rules_version=spec['rules_version'], spec=spec,
+                  created=datetime.now(timezone.utc).isoformat(), operation=spec['options']['operation'],
+                  profile=selected['profile'], cases=[], requests_sent=0, planned_requests=selected['requests_max'],
+                  status='running', reference=reference.get('identity') if reference else None)
+    references = {c['id']: c for c in (reference or {}).get('cases', [])}
+    cache = {}
+    def persist():
+        report['counts'] = dict(Counter(c.get('comparison', {}).get('status', c['verdict']) for c in report['cases']))
+        save(output / 'summary.json', report, key)
+        save(output / 'progress.json', dict(completed=len(report['cases']), total=len(selected['cases']),
+             requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), key)
+    persist()
+    try:
+        for item in selected['cases']:
+            protocol = item['protocol']
+            report['current'] = item['name']; persist()
+            row = dict(id=item['id'], name=item['name'], purpose=item['purpose'], group=item['group'], protocol=protocol,
+                       signature=signature(spec, item), evidence=[], verdict='unknown', reference_usable=False)
+            cache_key = suite.execution_key(item)
+            cached = cache.get(cache_key)
+            if cached:
+                row['evidence'] = cached['evidence']; row['reused_from'] = cached['id']
+            body = wire.request_body(spec, item)
+            for step in range(0 if cached else item['steps']):
+                report['requests_sent'] += 1
+                persist()
+                ev = await capture(url, key, protocol, body, int(spec['options']['timeout']), transport)
+                row['evidence'].append(ev)
+                save(output / (item['id']+'.json'), row, key)
+                if step + 1 < item['steps']:
+                    try:
+                        if not ev['complete'] or not 200 <= (ev['status'] or 0) < 300 or ev['observed'].get('error'):
+                            break
+                        body = suite.next_request(spec,item,row['evidence']) if item['kind']=='report' else continuation(protocol, body, ev['observed'])
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        break
+            cache.setdefault(cache_key,dict(id=item['id'],evidence=row['evidence']))
+            row.update(evaluate(protocol, item, row['evidence']))
+            if spec['options']['operation'] == 'compare':
+                row['comparison'] = compare(row, references.get(item['id']))
+            save(output / (item['id']+'.json'), row, key)
+            # Evidence remains in per-case files; the summary is compact.
+            report['cases'].append({k: v for k, v in row.items() if k != 'evidence'})
+            persist()
+            print(f"接口用例 {len(report['cases'])}/{len(selected['cases'])}：{item['name']} · {row['verdict']}", flush=True)
+        report['status'] = 'completed'
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        report['status'] = 'interrupted'
+        raise
+    finally:
+        report.pop('current', None)
+        persist()
+    return report
+
+
+async def execute_pair(spec, target_a, target_b, keys, output, transports=(None, None)):
+    """One scenario at a time; the two platforms execute that scenario concurrently."""
+    output = Path(output); output.mkdir(parents=True, exist_ok=True)
+    selected = plan(spec)
+    second = {**spec, 'model': spec['target_b']['model']}
+    targets = dict(a={**target_a, 'model': spec['model'], 'provider_name': spec['options']['provider-name']},
+                   b={**target_b, 'model': second['model'], 'provider_name': spec['target_b']['provider_name']})
+    report = dict(schema='tvv-interface/v2', rules_version=spec['rules_version'], spec=spec,
+                  created=datetime.now(timezone.utc).isoformat(), operation='direct', profile=selected['profile'],
+                  targets=targets, cases=[], requests_sent=0, planned_requests=selected['requests_max'], status='running')
+    cache = {'a':{},'b':{}}
+    def compact(row):
+        return {**row, **{side: {k: v for k, v in row[side].items() if k != 'evidence'} for side in ('platform_a', 'platform_b')}}
+    def persist():
+        report['counts'] = dict(Counter(c['comparison']['status'] for c in report['cases']))
+        save(output/'summary.json', {**report, 'cases': [compact(c) for c in report['cases']]}, keys)
+        save(output/'progress.json', dict(completed=sum(c.get('finished', False) for c in report['cases']), total=len(selected['cases']),
+             requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), keys)
+    async def side_run(item, side, side_spec, target, key, transport, row):
+        cache_key = suite.execution_key(item)
+        cached = cache[side].get(cache_key)
+        if cached:
+            row['evidence'] = cached['evidence']; row['reused_from'] = cached['id']
+            row.update(evaluate(item['protocol'],item,row['evidence']))
+            save(output/(item['id']+'.'+side+'.json'),row,keys)
+            return
+        body = wire.request_body(side_spec, item)
+        try:
+            for step in range(item['steps']):
+                report['requests_sent'] += 1; persist()
+                ev = await capture(target['url'], key, item['protocol'], body, int(spec['options']['timeout']), transport)
+                row['evidence'].append(ev)
+                save(output/(item['id']+'.'+side+'.json'), row, keys)
+                if step + 1 < item['steps']:
+                    if not ev['complete'] or not 200 <= (ev['status'] or 0) < 300 or ev['observed'].get('error'): break
+                    try: body = suite.next_request(side_spec,item,row['evidence']) if item['kind']=='report' else continuation(item['protocol'], body, ev['observed'])
+                    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                        row['continuation_note']=str(exc); break
+            cache[side][cache_key]=dict(id=item['id'],evidence=row['evidence'])
+            row.update(evaluate(item['protocol'], item, row['evidence']))
+        finally:
+            save(output/(item['id']+'.'+side+'.json'), row, keys)
+    persist()
+    try:
+        for item in selected['cases']:
+            report['current'] = item['name']
+            def side_row():
+                return dict(signature=signature(spec, item), evidence=[], checks=[], facts={}, verdict='unknown',
+                            reference_usable=False, evidence_complete=False, reason='尚未完成采集')
+            row = {**{k: item[k] for k in ('id', 'name', 'purpose', 'group', 'protocol')},
+                   'platform_a': side_row(), 'platform_b': side_row(), 'finished': False,
+                   'comparison': dict(status='inconclusive', reason='正在采集两侧证据', differences=[])}
+            for field in ('source_id','source_row','source_profile','source_title','notes','category'):
+                if field in item: row[field]=item[field]
+            report['cases'].append(row); persist()
+            async with asyncio.TaskGroup() as group:
+                group.create_task(side_run(item, 'a', spec, target_a, keys[0], transports[0], row['platform_a']))
+                group.create_task(side_run(item, 'b', second, target_b, keys[1], transports[1], row['platform_b']))
+            row['comparison'] = compare(row['platform_b'], row['platform_a'])
+            row['finished'] = True
+            save(output/(item['id']+'.json'), row, keys); persist()
+            print(f"双平台用例 {len(report['cases'])}/{len(selected['cases'])}：{item['name']} · {row['comparison']['status']}", flush=True)
+        report['status'] = 'completed'
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        report['status'] = 'interrupted'
+        raise
+    except Exception:
+        report['status'] = 'failed'
+        raise
+    finally:
+        for row in report['cases']:
+            if not row['finished']:
+                row['comparison'] = dict(status='inconclusive', reason='任务已中断，保留已采集证据', differences=[])
+                save(output/(row['id']+'.json'), row, keys)
+        report.pop('current', None); persist()
+    return report
+
+
+def main():
+    directory = Path(sys.argv[1])
+    config = json.loads((directory / 'input.json').read_text())
+    reference_file = directory / 'reference.json'
+    reference = json.loads(reference_file.read_text()) if reference_file.exists() else None
+    def stop(signum, frame): raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        if config['spec']['options']['operation'] == 'direct':
+            asyncio.run(execute_pair(config['spec'], config['target_a'], config['target_b'],
+                                    (os.environ.get('TVV_INTERFACE_KEY', ''), os.environ.get('TVV_INTERFACE_KEY_B', '')), directory/'results'))
+        else:
+            asyncio.run(execute(config['spec'], config['url'], os.environ.get('TVV_INTERFACE_KEY', ''), directory / 'results', reference))
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -27,6 +27,41 @@
 #thvv-concept .th-monitor-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}#thvv-concept .th-monitor-card{padding:16px;background:var(--th-panel);border:1px solid var(--th-line);border-radius:10px;text-align:center}#thvv-concept .th-monitor-card .th-card-value{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2;margin:6px 0 2px}#thvv-concept .th-monitor-card .th-card-label{font-size:12px;color:var(--th-muted)}@media(max-width:600px){#thvv-concept .th-monitor-cards{grid-template-columns:repeat(2,1fr)}}
 #thvv-concept .th-monitor-charts{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:14px}#thvv-concept .th-monitor-charts canvas{width:100%;border-radius:6px}@media(max-width:900px){#thvv-concept .th-monitor-charts{grid-template-columns:1fr}}
 #thvv-concept .th-meter{margin:8px 0}#thvv-concept .th-meter progress{display:block;width:100%;height:8px;accent-color:var(--th-accent)}#thvv-concept .th-meter[data-warn] progress{accent-color:#e8a630}#thvv-concept .th-meter[data-danger] progress{accent-color:#d64545}#thvv-concept .th-meter-label{display:flex;justify-content:space-between;font-size:12px;color:var(--th-muted);margin-top:4px}
+#thvv-concept .interface-check-table td{height:auto;padding:10px 8px;text-align:left;vertical-align:top;border-bottom:1px solid var(--th-line);overflow-wrap:anywhere}#thvv-concept .interface-check-table{table-layout:fixed;min-width:580px}#thvv-concept .interface-check-table th{padding:10px 8px;text-align:left}#thvv-concept .interface-check-table th:last-child{width:90px}
+#thvv-concept #th-target-panel>.th-mode{margin-top:0;margin-bottom:16px}
+#thvv-concept .th-target-grid.is-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+#thvv-concept .is-pair>.th-target-card{min-width:0;display:grid;grid-template-rows:auto 1fr auto;padding:18px;border:1px solid var(--th-line);border-radius:9px;border-top:3px solid var(--th-accent)}
+#thvv-concept .is-pair>#interface-target-b-card{border-top-color:#8463c4}
+#thvv-concept .th-target-heading{display:flex;align-items:center;gap:9px;margin-bottom:18px}
+#thvv-concept .th-target-heading small{font-size:12px;color:var(--th-muted);font-weight:400;margin-left:auto}
+#thvv-concept .th-target-letter{display:inline-grid;place-items:center;width:27px;height:27px;border-radius:6px;background:var(--th-tint);color:var(--th-accent);font-size:13px}
+#thvv-concept #interface-target-b-card .th-target-letter{background:#f0ebfa;color:#7651ad}
+#thvv-concept .is-pair .th-target-fields{grid-template-columns:1fr;gap:14px}
+#thvv-concept .is-pair .th-target-choice{min-height:86px}
+#thvv-concept .is-pair .th-object-picker{flex-wrap:nowrap;gap:8px}
+#thvv-concept .is-pair .th-object-picker .th-field{min-width:0}
+#thvv-concept .is-pair #th-new-object{flex-shrink:0;min-height:40px}
+@media(max-width:760px){#thvv-concept .th-target-grid.is-pair{grid-template-columns:1fr}#thvv-concept .is-pair>.th-target-card{padding:15px}#thvv-concept .is-pair .th-target-choice{min-height:0}}
+#thvv-concept .th-dropdown-btn[aria-expanded=true]{border-color:var(--th-accent);box-shadow:0 0 0 3px rgba(43,90,215,0.12)}
+#thvv-concept .th-dropdown-btn:disabled{background-color:var(--th-bg);color:var(--th-muted);cursor:not-allowed;box-shadow:none}
+#thvv-concept .th-dropdown-item{position:relative;padding-right:36px}
+#thvv-concept .th-dropdown-item[aria-selected=true]{background:var(--th-tint)}
+#thvv-concept .th-dropdown-item[aria-selected=true]::after{content:'✓';position:absolute;right:13px;top:9px;color:var(--th-accent)}
+#thvv-concept .th-dropdown-item:focus-visible{outline:none;background:var(--th-tint);box-shadow:inset 0 0 0 2px var(--th-accent)}
+#thvv-concept .th-interface-groups{display:grid;gap:10px;margin-top:12px}
+#thvv-concept .th-interface-protocol{border:1px solid var(--th-line);border-radius:8px;overflow:hidden;background:var(--th-panel)}
+#thvv-concept .th-interface-protocol-head{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--th-bg)}
+#thvv-concept .th-interface-protocol-toggle{display:flex;align-items:center;gap:12px;flex:1;min-width:0;border:0;background:transparent;color:var(--th-text);text-align:left;padding:4px 0;cursor:pointer}
+#thvv-concept .th-interface-protocol-toggle strong{display:block;font-size:14px;font-weight:600}
+#thvv-concept .th-interface-protocol-toggle small{display:block;color:var(--th-muted);font-size:11px;margin-top:2px}
+#thvv-concept .th-interface-chevron{font-size:24px;line-height:1;color:var(--th-muted);transition:transform .15s}
+#thvv-concept .th-interface-protocol-toggle[aria-expanded=true] .th-interface-chevron{transform:rotate(90deg)}
+#thvv-concept .th-interface-protocol-count{margin-left:auto;color:var(--th-muted);font-size:12px;white-space:nowrap}
+#thvv-concept .th-interface-protocol-actions{display:flex;gap:8px;flex-shrink:0}
+#thvv-concept .th-interface-protocol-actions button{font-size:12px}
+#thvv-concept .th-interface-protocol-body{padding:12px;border-top:1px solid var(--th-line)}
+#thvv-concept .th-interface-protocol-body .th-grid{margin-top:0;max-height:440px;overflow:auto;padding:3px}
+@media(max-width:600px){#thvv-concept .th-interface-protocol-head{flex-wrap:wrap;gap:8px;padding:10px 12px}#thvv-concept .th-interface-protocol-toggle{flex-basis:100%;gap:8px}#thvv-concept .th-interface-protocol-actions{margin-left:20px}#thvv-concept .th-interface-protocol-body{padding:8px}}
 </style>
 <div id="thvv-concept" aria-label="THVV 测试页面与接口配置保存">
   <div id="web-feedback" class="th-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></div>
@@ -47,7 +82,7 @@
         <div class="th-fields">
           <label class="th-field">对象名称<input id="th-connection-name" type="text" placeholder="为测试对象取一个名称" autocomplete="off"></label>
           <label class="th-field">API 密钥（可选）<input type="password" id="web-api-key" data-native="API_KEY" placeholder="可留空" autocomplete="new-password"><small class="th-default">可留空用于无需鉴权的端点；编辑时留空保留已保存密钥。</small></label>
-          <label class="th-field th-wide">接口基础地址 URL<input type="url" id="th-api-url" data-adapter="base-url-to-API_URL" placeholder="https://你的服务地址/v1" autocomplete="off"><span class="th-path-help"><span>通常填写到 <code>/v1</code>，无需填写 <code>/chat/completions</code> 或 <code>/messages</code>。</span><span>保留服务商要求的路径前缀和版本号；测试配置页会按协议补全并显示最终请求地址。</span></span></label>
+          <label class="th-field th-wide">接口基础地址 URL<input type="url" id="th-api-url" data-adapter="base-url-to-API_URL" placeholder="https://你的服务地址/v1" autocomplete="off"><span class="th-path-help"><span>通常填写到 <code>/v1</code>，无需填写 <code>/chat/completions</code> 、<code>/messages</code> 或 <code>/responses</code>。</span><span>保留服务商要求的路径前缀和版本号；测试配置页会按协议补全并显示最终请求地址。</span></span></label>
         </div>
         <div class="th-save-row"><button type="button" class="th-save-button" id="th-save-connection">保存测试对象</button><button type="button" class="th-link-button" id="th-cancel-edit" hidden>取消编辑</button><label class="th-check" id="web-clear-key-row" hidden><input type="checkbox" id="web-clear-key">清除已保存密钥</label><span class="th-small" id="th-connection-message" aria-live="polite">密钥加密保存在本机，不在页面和历史任务中回显。</span></div>
       </section>
@@ -66,25 +101,65 @@
         <div id="web-active-task-progress" class="th-space"></div>
         <button type="button" class="th-link-button th-space" id="web-view-active-task">查看当前任务</button>
       </section>
-      <section class="th-panel" aria-label="本次测试对象与协议">
-        <div class="th-object-picker"><label class="th-field">测试对象<div class="th-dropdown" id="th-test-object-wrap"><button type="button" class="th-dropdown-btn" id="th-test-object-btn">暂无测试对象</button><div class="th-dropdown-menu" id="th-test-object-menu" hidden></div></div><input type="hidden" id="th-test-object" value=""></label><button type="button" class="th-link-button" id="th-new-object">新增</button></div>
+      <section class="th-panel" id="th-target-panel" aria-label="本次测试对象与协议">
+        <div class="th-mode" aria-label="框架测试模块"><button type="button" data-mode="perf" aria-pressed="false">性能压测</button><button type="button" data-mode="eval" aria-pressed="true">效果评测</button><button type="button" data-mode="consistency" aria-pressed="false">接口一致性</button></div>
+        <p class="th-note" id="interface-pair-note" hidden>同一组用例同时请求两个平台，以 A 的实际行为为基准，判断 B 是否与 A 一致。用例预设检查仅作辅助说明。</p>
+        <div id="th-target-grid" class="th-target-grid">
+        <section id="interface-target-a-card" class="th-target-card" aria-label="测试对象配置">
+        <h3 id="interface-target-a-heading" class="th-target-heading" hidden><span class="th-target-letter">A</span>平台 A <small>行为基准</small></h3>
+        <div class="th-target-choice">
+        <div class="th-object-picker"><label class="th-field"><span id="th-object-label">测试对象</span><div class="th-dropdown" id="th-test-object-wrap"><button type="button" class="th-dropdown-btn" id="th-test-object-btn">暂无测试对象</button><div class="th-dropdown-menu" id="th-test-object-menu" hidden></div></div><input type="hidden" id="th-test-object" value=""></label><button type="button" class="th-link-button" id="th-new-object">新增</button></div>
         <p class="th-note" id="th-object-guidance" aria-live="polite">暂无测试对象，新增后即可用于测试；也可以先配置下面的参数。</p>
         <p class="th-note" id="th-current-object-detail" hidden></p>
-        <div class="th-mode" aria-label="框架测试模块"><button type="button" data-mode="perf" aria-pressed="false">性能压测</button><button type="button" data-mode="eval" aria-pressed="true">效果评测</button></div>
-        <div class="th-fields" style="margin-top:12px">
-          <label class="th-field th-wide">模型名称<input type="text" id="th-model" data-native="MODEL_NAME" placeholder="填写本次要测试的模型名" autocomplete="off"></label>
+        </div>
+        <div class="th-fields th-target-fields" style="margin-top:12px">
+          <label class="th-field th-wide"><span id="th-model-label">模型名称</span><input type="text" id="th-model" data-native="MODEL_NAME" placeholder="填写本次要测试的模型名" autocomplete="off"></label>
           <label class="th-field" id="th-protocol-field">接口协议<div class="th-dropdown" id="th-protocol-wrap"><button type="button" class="th-dropdown-btn" id="th-protocol-btn" data-placeholder>沿用框架默认</button><div class="th-dropdown-menu" id="th-protocol-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="" aria-selected="true">沿用框架默认</button><button type="button" class="th-dropdown-item" data-dropdown-value="openai">OpenAI 兼容</button><button type="button" class="th-dropdown-item" data-dropdown-value="anthropic">Anthropic 原生</button></div></div><input type="hidden" id="th-protocol" data-native="PROTOCOL" value=""></label>
-          <label class="th-field" id="th-provider-field">供应商名称<input type="text" id="th-provider-name" data-native="PROVIDER" placeholder="留空默认 unknown"></label>
+          <label class="th-field" id="th-provider-field"><span id="th-provider-label">供应商名称</span><input type="text" id="th-provider-name" data-native="PROVIDER" placeholder="留空默认 unknown"></label>
+        </div>
+        </section>
+        <section id="interface-target-b-card" class="th-target-card" aria-labelledby="interface-target-b-heading" hidden>
+          <h3 id="interface-target-b-heading" class="th-target-heading"><span class="th-target-letter">B</span>平台 B <small>与 A 比较</small></h3>
+          <div class="th-target-choice">
+            <label class="th-field">测试对象<div class="th-dropdown" id="interface-target-b-wrap"><button type="button" class="th-dropdown-btn" id="interface-target-b-btn" data-placeholder>暂无测试对象</button><div class="th-dropdown-menu" id="interface-target-b-menu" hidden></div></div><input type="hidden" id="interface-target-b" value=""></label>
+            <p class="th-note" id="interface-target-b-note">没有可选对象时，先到“测试对象”页新增。</p>
+          </div>
+          <div class="th-fields th-target-fields" style="margin-top:12px">
+            <label class="th-field">模型名称<input id="interface-model-b" type="text" placeholder="填写平台 B 的模型名，可与 A 不同" autocomplete="off"><small class="th-default">无内置默认模型，需填写或使用已配置的模型名。</small></label>
+            <label class="th-field">供应商名称<input id="interface-provider-b" type="text" placeholder="留空默认 unknown"><small class="th-default">用于标记任务和报告；留空默认 unknown，不影响请求路由。</small></label>
+          </div>
+        </section>
         </div>
         <p class="th-note" id="th-protocol-note">效果评测按当前代码使用 OpenAI 兼容接口。</p>
         <p class="th-note" id="th-resolved-url" aria-live="polite" hidden></p>
         <div class="th-save-row"><button type="button" class="th-link-button" id="web-check-connection">检查连通性</button><span id="web-connection-result" class="th-small" role="status">尚未检查</span></div>
       </section>
+      <section class="th-panel" id="interface-panel" hidden aria-label="接口一致性配置">
+        <h3>共用测试配置</h3>
+        <div class="th-fields th-space">
+          <label class="th-field">模型用例规则<div class="th-dropdown" id="interface-profile-wrap"><button type="button" class="th-dropdown-btn" id="interface-profile-btn">通用协议规则</button><div class="th-dropdown-menu" id="interface-profile-menu" hidden></div></div><input type="hidden" id="interface-profile" value="generic"></label>
+          <label class="th-field">单请求总超时（秒）<input id="interface-timeout" type="number" min="1" max="900" value="300"><small>本模块默认 300 秒（5 分钟），可修改；包含等待响应和完整流式接收。</small></label>
+        </div>
+        <p class="th-note" id="interface-basis"></p>
+        <p class="th-note">输出上限由各用例指定，下方显示实际发送的参数；未指定时不额外补值。Messages 协议所需的 max_tokens 已在用例中设置。</p>
+        <div class="th-fields th-space">
+          <label class="th-field">搜索测试项<input id="interface-search" type="search" placeholder="搜索参数、字段、工具、图片、PDF…"></label>
+          <label class="th-field">按协议筛选测试项<div class="th-dropdown" id="interface-filter-protocol-wrap" data-empty-placeholder="false"><button type="button" class="th-dropdown-btn" id="interface-filter-protocol-btn">全部协议</button><div class="th-dropdown-menu" id="interface-filter-protocol-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="" aria-selected="true">全部协议</button><button type="button" class="th-dropdown-item" data-dropdown-value="openai">Chat Completions</button><button type="button" class="th-dropdown-item" data-dropdown-value="anthropic">Messages</button><button type="button" class="th-dropdown-item" data-dropdown-value="responses">Responses</button></div></div><input type="hidden" id="interface-filter-protocol" value=""></label>
+        </div>
+        <p class="th-note" id="interface-filter-count" aria-live="polite"></p>
+        <h3 class="th-space">通用能力 <small id="interface-common-count"></small></h3>
+        <div class="th-interface-groups" id="interface-common"></div>
+        <h3 class="th-space">模型特殊能力 <small id="interface-special-count"></small></h3>
+        <div class="th-interface-groups" id="interface-special"></div>
+        <p class="th-note">相同请求合并采集、逐项比较；A、B 同时请求，请求组之间顺序执行，不自动重试。长文本、图片和 PDF 使用内置素材；选中这些用例会增加输入 Token。工具回传使用固定模拟结果；内置搜索用例会请求平台的搜索能力。</p>
+        <p class="th-notice" id="interface-plan" role="status">请选择测试用例。</p>
+        <div class="th-save-row"><button type="button" class="th-link-button" id="interface-check">检查运行环境</button><span class="th-small" id="interface-ready" role="status">复用网页运行环境；内置用例无需下载数据集或 Tokenizer。</span></div>
+      </section>
       <section class="th-panel" id="th-eval-panel" aria-labelledby="th-eval-heading">
         <h3 id="th-eval-heading">评测数据集</h3>
         <label class="th-check"><input type="checkbox" id="th-all-datasets" data-native="--datasets all"><span>使用框架的 all 范围</span></label>
         <p class="th-note" id="th-all-note" hidden>框架 all 默认排除 AIME25、AIME2026 和 SWE-Bench Pro；仍可单独选择它们。</p>
-        <div style="margin:8px 0 4px;display:flex;gap:12px"><button type="button" class="th-link-button" id="web-select-all-datasets">全选</button><button type="button" class="th-link-button" id="web-deselect-all-datasets">取消全选</button></div>
+        <div style="margin:8px 0 4px"><button type="button" class="th-link-button" id="web-toggle-datasets">全选</button></div>
         <div class="th-grid" id="th-datasets" aria-label="框架已注册的 18 个数据集"></div>
         <div class="th-rules th-space" id="web-evalscope-notice" hidden><p id="web-evalscope-message"></p><div class="th-save-row"><button type="button" class="th-link-button" data-evalscope-version="1.9.1" id="web-evalscope-upgrade">升级到 1.9.1</button> <button type="button" class="th-link-button" data-evalscope-version="1.9.0" id="web-evalscope-restore" hidden>恢复默认 1.9.0</button></div></div>
         <div class="th-notice" id="th-dependencies" role="status" hidden></div>
@@ -154,7 +229,7 @@
           <div class="th-save-row"><button type="button" class="th-link-button" id="web-confirm-cleanup">确认清理</button><button type="button" class="th-link-button" id="web-cancel-cleanup">取消</button></div>
         </section>
         <div class="th-footer"><div class="th-current" aria-live="polite"><strong id="th-selection-summary"></strong><p class="th-note" id="th-selection-detail"></p></div><button type="button" class="th-save-button" id="web-start" disabled>正在确认任务状态…</button></div>
-        <p class="th-note">已就绪后可直接开始测试，无需再次准备。开始前复用有效检查并验证服务连通性；发现缺失项时会提示，由你选择是否点击“准备缺失项”，不会自动安装或下载。</p>
+        <p class="th-note" id="web-start-note">已就绪后可直接开始测试，无需再次准备。开始前复用有效检查并验证服务连通性；发现缺失项时会提示，由你选择是否点击“准备缺失项”，不会自动安装或下载。</p>
       </section>
       </div>
       <div data-stage-panel="3" hidden>
@@ -222,4 +297,4 @@
     </main>
   </div>
 </div>
-<script src="/app.js" defer></script></body></html>
+<script src="/interface.js" defer></script><script src="/app.js" defer></script></body></html>

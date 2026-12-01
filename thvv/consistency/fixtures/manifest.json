@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "sources": {
+    "deepseek_flash": {
+      "file": "deepseek原厂 · DeepSeek V4.1 Flash · 原厂协议功能测试 v2 · 功能测试.html",
+      "sha256": "7be7bf2a9efc19cc6be6f2e4580cb3a05c7f4a0379f217b56b771fdc0108a40e",
+      "entries": 357
+    },
+    "glm_flash": {
+      "file": "GLM5.3原厂 · GLM 5.3 Flash · 原厂协议功能测试 v1 · GLM5.3原厂 · 功能测试.html",
+      "sha256": "1be968322aeaf188016fd5c40c380fbaee86394f856b2f405b9b4cdadfab2a3e",
+      "entries": 322
+    }
+  },
+  "request_sequences": 223,
+  "assets": {
+    "becf0cf30d6978325d9ccdea315923e2dbbf7e591c2857b92b5f82e41957bb98.png": "becf0cf30d6978325d9ccdea315923e2dbbf7e591c2857b92b5f82e41957bb98",
+    "ce4d2034f45bc0a69a4331e8652d09f07c68ee7032cbce639b9e8fb13d1ec011.png": "ce4d2034f45bc0a69a4331e8652d09f07c68ee7032cbce639b9e8fb13d1ec011",
+    "44008f4293b5ec4d9e731c30c457fdcc08f249260c587de74fe8fee2fd26670b.jpg": "44008f4293b5ec4d9e731c30c457fdcc08f249260c587de74fe8fee2fd26670b",
+    "73ab9b28b3e3fa553da6a3ed778e8e141244724522a3213ca5cf0d6e830c66e4.png": "73ab9b28b3e3fa553da6a3ed778e8e141244724522a3213ca5cf0d6e830c66e4",
+    "d200533edce0c08ea7c97735d085790d3c78d04521f4af9e14d802aa1497a7dd.pdf": "d200533edce0c08ea7c97735d085790d3c78d04521f4af9e14d802aa1497a7dd",
+    "2a2ab5c1a020d3ac3dfa469ea9026e11218a538ffb10034ab6602205a56f8534.pdf": "2a2ab5c1a020d3ac3dfa469ea9026e11218a538ffb10034ab6602205a56f8534"
+  },
+  "definitions": {
+    "catalog.json": "aee911cba26f8641dc5da002edfc6deb6f6b7f23e881e8ec61912be010e80f5c",
+    "requests.json.gz": "3be4494eefbf1148b065ba27753541038df8b1534978eaef5be6be838079a524"
+  }
+}

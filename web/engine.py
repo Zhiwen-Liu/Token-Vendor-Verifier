@@ -92,12 +92,12 @@ def base_url(value):
         _ = u.port
     except ValueError:
         raise ValueError('接口地址端口无效') from None
-    path = re.sub(r'/(chat/completions|messages)$', '', u.path.rstrip('/'), flags=re.I)
+    path = re.sub(r'/(chat/completions|messages|responses)$', '', u.path.rstrip('/'), flags=re.I)
     return urlunsplit((u.scheme, u.netloc, path, '', ''))
 
 
 def endpoint(url, protocol):
-    return base_url(url) + ('/messages' if protocol == 'anthropic' else '/chat/completions')
+    return base_url(url) + {'anthropic': '/messages', 'openai': '/chat/completions', 'responses': '/responses'}[protocol]
 
 
 def engine_python():
@@ -123,6 +123,11 @@ def readiness():
 
 
 def normalize_spec(data):
+    if data['mode'] == 'consistency':
+        from thvv.consistency.catalog import normalize
+        return normalize(data)
+    if data.get('protocol') == 'responses':
+        raise ValueError('Responses 当前仅用于接口一致性测试')
     result = {key: data[key] for key in ('object_id', 'model', 'mode', 'protocol')}
     model = result['model'].strip()
     if not model or model.startswith(('/', '-')) or '..' in model.split('/') or any(ord(c) < 32 for c in model):
@@ -169,6 +174,30 @@ def normalize_spec(data):
 
 def prepare_run(task, workspace, secrets):
     """Real source directories keep all native outputs inside this task's workspace."""
+    if task['spec']['mode'] == 'consistency':
+        if workspace.is_symlink() or (workspace / 'consistency').is_symlink():
+            raise ValueError('任务工作目录不能是符号链接')
+        from thvv.consistency.runner import save
+        from thvv.consistency.suite import readiness as fixture_readiness
+        if not fixture_readiness()['ready']:
+            raise ValueError('接口测试用例或内置素材不完整，请恢复项目文件后重试')
+        workspace.mkdir(parents=True, exist_ok=True)
+        dest = workspace / 'consistency'
+        dest.mkdir(exist_ok=True)
+        save(dest / 'input.json', {'spec': task['spec'], 'url': task['object']['url'],
+                                 'target_a': task['object'], 'target_b': task.get('target_b')})
+        source = workspace.parent / 'reference.json'
+        if source.is_file():
+            shutil.copy2(source, dest / 'reference.json')
+            (dest / 'results').mkdir(exist_ok=True)
+            shutil.copy2(source, dest / 'results/reference.json')
+        env = dict(os.environ)
+        env.pop('PYTHONHOME', None)
+        env['PYTHONPATH'] = str(ROOT)
+        env['TVV_INTERFACE_KEY'] = secrets.get('api_key', '')
+        env['TVV_INTERFACE_KEY_B'] = secrets.get('api_key_b', '')
+        env['PYTHONUNBUFFERED'] = '1'
+        return [sys.executable, '-m', 'thvv.consistency.runner', str(dest)], env
     if workspace.is_symlink():
         raise ValueError('任务工作目录不能是符号链接')
     for mode in ('perf', 'eval'):

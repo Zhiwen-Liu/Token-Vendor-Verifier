@@ -17,6 +17,8 @@ def check(url, model, protocol, key=''):
     elif key:
         headers['Authorization'] = 'Bearer ' + key
     payload = {'model': model, 'messages': [{'role': 'user', 'content': 'Hi'}], 'max_tokens': 1, 'stream': False}
+    if protocol == 'responses':
+        payload = {'model': model, 'input': 'Hi', 'max_output_tokens': 1, 'stream': False}
     started = time.monotonic()
     result = {'ready': False, 'url': address, 'http_status': None}
     try:
@@ -41,6 +43,7 @@ def check(url, model, protocol, key=''):
                     result['message'] = f'HTTP {response.status_code} · {message}' + (f'：{str(detail)[:500]}' if detail else '')
                 elif isinstance(data, dict) and not data.get('error') and (
                     (protocol == 'openai' and isinstance(data.get('choices'), list) and bool(data['choices']))
+                    or (protocol == 'responses' and data.get('object') == 'response' and isinstance(data.get('output'), list))
                     or (protocol == 'anthropic' and data.get('type') == 'message' and isinstance(data.get('content'), list))
                 ):
                     result.update(ready=True, message='模型调用成功，接口、鉴权与协议检查通过')

@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from typing import Literal
 
-from . import connectivity, engine
+from . import connectivity, engine, interface
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import task_progress
@@ -55,16 +55,25 @@ class ObjectInput(BaseModel):
     api_key: str | None = Field(default=None, max_length=8192)
 
 
+class ComparisonTargetInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    object_id: str = ''
+    model: str = Field(min_length=1, max_length=300)
+    provider_name: str = ''
+
+
 class TaskInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     object_id: str = ''
     model: str = Field(min_length=1, max_length=300)
-    mode: Literal['perf', 'eval']
-    protocol: Literal['openai', 'anthropic'] = 'openai'
+    mode: Literal['perf', 'eval', 'consistency']
+    protocol: Literal['openai', 'anthropic', 'responses'] = 'openai'
+    case_ids: list[str] = []
     datasets: list[str] = []
     all: bool = False
     options: dict[str, str] = {}
     judge_api_key: str | None = Field(default=None, max_length=8192)
+    target_b: ComparisonTargetInput | None = None
 
 
 class ConnectionCheckInput(BaseModel):
@@ -72,7 +81,12 @@ class ConnectionCheckInput(BaseModel):
     object_id: str = ''
     replay_id: str | None = None
     model: str = Field(min_length=1, max_length=300)
-    protocol: Literal['openai', 'anthropic'] = 'openai'
+    protocol: Literal['openai', 'anthropic', 'responses'] = 'openai'
+    side: Literal['a', 'b'] = 'a'
+
+
+class InterfacePlanInput(TaskInput):
+    replay_id: str | None = None
 
 
 class JudgeCheckInput(BaseModel):
@@ -257,7 +271,7 @@ def publish_artifacts(workspace, target, secrets):
     target = target.with_name(target.name + '.building')
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(exist_ok=True)
-    for mode in ('perf', 'eval'):
+    for mode in ('perf', 'eval', 'consistency'):
         source = workspace / mode / 'results'
         if not source.exists():
             continue
@@ -269,7 +283,9 @@ def publish_artifacts(workspace, target, secrets):
                 continue
             dest = target / mode / path.relative_to(source)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if suffix == '.xlsx':
+            if mode == 'consistency':
+                shutil.copy2(path, dest)
+            elif suffix == '.xlsx':
                 with zipfile.ZipFile(path) as src, zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as out:
                     for name in src.namelist():
                         data = src.read(name)
@@ -307,7 +323,7 @@ class Runner:
                     publish_artifacts(folder / 'work', folder / 'artifacts', task['secrets'])
                 except Exception:
                     pass
-        self.store.execute("UPDATE tasks SET status='interrupted',finished=?,error=? WHERE status='running'", (now(), "服务重启，原任务已中断，可点击继续恢复执行"))
+        self.store.execute("UPDATE tasks SET status='interrupted',finished=?,error=? WHERE status='running'", (now(), "服务重启，原任务已中断；已采集证据保留，请在历史任务查看可用的恢复操作"))
         for t in self.store.rows("SELECT id FROM tasks WHERE status='queued' ORDER BY created"):
             self.jobs.put(t['id'])
         self.thread = threading.Thread(target=self.work, daemon=True)
@@ -427,6 +443,8 @@ class Runner:
     def pause_task(self, task_id):
         if self.current_task_id != task_id or not self.process or self.process.poll() is not None:
             return False
+        if self.store.task(task_id)['spec']['mode'] == 'consistency':
+            return False
         if self.paused:
             return True
         try:
@@ -511,7 +529,7 @@ def create_app(data_dir=None, run_jobs=True):
             response = await call_next(request)
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Cache-Control'] = 'no-store'
-        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers.setdefault('X-Frame-Options', 'DENY')
         response.headers['Referrer-Policy'] = 'same-origin'
         return response
 
@@ -551,6 +569,31 @@ def create_app(data_dir=None, run_jobs=True):
         datasets, excluded = engine.registry()
         return {'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '6e7a150', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
 
+    @app.get('/api/interface/catalog')
+    def interface_catalog():
+        return interface.metadata()
+
+    @app.get('/api/interface/references')
+    def interface_references():
+        return interface.references(store)
+
+    @app.get('/api/interface/readiness')
+    def interface_readiness():
+        return interface.readiness()
+
+    @app.post('/api/interface/plan')
+    def interface_plan(data: InterfacePlanInput):
+        if data.mode != 'consistency': raise ValueError('请选择接口一致性测试')
+        spec = engine.normalize_spec(data.model_dump())
+        result = interface.plan(spec)
+        result['reference_error'] = None
+        try:
+            snapshot = interface.reference_snapshot(store, spec, data.replay_id)
+            result['reference'] = snapshot.get('identity') if snapshot else None
+        except (ValueError, HTTPException) as exc:
+            result['reference_error'] = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        return result
+
     @app.get('/api/objects')
     def objects():
         return [{**{k: row[k] for k in ('id', 'name', 'url', 'updated')}, 'has_api_key': bool(store.decrypt(row['secret']).get('api_key'))} for row in store.rows('SELECT * FROM objects ORDER BY updated DESC')]
@@ -586,10 +629,13 @@ def create_app(data_dir=None, run_jobs=True):
         store.execute('DELETE FROM objects WHERE id=?', (object_id,))
         return {'deleted': True}
 
-    def resolve_object(object_id, source=None):
+    def resolve_object(object_id, source=None, side='a'):
         if source:
             original = store.task(source, private=True)
-            return original['object'], original['secrets']
+            if side == 'a':
+                return original['object'], original['secrets']
+            if original.get('target_b'):
+                return original['target_b'], {'api_key': original['secrets'].get('api_key_b', '')}
         rows = store.rows('SELECT * FROM objects WHERE id=?', (object_id,))
         if not rows:
             raise ValueError('请选择已保存的测试对象')
@@ -600,7 +646,7 @@ def create_app(data_dir=None, run_jobs=True):
         model = data.model.strip()
         if not model or any(ord(c) < 32 for c in model):
             raise ValueError('请填写有效模型名称')
-        obj, secrets = resolve_object(data.object_id, data.replay_id)
+        obj, secrets = resolve_object(data.object_id, data.replay_id, data.side)
         return connectivity.check(obj['url'], model, data.protocol, secrets.get('api_key', ''))
 
     def judge_check(options, key):
@@ -694,7 +740,19 @@ def create_app(data_dir=None, run_jobs=True):
                     pids.append((worker.process.pid, key))
         return collect_all(active_pids=pids)
 
-    def validate_start(spec, obj, secrets):
+    def validate_start(spec, obj, secrets, target_b=None):
+        if spec['mode'] == 'consistency':
+            if environment.busy(): raise HTTPException(409, '环境操作正在进行，请结束后再开始测试')
+            if not interface.readiness()['ready']: raise HTTPException(409, '接口模块依赖版本不符，请按 web/requirements.txt 准备网页环境')
+            targets = [('平台 A', obj, spec['model'], secrets.get('api_key', ''))]
+            if target_b is not None:
+                targets.append(('平台 B', target_b, spec['target_b']['model'], secrets.get('api_key_b', '')))
+            for label, target, model, key in targets:
+                for protocol in interface.plan(spec)['protocols']:
+                    connection = connectivity.check(target['url'], model, protocol, key)
+                    if not connection['ready']:
+                        raise HTTPException(409, '开始前连通性检查失败（' + label + ' · ' + interface.PROTOCOLS[protocol] + '）：' + connection['message'])
+            return
         needs_judge = engine.requires_judge(spec)
         if needs_judge and not secrets.get('judge_api_key', '').strip():
             raise ValueError('所选数据集需要裁判模型 API 密钥')
@@ -724,14 +782,27 @@ def create_app(data_dir=None, run_jobs=True):
             raise HTTPException(409, '已有测试任务正在进行（' + active[0]['id'][:8] + '），请等待结束后再开始测试')
         spec = engine.normalize_spec(data.model_dump())
         obj, secrets = resolve_object(spec['object_id'], source)
+        target_b = None
+        if spec['mode'] == 'consistency' and spec['options']['operation'] == 'direct':
+            target_b, second_secrets = resolve_object(spec['target_b']['object_id'], source, 'b')
+            secrets['api_key_b'] = second_secrets.get('api_key', '')
         if data.judge_api_key is not None:
             secrets['judge_api_key'] = data.judge_api_key
         if any(any(ord(c) < 32 for c in v) for v in secrets.values()):
             raise ValueError('密钥不能包含控制字符')
-        validate_start(spec, obj, secrets)
+        reference = interface.reference_snapshot(store, spec, source) if spec['mode'] == 'consistency' else None
+        validate_start(spec, obj, secrets, target_b)
         task_id = uuid.uuid4().hex
         payload = {'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
                    'retry_of': retry_of, 'framework_commit': '6e7a150'}
+        if target_b is not None:
+            payload['target_b'] = target_b
+        if spec['mode'] == 'consistency':
+            payload['framework_commit'] = 'tvv-interface/' + spec['rules_version']
+        if reference is not None:
+            folder = store.directory / 'tasks' / task_id
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'reference.json').write_text(json.dumps(reference, ensure_ascii=False))
         store.execute('INSERT INTO tasks(id,payload,secrets,status,created) VALUES(?,?,?,?,?)', (task_id, json.dumps(payload), store.encrypt(secrets), 'queued', now()))
         if run_jobs:
             runner.jobs.put(task_id)
@@ -809,6 +880,8 @@ def create_app(data_dir=None, run_jobs=True):
             summaries.extend(json.loads(p.read_text(), parse_constant=lambda _: None).get('results', []))
         task['eval_results'] = summaries
         task['perf_results'] = [json.loads(p.read_text(), parse_constant=lambda _: None) for p in root.glob('**/benchmark_summary.json')]
+        if task['spec']['mode'] == 'consistency':
+            task['interface_results'] = interface.summary(store, task_id)
         return task
 
     @app.get('/api/tasks/{task_id}/logs')
@@ -820,6 +893,14 @@ def create_app(data_dir=None, run_jobs=True):
                 f.seek(max(0, path.stat().st_size - 100_000))
                 text = f.read().decode(errors='replace')
         return {'text': text}
+
+    @app.get('/api/tasks/{task_id}/interface-report')
+    def interface_report(task_id: str):
+        task = store.task(task_id)
+        if task['spec']['mode'] != 'consistency': raise HTTPException(404, '此任务没有接口一致性报告')
+        from thvv.consistency.report import render
+        html = render(task_folder(task_id)/'artifacts/consistency', task)
+        return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
 
     @app.get('/api/tasks/{task_id}/artifacts/{name:path}')
     def artifact(task_id: str, name: str):

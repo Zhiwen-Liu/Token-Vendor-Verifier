@@ -1,6 +1,7 @@
 """Read bounded native log output; percentages describe the current stage only."""
 from datetime import datetime, timezone
 import math
+import json
 import re
 
 
@@ -71,6 +72,17 @@ def task_progress(task, folder):
         except FileNotFoundError:
             pass
     result = parse_progress(task['spec'], text)
+    if task['spec']['mode'] == 'consistency':
+        for file in (folder / 'work/consistency/results/progress.json', folder / 'artifacts/consistency/progress.json'):
+            if file.is_file():
+                try:
+                    progress = json.loads(file.read_text())
+                    total = progress['total']
+                    result.update(stage=progress['stage'], completed=progress['completed'], total=total, unit='个用例',
+                                  percent=round(100 * progress['completed'] / total, 1) if total else None,
+                                  context=f"已发出 {progress['requests_sent']} 次请求 / 最多 {progress['planned_requests']} 次")
+                except (ValueError, KeyError): pass
+                break
     if status == 'queued':
         result.update(stage='等待任务启动', percent=None)
     elif status == 'succeeded':
