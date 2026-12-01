@@ -441,30 +441,32 @@ class Runner:
             return changed.rowcount == 1
 
     def pause_task(self, task_id):
-        if self.current_task_id != task_id or not self.process or self.process.poll() is not None:
-            return False
-        if self.store.task(task_id)['spec']['mode'] == 'consistency':
-            return False
-        if self.paused:
-            return True
-        try:
-            os.killpg(self.process.pid, signal.SIGSTOP)
-            self.paused = True
-            return True
-        except (OSError, ProcessLookupError):
-            return False
+        with self.control_lock:
+            if self.current_task_id != task_id or not self.process or self.process.poll() is not None:
+                return False
+            if self.store.task(task_id)['spec']['mode'] == 'consistency':
+                return False
+            if self.paused:
+                return True
+            try:
+                os.killpg(self.process.pid, signal.SIGSTOP)
+                self.paused = True
+                return True
+            except (OSError, ProcessLookupError):
+                return False
 
     def resume_task(self, task_id):
-        if self.current_task_id != task_id or not self.process or self.process.poll() is not None:
-            return False
-        if not self.paused:
-            return True
-        try:
-            os.killpg(self.process.pid, signal.SIGCONT)
-            self.paused = False
-            return True
-        except (OSError, ProcessLookupError):
-            return False
+        with self.control_lock:
+            if self.current_task_id != task_id or not self.process or self.process.poll() is not None:
+                return False
+            if not self.paused:
+                return True
+            try:
+                os.killpg(self.process.pid, signal.SIGCONT)
+                self.paused = False
+                return True
+            except (OSError, ProcessLookupError):
+                return False
 
     def resume_interrupted(self, task_id):
         """Resume an interrupted task using --use-cache with existing workspace."""
@@ -726,8 +728,10 @@ def create_app(data_dir=None, run_jobs=True):
         if light:
             return collect_light()
         pids = []
-        if runner.process and runner.process.poll() is None:
-            pids.append((runner.process.pid, '测试任务'))
+        with runner.control_lock:
+            current = runner.process
+            if current and current.poll() is None:
+                pids.append((current.pid, '测试任务'))
         if environment.process and hasattr(environment.process, 'pid'):
             try:
                 if environment.process.poll() is None:
@@ -899,7 +903,10 @@ def create_app(data_dir=None, run_jobs=True):
         task = store.task(task_id)
         if task['spec']['mode'] != 'consistency': raise HTTPException(404, '此任务没有接口一致性报告')
         from thvv.consistency.report import render
-        html = render(task_folder(task_id)/'artifacts/consistency', task)
+        try:
+            html = render(task_folder(task_id)/'artifacts/consistency', task)
+        except (ValueError, KeyError, OSError, TypeError):
+            raise HTTPException(409, '报告数据损坏或不完整，无法生成页面')
         return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
 
     @app.get('/api/tasks/{task_id}/artifacts/{name:path}')
