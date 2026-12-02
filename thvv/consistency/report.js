@@ -5,4 +5,5 @@
  for(const id of ['search','status','group'])document.getElementById(id).addEventListener('input',filter);
  document.querySelectorAll('time').forEach(t=>{const date=new Date(t.textContent);if(!Number.isNaN(date.getTime()))t.textContent=date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' 北京时间';});
  document.addEventListener('toggle',height,true);new ResizeObserver(height).observe(root);filter();
+ document.addEventListener('click',e=>{const link=e.target.closest('a.blocker-case');if(!link)return;e.preventDefault();const id=link.getAttribute('href').slice(1);const target=document.getElementById(id);if(!target)return;document.getElementById('status').value='';document.getElementById('search').value='';document.getElementById('group').value='';filter();target.classList.remove('highlight');void target.offsetWidth;target.classList.add('highlight');target.scrollIntoView({behavior:'smooth',block:'start'});});
 })();

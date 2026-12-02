@@ -263,6 +263,18 @@ def expectation(a, b):
 
 
 
+def capability(c,a):
+    name=c['name'].split('] ',1)[-1]
+    req=((a.get('evidence') or [{}])[0].get('request') or {})
+    ids=[d['id'] for d in c.get('comparison',{}).get('differences',[])]
+    if any('.error' in i for i in ids): return '错误响应'
+    for key,label in (('thinking','关闭思考（thinking）'),('stream_options','流式用量（stream_options）'),('logprobs','logprobs 输出'),('tools','工具调用')):
+        if key in req: return label
+    if 'usage' in name: return 'usage 字段结构'
+    if 'choices' in name: return '响应结构字段'
+    return name
+
+
 def root_causes(rows):
     groups={}
     for number,(c,a,b) in enumerate(rows,1):
@@ -270,9 +282,14 @@ def root_causes(rows):
         if comparison.get('status')!='different': continue
         findings=finding_rows(a,b,comparison,True)
         if not findings: continue
-        key=tuple(sorted(f['label']+'|'+'/'.join(sorted(i.split('.',1)[-1] for i in f['ids'])) for f in findings))
-        group=groups.setdefault(key,dict(label='；'.join(dict.fromkeys(f['label'] for f in findings)),fields='、'.join(dict.fromkeys(i.split('.',1)[-1] for f in findings for i in f['ids'])),numbers=[],a=findings[0]['a'],b=findings[0]['b']))
+        cap=capability(c,a)
+        group=groups.setdefault(cap,dict(label=cap,fields='',numbers=[],a=findings[0]['a'],b=findings[0]['b'],_fields=[],summaries=[]))
         group['numbers'].append(number)
+        group['_fields'].extend(i.split('.',1)[-1] for f in findings for i in f['ids'])
+        group['summaries'].extend(f['summary'] for f in findings[:2])
+    for g in groups.values():
+        g['fields']='、'.join(dict.fromkeys(g.pop('_fields')))
+        g['overview']=' '.join(dict.fromkeys(s for s in g.pop('summaries') if s))[:220]
     return sorted(groups.values(),key=lambda g:-len(g['numbers']))
 
 
@@ -319,12 +336,24 @@ def render(directory, task):
     for label,n,kind in stats: parts.append('<div class="stat '+kind+'"><strong>'+str(n)+'</strong><span>'+label+'</span></div>')
     parts.append('</div></section>')
     causes=root_causes(rows) if paired else []
+    if paired:
+        blocked=counts['different']>0
+        undecided=counts['inconclusive']+counts['not_run']
+        verdict='不准入' if blocked else '待定' if undecided else '准入'
+        reason=('存在 '+str(counts['different'])+' 个与 A 不一致的用例，涉及 '+str(len(causes))+' 项能力：'+'、'.join(g['label'] for g in causes)+'。任何不一致均视为阻断项。') if blocked else ('没有不一致用例，但仍有 '+str(undecided)+' 个用例无法判定或未执行，需补测后再给结论。') if undecided else '全部 '+str(selected)+' 个用例与 A 一致。'
+        parts.append('<section class="report-summary"><h2>准入结论：'+esc(verdict)+'</h2><p>'+esc(reason)+'</p></section>')
     if causes:
-        parts.append('<section class="report-summary"><h2>差异按根因归并</h2><p class="scope">共 '+str(counts['different'])+' 个不一致用例，归并为 '+str(len(causes))+' 类差异；同一根因在多个用例中重复出现，只算一类。</p>')
-        for g in causes:
-            nums=' '.join('#'+str(n).zfill(2) for n in g['numbers'][:30])+(' 等' if len(g['numbers'])>30 else '')
-            parts.append('<section class="finding-row"><h5>'+esc(g['label'])+' · '+str(len(g['numbers']))+' 个用例</h5><p class="scope">涉及字段：'+esc(g['fields'])+'</p><div class="finding-values"><div><span>平台 A 实际（示例）</span><p>'+esc(short(g['a'],200))+'</p></div><div><span>平台 B 实际（示例）</span><p>'+esc(short(g['b'],200))+'</p></div></div><p class="finding-meaning">用例编号：'+esc(nums)+'</p></section>')
-        parts.append('</section>')
+        parts.append('<section class="report-summary" id="blockers"><h2>阻断项（按能力归并）</h2><p class="scope">共 '+str(counts['different'])+' 个不一致用例，归并为 '+str(len(causes))+' 项能力。点击跳转到对应用例。</p><div class="blocker-list">')
+        for gi,g in enumerate(causes):
+            first_num=g['numbers'][0]
+            case_links=' '.join('<a class="blocker-case" href="#case-'+str(n).zfill(3)+'">#'+str(n).zfill(2)+'</a>' for n in g['numbers'])
+            parts.append('<div class="blocker-card" data-blocker="'+str(gi)+'">'
+                +'<div class="blocker-heading"><strong>'+esc(g['label'])+'</strong><span class="blocker-count">'+str(len(g['numbers']))+' 个用例</span></div>'
+                +'<p class="blocker-overview">'+esc(g['overview'])+'</p>'
+                +'<div class="blocker-ab"><div><span class="letter a">A</span> '+esc(short(g['a'],120))+'</div><div><span class="letter b">B</span> '+esc(short(g['b'],120))+'</div></div>'
+                +'<div class="blocker-cases">'+case_links+'</div>'
+                +'</div>')
+        parts.append('</div></section>')
     if operation!='direct':
         parts.append('<p class="notice">这是历史任务，保留当时的判断，不重新判分。“一致”只表示原记录中的对照结果；基础规则检查保留在展开明细中。</p>')
     parts.append('<section class="toolbar"><input id="search" type="search" placeholder="搜索测试内容或差异" aria-label="搜索用例"><select id="status" aria-label="按结果筛选"><option value="">全部结果</option><option value="issues">只看差异与问题</option>')
@@ -339,7 +368,7 @@ def render(directory, task):
         explanation,findings=case_explanation(c,a,b,paired)
         outcome_badge=badge(s, COMPARISON_LABELS if paired else LABELS)
         keywords=' '.join([name,scenario,PROTOCOLS.get(proto,proto),explanation,*[f['label']+' '+f['a']+' '+f['b'] for f in findings]]).lower()
-        parts.append('<article class="case" data-status="'+esc(s)+'" data-group="'+esc(c.get('group','common'))+'" data-issue="'+str(int(bad))+'" data-search="'+esc(keywords)+'"><header class="case-header"><div class="case-heading"><div class="case-tags">'+esc(group)+' · '+esc(PROTOCOLS.get(proto,proto))+'</div><h3><span class="case-number">'+str(number).zfill(2)+'</span>'+esc(name)+'</h3></div>'+outcome_badge+'</header><div class="case-body">')
+        parts.append('<article class="case" id="case-'+str(number).zfill(3)+'" data-status="'+esc(s)+'" data-group="'+esc(c.get('group','common'))+'" data-issue="'+str(int(bad))+'" data-search="'+esc(keywords)+'"><header class="case-header"><div class="case-heading"><div class="case-tags">'+esc(group)+' · '+esc(PROTOCOLS.get(proto,proto))+'</div><h3><span class="case-number">'+str(number).zfill(2)+'</span>'+esc(name)+'</h3></div>'+outcome_badge+'</header><div class="case-body">')
         parts.append('<div class="test-purpose"><span class="section-label">测了什么</span><p>'+esc(scenario)+'</p>')
         if c.get('source_row'):
             source='DeepSeek 报告' if c.get('source_profile')=='deepseek_flash' else 'GLM 报告'
