@@ -244,9 +244,17 @@
       </section>
       </div>
       <div data-stage-panel="3" hidden>
-      <div class="th-stage-heading"><h2>历史任务</h2><p class="th-small">通过每条任务的操作栏查看详情、重放或删除任务。</p></div>
+      <div class="th-stage-heading"><h2>结论与历史</h2><p class="th-small">按测试模块分开查看历史记录，通过每条任务的操作栏查看详情、重放或删除任务。</p></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;align-items:center">
+        <div class="th-mode" style="margin-top:0" aria-label="按模块筛选历史任务">
+          <button type="button" data-history-tab="consistency" aria-pressed="true">接口一致性</button>
+          <button type="button" data-history-tab="eval" aria-pressed="false">效果评测</button>
+          <button type="button" data-history-tab="perf" aria-pressed="false">性能压测</button>
+        </div>
+        <input id="web-history-search" type="search" placeholder="搜索对象、模型、供应商或任务 ID…" aria-label="搜索历史任务" style="flex:1;min-width:200px;max-width:340px;margin-left:auto">
+      </div>
       <section class="th-panel" aria-labelledby="th-history-heading">
-        <h3 id="th-history-heading">任务列表</h3>
+        <h3 id="th-history-heading">任务列表 <small id="web-history-count" class="th-small"></small></h3>
         <div class="th-table-wrap"><table class="th-history-table"><thead><tr><th scope="col">任务</th><th scope="col">测试内容</th><th scope="col">状态</th><th scope="col">时间</th><th scope="col">操作</th></tr></thead><tbody id="web-history-rows"><tr><td colspan="5">暂无测试任务。</td></tr></tbody></table></div>
         <p class="th-note">查看：打开任务详情，展示结论、当次配置、报告和日志。重放：带入该任务配置，再开始一次测试。删除：确认后删除该任务。</p>
       </section>
