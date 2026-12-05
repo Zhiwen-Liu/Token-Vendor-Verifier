@@ -8,6 +8,9 @@ PROTOCOLS = {'openai': 'Chat Completions', 'anthropic': 'Messages', 'responses':
 LABELS = {'consistent': '已测项一致', 'different': '存在差异', 'inconclusive': '无法判定', 'not_run': '未执行',
           'pass': '通过', 'fail': '未通过', 'unknown': '无法判定'}
 COMPARISON_LABELS = {'consistent':'与 A 一致', 'different':'与 A 不一致', 'inconclusive':'无法判定', 'not_run':'未执行'}
+SEVERITY_LABELS = {'A': 'A 级 · 严重（影响使用）', 'B': 'B 级 · 建议对齐', 'C': 'C 级 · 可忽略'}
+SEVERITY_SHORT = {'A': 'A 级 · 严重', 'B': 'B 级 · 建议对齐', 'C': 'C 级 · 可忽略'}
+SEVERITY_RANK = {'A': 0, 'B': 1, 'C': 2}
 TYPES = {'string': '字符串', 'integer': '整数', 'number': '数值', 'boolean': '布尔值', 'array': '数组',
          'object': '对象', 'missing': '字段缺失', 'null': 'null（空值）', 'missing/null': '缺失或 null',
          'accepted': '接受请求', 'rejected': '拒绝请求', 'json': 'JSON', 'stream': '流式'}
@@ -23,6 +26,12 @@ def value(value):
 
 
 def badge(status, labels=LABELS): return '<span class="badge '+esc(status)+'">'+esc(labels.get(status, status))+'</span>'
+
+
+def severity_badge(sev, *, short=False):
+    if sev not in SEVERITY_LABELS:
+        return ''
+    return '<span class="badge sev-'+sev.lower()+'">'+esc(SEVERITY_SHORT[sev] if short else SEVERITY_LABELS[sev])+'</span>'
 
 
 def code(data):
@@ -78,6 +87,56 @@ def evidence(side, label):
 
 # Presentation only: describe the saved checks; never run current rules on old evidence.
 SCENARIOS = {
+    # 智谱基础套件（v7）
+    'basic_chat': '发送含 system 与 user 的最小非流式请求，检查响应结构（id/object/created/model/choices）、角色、正文、finish_reason 与 Token 用量。',
+    'basic_multi_turn': '在 3 轮 user/assistant/user 消息中放入两个固定标记，检查多轮历史是否按序透传与保留。',
+    'stream_basic': '开启 stream=true（不附带额外流式参数），检查 SSE 分块解析、中文/重音字母/日文完整性、finish_reason 与 [DONE] 终止标记。',
+    'stream_include_usage': '传入 OpenAI 标准 stream_options={"include_usage":true}，检查流式末尾是否返回有效 usage 用量统计。',
+    'param_max_tokens': '设置极小 max_tokens=16 并请求长文本输出，检查 finish_reason 是否为 length 且输出 Token 不超上限（兼容思考模型）。',
+    'param_max_completion_tokens': '按新版 OpenAI SDK 规范传 max_completion_tokens=2048（不传 max_tokens），验证参数接受与基础响应兼容。',
+    'param_stop': '要求输出 1 到 20 并传入 stop=["15"]（停止词不出现在题干中，避免思考阶段提前触发），检查输出在 15 之前截断。',
+    'param_json_object': '声明 response_format={"type":"json_object"}，检查返回正文为严格合法的 JSON 对象且符合预设键与布尔类型。',
+    'param_json_schema': '声明 response_format / text.format 为 json_schema（strict=true），检查平台接受情况及必填字段、类型、枚举与 additionalProperties=false 约束。',
+    'vlm_image_basic': '通过标准 image_url Data URI 发送内置 32×32 纯红色 PNG，验证 GLM-5.3-Flash / GLM-5.4 等 VLM 的图文输入链路与基础识色。',
+    'error_missing_messages': '故意省略必填字段 messages，检查接口是否返回 4xx 拒绝及错误结构，并对照两侧拒绝行为是否一致。',
+    'error_invalid_param': '故意传入字符串形式的 max_tokens / max_output_tokens="invalid-integer"，检查接口是否返回 4xx 拒绝及错误结构，并对照两侧拒绝行为。',
+    'system_blocks_cache_control': '按 Claude Code 格式发送数组形态 system 块并携带 cache_control={"type":"ephemeral"}，验证兼容并观测缓存用量字段。',
+    'thinking_tool_roundtrip': '开启 thinking 并触发 tool_use，第 2 步原样回传含 signature 的 thinking 块、tool_use 与 tool_result，验证 Agent 闭环。',
+    'reasoning_effort': '传入 Responses 原生 reasoning={"effort":"low"}，检查参数接受、output 中 reasoning 项观测及最终答案 80。',
+    'input_token_repeat_stability': '连续发送 3 次完全相同的请求，检验输入 Token 是否完全恒定（波动为 0），排查多后端混池、动态注入或缓存口径抖动。',
+    'input_token_baseline_slope': '分两步发送极短无 system 基线与固定 ~700 token 中英文本，拆解固定截距差与增量斜率，区分隐藏注入、分词器差异与计费倍率放大。',
+    'input_token_tool_overhead': '分两步对比无 tools 与带固定 read_slot schema 的输入 Token 增量，识别将 tools 改写为冗长 Prompt 模板或静默丢弃 tools 的行为。',
+    'input_token_context_fidelity': '发送含头/中/尾 3 个唯一锚点的 ~3000 token 固定文档，联合检验输入 Token 规模与三段锚点召回，区分静默截断与计费虚报。',
+    'input_token_image_cost': '分两步对比纯文本与附加内置 32×32 PNG 的输入 Token 增量，识别图片计费口径差异或误将 Base64 当文本计费。',
+    'think_tag_literal': '发送要求原样输出 A<think>B</think>C 的非流式请求，检查正文是否完整保留字面量，排查网关/解析器误劫持或剥离 <think> 标签。',
+    'think_tag_literal_stream': '以 stream=true 要求原样输出 A<think>B</think>C，排查流式状态机误将正文中的 <think>B</think> 拆入思考流或吞掉前置文本。',
+    'zhipu_request_id': '请求体携带智谱官方 request_id 参数，检查接口接受情况，并对比响应体是否回传该 request_id。',
+    'zhipu_sampling': '按智谱官方文档传入 do_sample=true 与 temperature=0.2（不与 top_p 同时设置），验证采样控制参数兼容。',
+    'zhipu_stream_usage_final': '设置 stream_options.chunk_include_usage=false，检查中间内容分片不带用量、末尾分片带有有效用量。',
+    'zhipu_stream_usage_chunks': '设置 stream_options.chunk_include_usage=true，检查各内容分片是否携带有效用量并对照 A/B 行为。',
+    'thinking_enabled': '显式传 thinking={"type":"enabled"}，检查 reasoning_content 可见思考、reasoning_tokens 用量字段与最终答案。',
+    'thinking_disabled': '显式传 thinking={"type":"disabled"}，检查接口接受/拒绝行为及可见 reasoning_content 是否关闭。',
+    'thinking_clear_history': '第 1 步采集本侧真实 reasoning_content，第 2 步以 clear_thinking=false 原样回传 assistant 消息并验证多轮记忆。',
+    'tool_call_single': '按智谱文档以 tool_choice=auto 触发 read_slot，第 2 步回传本侧真实 tool_call_id 与模拟结果，验证两步闭环。',
+    'tool_call_stream': '开启 stream=true 与 tool_stream=true，检查 SSE delta.tool_calls 按 index 拼接出完整函数名、JSON 参数与 ID。',
+    'tool_call_stream_finish_chunk': '检查流式工具调用中 finish_reason=tool_calls 所在的 SSE chunk，确认其 delta 不夹带 tool_calls / function 内容。',
+    'tool_call_parallel': '要求单轮并行返回 2 个不同 ID 的工具调用，第 2 步分别回传结果并验证准确对应。',
+    'tool_call_parallel_stream': '同时开启 stream=true 与 parallel_tool_calls=true，按各自 index 拼接两个工具调用的参数与 ID，验证不混串。',
+    'tool_choice_named': '传入 tool_choice={"type":"function","function":{"name":"read_slot"}}，验证强制指定函数调用策略的兼容与执行。',
+    'tool_choice_none': '声明 tools 但传 tool_choice="none"，检查接受/拒绝行为及是否确保不触发任何工具调用。',
+    'vlm_multi_image_order': '单请求传入纯红与纯蓝两张内置 PNG，检查 VLM 是否按传入顺序识别两张图片。',
+    'vlm_image_stream': '以 stream=true 发送内置 32×32 纯绿 PNG，检查多模态流式输出与基础识色。',
+    'vlm_image_multi_turn': '第 1 轮发送纯蓝 PNG 识色，第 2 轮不重传图片追问首轮图片颜色，检查多轮带图历史透传。',
+    'previous_response_id': '第 1 步显式传 store=true 取得本侧真实 response.id，第 2 步传入合法 previous_response_id 续接上下文，校验 HTTP 200 与记忆（若返回 4xx/501 直接记录为不支持并参与对比）。',
+    'web_search': '通过 Responses API 传入 tools=[{"type":"web_search"}] 发起实时新闻检索，检查结构化搜索调用/引用证据与来源链接（不比较实时新闻措辞）。',
+    'error_missing_input': '故意省略必填字段 input，检查接口是否返回 4xx 拒绝及错误结构。',
+    'deepseek_cache_usage': '检查 DeepSeek 响应 usage 中的 prompt_cache_hit_tokens 与 prompt_cache_miss_tokens 字段是否存在且为非负整数。',
+    'deepseek_thinking_off': '显式传 thinking={"type":"disabled"}，检查接口接受情况与可见 reasoning_content 是否关闭。',
+    'kimi_temperature': '按 Kimi 官方推荐传入 temperature=1.0，验证参数接受与基础响应正常。',
+    'kimi_reasoning_effort': '传入 reasoning_effort="low"，验证参数接受与基础响应正常。',
+    'minimax_reasoning_split': '传入 MiniMax OpenAI 兼容参数 reasoning_split=true，验证参数接受与正文输出。',
+    'minimax_output_effort': '按 MiniMax Anthropic 兼容文档传入 output_config={"effort":"low"}，验证参数接受与基础响应。',
+    # 历史版本兼容说明（仅用于只读展示历史报告）
     'text': '发送简短提示，检查模型的正文、响应字段、结束状态和 Token 用量。',
     'stream': '要求模型流式返回包含中文、重音字母和日文的固定文本，检查文字是否完整、流是否正常结束。',
     'history': '在两轮历史消息中放入不同标记，再要求模型按顺序返回，检查历史消息是否保留。',
@@ -97,11 +156,21 @@ SCENARIOS = {
 }
 CHECK_NAMES = {
     'http': 'HTTP 状态', 'handling': '是否接受请求', 'format': '普通 / 流式返回',
-    'id': '响应 ID 字段', 'model': '模型名称字段', 'choices': '结果列表', 'content': '内容列表', 'output': '输出列表',
+    'id': '响应 ID 字段', 'object': '响应类型 object', 'created': '时间戳 created',
+    'model': '模型名称字段', 'choices': '结果列表', 'content': '内容列表', 'output': '输出列表',
     'role': '响应角色', 'index': '结果索引', 'content_type': '正文类型',
-    'finish': '结束原因', 'tools': '工具名称与参数', 'tool_ids': '工具调用 ID', 'json': 'JSON 输出',
+    'finish': '结束原因', 'tools': '工具名称与参数', 'tool_ids': '工具调用 ID', 'json': 'JSON 输出', 'schema': 'JSON Schema 约束',
     'text': '返回正文', 'result': '工具结果回传', 'visible_reasoning': '可见思考内容',
-    'usage_position': '流式用量出现位置', 'steps': '执行步骤', 'complete': '响应完整性', 'error': '错误结构',
+    'reasoning_tokens': '思考用量 reasoning_tokens', 'no_tool_calls': '禁止触发工具调用',
+    'tool_finish_chunk': '流式工具结束块规范', 'web_search_trace': '内置搜索调用 / 引用证据', 'web_search_links': '联网搜索来源链接',
+    'final_usage': '流式末尾用量块', 'cache_fields': '缓存用量字段（观测）', 'thinking_signature': '思考块与 signature', 'reasoning_item': '思考输出项（reasoning）',
+    'input_token_stability': '重复请求输入 Token 稳定性', 'input_token_slope': '输入 Token 基线与增量斜率',
+    'input_token_tool_overhead': '工具定义输入 Token 增量', 'input_token_image_cost': 'VLM 图片输入 Token 增量',
+    'anchors': '长上下文头/中/尾锚点召回', 'long_input_tokens': '长上下文有效输入 Token',
+    'think_tag_literal': '特殊标签 <think> 字面透传',
+    'usage_position': '流式用量出现位置', 'max_tokens_cap': '输出 Token 上限约束',
+    'stop_match': '停止词截断效果', 'image_color': '图片主色识别', 'image_order': '多图顺序识别', 'request_id': '请求标识 request_id',
+    'steps': '执行步骤', 'complete': '响应完整性', 'error': '错误结构',
     'error.type': '错误类型', 'error.code': '错误码', 'error.param': '错误参数名',
 }
 TOKEN_NAMES = {'prompt_tokens':'输入 Token', 'input_tokens':'输入 Token', 'completion_tokens':'输出 Token',
@@ -151,6 +220,19 @@ def actual_text(check):
                 'missing/null':'未返回有效用量（缺失或 null）','null':'null（空值）'}[actual]
     if field == 'tools' and isinstance(actual, list):
         return '；'.join(str(c.get('name'))+'('+json.dumps(c.get('arguments'),ensure_ascii=False)+')' for c in actual) or '没有工具调用'
+    if field == 'input_token_stability' and isinstance(actual, dict) and 'values' in actual:
+        return f"{actual['values']}（{'稳定，波动 0' if actual.get('stable') else '波动 ' + str(actual.get('spread'))}）"
+    if field == 'input_token_slope' and isinstance(actual, dict) and 't0' in actual:
+        return f"基线 {actual['t0']} → 长文本 {actual['t1']}（增量 +{actual['delta']}）"
+    if field == 'input_token_tool_overhead' and isinstance(actual, dict) and 'base' in actual:
+        return f"无 tools {actual['base']} → 带 tools {actual['with_tools']}（增量 {actual['delta']:+d}）"
+    if field == 'input_token_image_cost' and isinstance(actual, dict) and 'text_only' in actual:
+        return f"纯文本 {actual['text_only']} → 带图 {actual['with_image']}（增量 {actual['delta']:+d}）"
+    if field == 'anchors' and isinstance(actual, dict) and 'hits' in actual:
+        hits = actual['hits']
+        return '；'.join(f"{k}:{'命中' if v else '缺失'}" for k, v in hits.items())
+    if field == 'think_tag_literal' and isinstance(actual, dict) and 'detail' in actual:
+        return actual['detail']
     if isinstance(actual, str): return TYPES.get(actual, actual)
     return json.dumps(actual, ensure_ascii=False)
 
@@ -183,7 +265,8 @@ def finding_rows(a, b, comparison, paired):
         failed_a=any(left.get(id,{}).get('status')=='fail' for id in ids)
         failed_b=any(right.get(id,{}).get('status')=='fail' for id in ids)
         measured_diff=any(id in differences for id in ids)
-        meaning='B 的实际返回与 A 基准不同。' if paired else '未达到本项预期。'
+        diag = next((differences[id].get('diagnosis') for id in ids if id in differences and differences[id].get('diagnosis')), None)
+        meaning = diag if (paired and diag) else ('B 的实际返回与 A 基准不同。' if paired else '未达到本项预期。')
         if usage: meaning+=' 用量检查关注字段是否有效，不要求两侧 Token 数相等。'
         first=left.get(ids[0]) or right.get(ids[0]) or differences[ids[0]]
         label='Token 用量统计' if usage else check_name(first)
@@ -192,7 +275,9 @@ def finding_rows(a, b, comparison, paired):
         a_text,b_text=side_text(left,'reference'),side_text(right,'candidate')
         who='两侧' if failed_a and failed_b else 'A' if failed_a else 'B'
         location='第 '+step[4:]+' 步：' if step.startswith('step') and step[4:].isdigit() else ''
-        if paired:
+        if paired and diag:
+            summary=label+'：'+diag+'。'
+        elif paired:
             summary=label+'：A 为'+short(a_text,100)+'，B 为'+short(b_text,100)+'。'
         elif usage and (failed_a or failed_b):
             summary=location+who+'的 Token 用量字段缺失或无效。'
@@ -203,8 +288,11 @@ def finding_rows(a, b, comparison, paired):
             summary=location+who+'的流式用量出现位置不符合预期。'
         else:
             summary=label+'：A 为'+short(a_text,80)+('，B 为'+short(b_text,80) if paired else '')+'。'
+        sevs=[differences[id].get('severity') for id in ids if id in differences and differences[id].get('severity') in SEVERITY_RANK]
+        sev=next((lvl for lvl in ('A','B','C') if lvl in sevs), '')
         result.append(dict(label=label,a=a_text,b=b_text,meaning=meaning,summary=summary,
-                           kind='different' if measured_diff else 'fail',ids=ids))
+                           kind='different' if measured_diff else 'fail',ids=ids,severity=sev))
+    result.sort(key=lambda r: SEVERITY_RANK.get(r['severity'], 9))
     return result
 
 
@@ -219,7 +307,7 @@ def side_summary(side):
 
 def observation(side):
     checks=side.get('checks',[])
-    primary=[c for c in checks if field_id(c['id']) in {'result','json','text','tools'}]
+    primary=[c for c in checks if field_id(c['id']) in {'think_tag_literal','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','result','json','schema','text','tools','tool_finish_chunk','thinking_signature','reasoning_item','final_usage','cache_fields','web_search_trace','web_search_links','no_tool_calls','visible_reasoning','max_tokens_cap','stop_match','image_color','image_order','request_id','usage_position'}]
     if primary:
         c=primary[-1]
         return check_name(c)+'：'+short(actual_text(c))
@@ -241,7 +329,10 @@ def case_explanation(c, a, b, paired):
     elif status=='not_run': text='本次任务尚未执行到这个用例。'
     elif status=='inconclusive': text='无法完成对比：'+comparison.get('reason','至少一侧没有完整结果。')
     elif status=='consistent': text='B 与 A 的已比较行为一致。'
-    elif status=='different': text='B 与 A 的已比较行为不一致。'+details
+    elif status=='different':
+        sev=comparison.get('severity')
+        prefix='B 与 A 的已比较行为不一致（'+SEVERITY_LABELS[sev]+'）。' if sev in SEVERITY_LABELS else 'B 与 A 的已比较行为不一致。'
+        text=prefix+details
     elif findings: text=details
     else: text=comparison.get('reason') or '尚无完整对比结果。'
     return text, findings
@@ -252,7 +343,7 @@ def expectation(a, b):
     for side in (a,b):
         for check in side.get('checks',[]):
             field=field_id(check['id'])
-            if field in {'text','result','json','tools','usage_position','visible_reasoning'} and check['id'] not in [c['id'] for c in selected]: selected.append(check)
+            if field in {'think_tag_literal','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','text','result','json','schema','tools','final_usage','thinking_signature','reasoning_item','usage_position','visible_reasoning','max_tokens_cap','stop_match','image_color','request_id'} and check['id'] not in [c['id'] for c in selected]: selected.append(check)
     values=[]
     for check in selected:
         expected=check.get('expected')
@@ -320,10 +411,14 @@ def render(directory, task):
         c,a,b=row
         return c.get('comparison',{}).get('status',a.get('verdict','not_run'))
     counts=Counter(status(r) for r in rows); selected=len(spec.get('case_ids',[]))
+    sev_counts=Counter(c.get('comparison',{}).get('severity') for c,_,_ in rows if c.get('comparison',{}).get('status')=='different' and c.get('comparison',{}).get('severity') in SEVERITY_RANK)
+    has_severity=paired and sum(sev_counts.values())>0
     passes={side:sum(row[i].get('verdict')=='pass' for row in rows) for side,i in [('a',1),('b',2)]}
     title='接口一致性测试报告' if paired else '接口功能测试报告'
     stats=[('测试用例',selected,'all'),('与 A 一致',counts['consistent'],'consistent'),('与 A 不一致',counts['different'],'different'),('无法判定 / 未执行',counts['inconclusive']+counts['not_run'],'inconclusive')] if paired else [('测试用例',selected,'all'),('通过',counts['pass'],'consistent'),('未通过',counts['fail'],'different'),('无法判定 / 未执行',counts['unknown']+counts['not_run'],'inconclusive')]
     summary=('以 A 的实际行为为基准，比较 '+str(selected)+' 个用例：B 有 '+str(counts['consistent'])+' 个一致，'+str(counts['different'])+' 个不一致，'+str(counts['inconclusive']+counts['not_run'])+' 个无法判定或未执行。') if paired else '本次测试 '+str(selected)+' 个用例，'+str(counts['pass'])+' 个通过，'+str(counts['fail'])+' 个未通过。'
+    if has_severity:
+        summary+=' 其中不一致用例按最高等级分布：A 级严重 '+str(sev_counts['A'])+' 个，B 级建议对齐 '+str(sev_counts['B'])+' 个，C 级可忽略 '+str(sev_counts['C'])+' 个。'
     parts=['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Vendor Verifier · '+title+'</title><style>',Path(__file__).with_name('report.css').read_text(),'</style></head><body><main id="report">']
     parts.append('<header class="hero"><div class="eyebrow">TOKEN VENDOR VERIFIER</div><h1>'+title+'</h1><p>'+('以平台 A 的实际返回为基准，判断平台 B 的行为是否一致。' if paired else '查看每项测试的内容、实际表现和未通过原因。')+'</p><div class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time></div></header>')
     parts.append('<div class="targets">')
@@ -334,18 +429,35 @@ def render(directory, task):
         parts.append('</section>')
     parts.append('</div><section class="report-summary"><h2>本次结果</h2><p>'+esc(summary)+'</p><div class="stats">')
     for label,n,kind in stats: parts.append('<div class="stat '+kind+'"><strong>'+str(n)+'</strong><span>'+label+'</span></div>')
-    parts.append('</div></section>')
+    parts.append('</div>')
+    if has_severity:
+        parts.append('<div class="severity-strip" aria-label="不一致差异等级分布">'
+                     '<div class="sev-card sev-a"><strong>'+str(sev_counts['A'])+'</strong><span>A 级 · 严重（影响使用）</span><small>会阻断 SDK/Agent、功能异常、静默截断或严重计费偏差，须优先修复</small></div>'
+                     '<div class="sev-card sev-b"><strong>'+str(sev_counts['B'])+'</strong><span>B 级 · 建议对齐</span><small>不阻断主流程，但协议细节/错误码/统计字段有偏差，建议与基准对齐</small></div>'
+                     '<div class="sev-card sev-c"><strong>'+str(sev_counts['C'])+'</strong><span>C 级 · 可忽略</span><small>不影响正常使用，属元信息或等价表现形式差异，可忽略</small></div>'
+                     '</div>')
+    parts.append('</section>')
     causes=root_causes(rows) if paired else []
     if paired:
-        blocked=counts['different']>0
         undecided=counts['inconclusive']+counts['not_run']
-        verdict='不准入' if blocked else '待定' if undecided else '准入'
-        reason=('存在 '+str(counts['different'])+' 个与 A 不一致的用例，涉及 '+str(len(causes))+' 项能力：'+'、'.join(g['label'] for g in causes)+'。任何不一致均视为阻断项。') if blocked else ('没有不一致用例，但仍有 '+str(undecided)+' 个用例无法判定或未执行，需补测后再给结论。') if undecided else '全部 '+str(selected)+' 个用例与 A 一致。'
+        if has_severity:
+            if sev_counts['A']>0:
+                verdict='不准入'
+                reason='存在 '+str(sev_counts['A'])+' 个 A 级严重不一致用例（共 '+str(counts['different'])+' 个不一致，涉及 '+str(len(causes))+' 项能力：'+'、'.join(g['label'] for g in causes)+'），影响正常使用，须修复后再准入。'
+            elif sev_counts['B']>0:
+                verdict='有条件准入（建议对齐）'
+                reason='无 A 级严重阻断项，但存在 '+str(sev_counts['B'])+' 个 B 级建议对齐差异（涉及 '+'、'.join(g['label'] for g in causes)+'），建议与基准口径对齐。'
+            else:
+                verdict='准入（含可忽略差异）'
+                reason='无 A/B 级差异，仅存在 '+str(sev_counts['C'])+' 个不影响正常使用的 C 级细节差异，可忽略。'
+        else:
+            blocked=counts['different']>0
+            verdict='不准入' if blocked else '待定' if undecided else '准入'
+            reason=('存在 '+str(counts['different'])+' 个与 A 不一致的用例，涉及 '+str(len(causes))+' 项能力：'+'、'.join(g['label'] for g in causes)+'。任何不一致均视为阻断项。') if blocked else ('没有不一致用例，但仍有 '+str(undecided)+' 个用例无法判定或未执行，需补测后再给结论。') if undecided else '全部 '+str(selected)+' 个用例与 A 一致。'
         parts.append('<section class="report-summary"><h2>准入结论：'+esc(verdict)+'</h2><p>'+esc(reason)+'</p></section>')
     if causes:
-        parts.append('<section class="report-summary" id="blockers"><h2>阻断项（按能力归并）</h2><p class="scope">共 '+str(counts['different'])+' 个不一致用例，归并为 '+str(len(causes))+' 项能力。点击跳转到对应用例。</p><div class="blocker-list">')
+        parts.append('<section class="report-summary" id="blockers"><h2>差异归并（按能力）</h2><p class="scope">共 '+str(counts['different'])+' 个不一致用例，归并为 '+str(len(causes))+' 项能力。点击跳转到对应用例。</p><div class="blocker-list">')
         for gi,g in enumerate(causes):
-            first_num=g['numbers'][0]
             case_links=' '.join('<a class="blocker-case" href="#case-'+str(n).zfill(3)+'">#'+str(n).zfill(2)+'</a>' for n in g['numbers'])
             parts.append('<div class="blocker-card" data-blocker="'+str(gi)+'">'
                 +'<div class="blocker-heading"><strong>'+esc(g['label'])+'</strong><span class="blocker-count">'+str(len(g['numbers']))+' 个用例</span></div>'
@@ -356,21 +468,27 @@ def render(directory, task):
         parts.append('</div></section>')
     if operation!='direct':
         parts.append('<p class="notice">这是历史任务，保留当时的判断，不重新判分。“一致”只表示原记录中的对照结果；基础规则检查保留在展开明细中。</p>')
-    parts.append('<section class="toolbar"><input id="search" type="search" placeholder="搜索测试内容或差异" aria-label="搜索用例"><select id="status" aria-label="按结果筛选"><option value="">全部结果</option><option value="issues">只看差异与问题</option>')
+    parts.append('<section class="toolbar"><input id="search" type="search" placeholder="搜索测试内容、差异或等级（如 A 级）" aria-label="搜索用例"><select id="status" aria-label="按结果筛选"><option value="">全部结果</option><option value="issues">只看差异与问题</option>')
     for s in (['consistent','different','inconclusive','not_run'] if paired else ['pass','fail','unknown','not_run']):
         parts.append('<option value="'+s+'">'+(COMPARISON_LABELS if paired else LABELS)[s]+'</option>')
-    parts.append('</select><select id="group" aria-label="按能力筛选"><option value="">全部能力</option><option value="common">通用能力</option><option value="special">模型专属能力</option></select><span id="visible-count"></span></section><section class="case-list">')
+    parts.append('</select>')
+    if paired:
+        parts.append('<select id="severity" aria-label="按差异等级筛选"><option value="">全部差异等级</option><option value="A">A 级 · 严重（影响使用）</option><option value="B">B 级 · 建议对齐</option><option value="C">C 级 · 可忽略</option><option value="AB">A + B 级（需关注）</option></select>')
+    parts.append('<select id="group" aria-label="按能力筛选"><option value="">全部能力</option><option value="common">基础能力</option><option value="special">厂商专属</option><option value="advanced">进阶能力</option></select><span id="visible-count"></span></section><section class="case-list">')
     for number,(c,a,b) in enumerate(rows,1):
         s=status((c,a,b)); bad=s!='consistent' if paired else s!='pass'
         comparison=c.get('comparison',{}); proto=c.get('protocol') or spec.get('protocol','openai')
-        name=c['name'].split('] ',1)[-1]; group='模型专属能力' if c.get('group')=='special' else '通用能力'
+        sev=comparison.get('severity') if (paired and s=='different' and comparison.get('severity') in SEVERITY_RANK) else ''
+        name=c['name'].split('] ',1)[-1]; group={'special':'厂商专属','advanced':'进阶能力'}.get(c.get('group'),'基础能力')
         scenario=SCENARIOS.get(c['id'].split('__')[-1], c.get('purpose') or '按当次用例要求检查响应。')
         explanation,findings=case_explanation(c,a,b,paired)
-        outcome_badge=badge(s, COMPARISON_LABELS if paired else LABELS)
-        keywords=' '.join([name,scenario,PROTOCOLS.get(proto,proto),explanation,*[f['label']+' '+f['a']+' '+f['b'] for f in findings]]).lower()
-        parts.append('<article class="case" id="case-'+str(number).zfill(3)+'" data-status="'+esc(s)+'" data-group="'+esc(c.get('group','common'))+'" data-issue="'+str(int(bad))+'" data-search="'+esc(keywords)+'"><header class="case-header"><div class="case-heading"><div class="case-tags">'+esc(group)+' · '+esc(PROTOCOLS.get(proto,proto))+'</div><h3><span class="case-number">'+str(number).zfill(2)+'</span>'+esc(name)+'</h3></div>'+outcome_badge+'</header><div class="case-body">')
+        outcome_badge='<div class="case-badges">'+(severity_badge(sev) if sev else '')+badge(s, COMPARISON_LABELS if paired else LABELS)+'</div>'
+        keywords=' '.join([name,scenario,PROTOCOLS.get(proto,proto),SEVERITY_LABELS.get(sev,''),explanation,*[f['label']+' '+f['a']+' '+f['b'] for f in findings]]).lower()
+        parts.append('<article class="case" id="case-'+str(number).zfill(3)+'" data-status="'+esc(s)+'" data-severity="'+esc(sev)+'" data-group="'+esc(c.get('group','common'))+'" data-issue="'+str(int(bad))+'" data-search="'+esc(keywords)+'"><header class="case-header"><div class="case-heading"><div class="case-tags">'+esc(group)+' · '+esc(PROTOCOLS.get(proto,proto))+'</div><h3><span class="case-number">'+str(number).zfill(2)+'</span>'+esc(name)+'</h3></div>'+outcome_badge+'</header><div class="case-body">')
         parts.append('<div class="test-purpose"><span class="section-label">测了什么</span><p>'+esc(scenario)+'</p>')
-        if c.get('source_row'):
+        if c.get('doc_ref'):
+            parts.append('<p class="scope">'+esc((c.get('category','')+' · ' if c.get('category') else '')+'官方依据：'+c['doc_ref'])+'</p>')
+        elif c.get('source_row'):
             source='DeepSeek 报告' if c.get('source_profile')=='deepseek_flash' else 'GLM 报告'
             parts.append('<p class="scope">'+source+'第 '+str(c['source_row'])+' 项 · '+esc(c.get('category',''))+'</p>')
         for note in c.get('notes',[]): parts.append('<p class="scope">'+esc(note)+'</p>')
@@ -382,11 +500,13 @@ def render(directory, task):
             detail=('与相同请求的其他检查项共用本次采集结果。' if side.get('reused_from') else '已保存 '+str(len(side.get('evidence',[])))+' 次请求的响应。') if paired else side_summary(side)
             if side.get('continuation_note'): detail+=' '+side['continuation_note']
             parts.append('<p class="observation">'+esc(detail)+'</p></section>')
-        parts.append('</div><div class="case-conclusion '+('has-issues' if bad else '')+'"><span class="section-label">'+('对比结论' if paired else '测试结论')+'</span><p>'+esc(explanation)+'</p></div>')
+        concl_cls='case-conclusion'+(' has-issues' if bad else '')+(' sev-'+sev.lower() if sev else '')
+        parts.append('</div><div class="'+concl_cls+'"><span class="section-label">'+('对比结论' if paired else '测试结论')+'</span><p>'+esc(explanation)+'</p></div>')
         if findings:
             parts.append('<div class="findings"><h4>'+('B 与 A 的具体差异' if paired else '未通过项')+'</h4>')
             for f in findings:
-                parts.append('<section class="finding-row"><h5>'+esc(f['label'])+'</h5><div class="finding-values"><div><span>平台 A 实际</span><p>'+esc(short(f['a'],400))+'</p></div>')
+                f_sev=f.get('severity') or ''
+                parts.append('<section class="finding-row'+(' sev-'+f_sev.lower() if f_sev else '')+'"><h5 class="finding-title"><span>'+esc(f['label'])+'</span>'+(severity_badge(f_sev, short=True) if paired and f_sev else '')+'</h5><div class="finding-values"><div><span>平台 A 实际</span><p>'+esc(short(f['a'],400))+'</p></div>')
                 if paired: parts.append('<div><span>平台 B 实际</span><p>'+esc(short(f['b'],400))+'</p></div>')
                 parts.append('</div><p class="finding-meaning">'+esc(f['meaning'])+'</p></section>')
             parts.append('</div>')

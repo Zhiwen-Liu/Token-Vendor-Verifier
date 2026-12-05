@@ -5,22 +5,21 @@ from pathlib import Path
 import sys
 
 from thvv.consistency import VERSION
-from thvv.consistency.catalog import DEFAULTS, PROFILES, PROTOCOLS, catalog, plan, signature
-from thvv.consistency import suite
+from thvv.consistency.catalog import DEFAULTS, DEFAULT_PROFILE, PROFILES, PROTOCOLS, catalog, plan, signature
 
 
 def metadata():
     def public(row): return {k:v for k,v in row.items() if k not in ('checks','source_title')}
-    return dict(version=VERSION, defaults=DEFAULTS, profiles=PROFILES, protocols=PROTOCOLS,
+    return dict(version=VERSION, default_profile=DEFAULT_PROFILE, defaults=DEFAULTS, profiles=PROFILES, protocols=PROTOCOLS,
                 catalogs={profile: [public(r) for r in catalog(profile)] for profile in PROFILES})
 
 
 def readiness():
     version = importlib.metadata.version('httpx')
-    fixtures = suite.readiness()
-    return dict(ready=sys.version_info >= (3, 11) and version == '0.28.1' and fixtures['ready'], python=sys.version.split()[0], httpx=version, fixtures=fixtures,
+    names = ' / '.join(p['name'] for p in PROFILES.values())
+    return dict(ready=sys.version_info >= (3, 11) and version == '0.28.1', python=sys.version.split()[0], httpx=version,
                 expected_httpx='0.28.1', rules_version=VERSION,
-                message='复用网页运行环境；679 个参考条目及内置图片、PDF、长文本素材'+('已就绪' if fixtures['ready'] else '不完整，请恢复用例素材')+'，无需 EvalScope 或 Tokenizer。')
+                message=f'复用网页运行环境；内置 {len(PROFILES)} 家厂商套件（{names}），按协议分组，无需 EvalScope、Tokenizer 或外部数据集。')
 
 
 def summary(store, task_id):

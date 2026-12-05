@@ -1,6 +1,7 @@
 """Report wording must explain saved evidence without silently regrading it."""
 import asyncio
 from copy import deepcopy
+import json
 
 from thvv.consistency.report import case_explanation, finding_rows, render
 from thvv.consistency.runner import execute_pair
@@ -8,79 +9,118 @@ from web.tests.test_interface import transport
 from web.tests.test_interface_pair import A, B, pair_spec
 
 
-def check(id,actual,status='pass',expected='string'):
-    return dict(id=id,name=id,expected=expected,actual=actual,status=status)
+def check(id, actual, status='pass', expected='string'):
+    return dict(id=id, name=id, expected=expected, actual=actual, status=status)
 
 
 def test_valid_format_difference_explains_both_values_without_claiming_failure():
-    a={'verdict':'pass','checks':[check('step1.content_type','null')]}
-    b={'verdict':'pass','checks':[check('step1.content_type','string')]}
-    c={'comparison':{'status':'different','differences':[{'id':'step1.content_type','name':'正文类型'}]}}
-    text,rows=case_explanation(c,a,b,True)
+    a = {'verdict': 'pass', 'checks': [check('step1.content_type', 'null')]}
+    b = {'verdict': 'pass', 'checks': [check('step1.content_type', 'string')]}
+    c = {'comparison': {'status': 'different', 'differences': [{'id': 'step1.content_type', 'name': '正文类型'}]}}
+    text, rows = case_explanation(c, a, b, True)
     assert 'B 与 A 的已比较行为不一致' in text
-    assert rows[0]['a']=='null（空值）' and rows[0]['b']=='字符串'
+    assert rows[0]['a'] == 'null（空值）' and rows[0]['b'] == '字符串'
     assert 'B 的实际返回与 A 基准不同' in rows[0]['meaning']
 
 
 def test_matching_behavior_stays_consistent_despite_diagnostic_failures():
-    a={'verdict':'fail','checks':[check('step2.result','','fail','cobalt-4e61')]}
-    c={'comparison':{'status':'consistent','differences':[]}}
-    text,rows=case_explanation(c,a,deepcopy(a),True)
-    assert text=='B 与 A 的已比较行为一致。'
-    assert rows==[]
-    assert a['verdict']=='fail'  # The stored diagnostic result is not rewritten.
+    a = {'verdict': 'fail', 'checks': [check('step1.text', 'wrong', 'fail', 'OK')]}
+    c = {'comparison': {'status': 'consistent', 'differences': []}}
+    text, rows = case_explanation(c, a, deepcopy(a), True)
+    assert text == 'B 与 A 的已比较行为一致。'
+    assert rows == []
+    assert a['verdict'] == 'fail'
 
 
 def test_usage_findings_group_per_step_and_preserve_numeric_values():
-    a={'checks':[]};b={'checks':[]};diffs=[]
-    for step in (1,2):
-        for key,n in [('prompt_tokens',10),('completion_tokens',2),('total_tokens',12)]:
-            id=f'step{step}.usage.{key}'
-            a['checks'].append(check(id,n,expected='非负整数'))
-            b['checks'].append(check(id,'（字段缺失）','fail','非负整数'))
-            diffs.append({'id':id,'name':key})
-    rows=finding_rows(a,b,{'differences':diffs},True)
-    assert len(rows)==2
-    assert rows[0]['a']=='输入 Token：10；输出 Token：2；总 Token：12'
-    assert rows[0]['b'].count('未返回该字段')==3
+    a = {'checks': []}
+    b = {'checks': []}
+    diffs = []
+    for step in (1, 2):
+        for key, n in [('prompt_tokens', 10), ('completion_tokens', 2), ('total_tokens', 12)]:
+            id = f'step{step}.usage.{key}'
+            a['checks'].append(check(id, n, expected='非负整数'))
+            b['checks'].append(check(id, '（字段缺失）', 'fail', '非负整数'))
+            diffs.append({'id': id, 'name': key})
+    rows = finding_rows(a, b, {'differences': diffs}, True)
+    assert len(rows) == 2
+    assert rows[0]['a'] == '输入 Token：10；输出 Token：2；总 Token：12'
+    assert rows[0]['b'].count('未返回该字段') == 3
     assert '不要求两侧 Token 数相等' in rows[0]['meaning']
 
 
 def test_new_report_title_and_findings_visible_without_opening_details(tmp_path):
-    s=pair_spec()
-    report=asyncio.run(execute_pair(s,A,B,('',''),tmp_path,(transport('openai'),transport('openai',mutate=lambda d:d.pop('usage')))))
-    before={p.name:p.read_bytes() for p in tmp_path.glob('*.json')}
-    html=render(tmp_path,{'id':'fixture','object':A,'target_b':B})
+    s = pair_spec()
+    report = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path, (transport('openai'), transport('openai', mutate=lambda d: d.pop('usage')))))
+    before = {p.name: p.read_bytes() for p in tmp_path.glob('*.json')}
+    html = render(tmp_path, {'id': 'fixture', 'object': A, 'target_b': B})
     assert '<h1>接口一致性测试报告</h1>' in html
-    assert '<h1>发现行为差异</h1>' not in html
-    card=html.split('<article class="case"',1)[1].split('<details class="all-checks"',1)[0]
-    assert '测了什么' in card and '响应字段、结束状态和 Token 用量' in card
+    card = html.split('<article class="case"', 1)[1].split('<details class="all-checks"', 1)[0]
+    assert '测了什么' in card and '官方依据' in card
     assert '输入 Token：10' in card and '输入 Token：未返回该字段' in card
     assert 'B 的实际返回与 A 基准不同' in card
     assert 'step1.usage' not in card
-    assert before=={p.name:p.read_bytes() for p in tmp_path.glob('*.json')}
-    assert report['counts']=={'different':1}
+    assert before == {p.name: p.read_bytes() for p in tmp_path.glob('*.json')}
+    assert report['counts'] == {'different': 1}
 
 
 def test_incomplete_case_does_not_invent_a_success_or_observed_difference():
-    a={'verdict':'pass','checks':[]}
-    b={'verdict':'unknown','reason':'请求超时','checks':[]}
-    c={'comparison':{'status':'inconclusive','reason':'平台 B 响应不完整','differences':[]}}
-    text,rows=case_explanation(c,a,b,True)
-    assert text=='无法完成对比：平台 B 响应不完整' and rows==[]
+    a = {'verdict': 'pass', 'checks': []}
+    b = {'verdict': 'unknown', 'reason': '请求超时', 'checks': []}
+    c = {'comparison': {'status': 'inconclusive', 'reason': '平台 B 响应不完整', 'differences': []}}
+    text, rows = case_explanation(c, a, b, True)
+    assert text == '无法完成对比：平台 B 响应不完整' and rows == []
 
 
-def test_valid_platforms_have_one_comparison_conclusion_in_main_report(tmp_path):
-    def content_null(data): data['choices'][0]['message']['content']=None
-    s=pair_spec(['openai__tools'])
-    report=asyncio.run(execute_pair(s,A,B,('',''),tmp_path,(transport('openai'),transport('openai',mutate=content_null))))
-    row=report['cases'][0]
-    assert row['platform_a']['verdict']==row['platform_b']['verdict']=='pass'
-    assert row['comparison']['status']=='different'
-    html=render(tmp_path,{'id':'fixture','object':A,'target_b':B})
-    main=html.split('<details class="all-checks"',1)[0]
-    assert '已比较行为不一致' in main and '与 A 不一致' in main
-    assert '平台 A 实际结果' in main and '平台 B 实际结果' in main
-    assert 'badge pass' not in main and '功能检查通过' not in main
-    assert '仅表示各自是否满足用例的基础要求' in html
-    assert 'badge pass' in html.split('<details class="all-checks"',1)[1]
+def test_legacy_saved_report_remains_readable_without_old_catalog(tmp_path):
+    legacy_summary = {
+        'schema': 'tvv-interface/v2',
+        'rules_version': '6',
+        'operation': 'direct',
+        'created': '2026-11-30T10:00:00+00:00',
+        'spec': {'case_ids': ['openai__report_glm_flash_legacy'], 'model': 'glm-5.3-flash', 'options': {'profile': 'glm_flash'}},
+        'targets': {'a': {**A, 'model': 'glm-5.3-flash', 'provider_name': '原厂'}, 'b': {**B, 'model': 'glm-5.3-flash', 'provider_name': '候选'}},
+        'cases': [{
+            'id': 'openai__report_glm_flash_legacy',
+            'name': '[Chat Completions] 旧版历史用例',
+            'purpose': '历史报告用例',
+            'group': 'common',
+            'protocol': 'openai',
+            'source_row': 1,
+            'source_profile': 'glm_flash',
+            'category': '协议行为',
+            'platform_a': {'verdict': 'pass', 'checks': [check('step1.http', 200)]},
+            'platform_b': {'verdict': 'pass', 'checks': [check('step1.http', 200)]},
+            'comparison': {'status': 'consistent', 'reason': 'B 与 A 的已比较行为一致', 'differences': []},
+        }],
+    }
+    (tmp_path / 'summary.json').write_text(json.dumps(legacy_summary, ensure_ascii=False))
+    html = render(tmp_path, {'id': 'legacy-task', 'object': A, 'target_b': B})
+    assert '旧版历史用例' in html and 'GLM 报告第 1 项' in html and '与 A 一致' in html
+
+
+def test_severity_levels_a_b_c_classification_and_report_rendering(tmp_path):
+    s = pair_spec(['openai__basic_chat', 'openai__zhipu_request_id', 'openai__param_json_object'])
+    def mutate_b(data):
+        content = data['choices'][0]['message']['content']
+        if content == 'OK' and 'request_id' in data:
+            # B-level: request_id not echoed (main chat works fine)
+            data['request_id'] = 'random-id-not-echoed'
+        elif content == 'OK':
+            # C-level: pure metadata object string differs
+            data['object'] = 'chat.completion.alt'
+        elif content == '{"ok":true}':
+            # A-level: invalid JSON breaks structured output
+            data['choices'][0]['message']['content'] = 'not-json'
+    report = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path, (transport('openai'), transport('openai', mutate=mutate_b))))
+    by_id = {c['id']: c['comparison'] for c in report['cases']}
+    assert by_id['openai__param_json_object']['severity'] == 'A'
+    assert by_id['openai__zhipu_request_id']['severity'] == 'B'
+    assert by_id['openai__basic_chat']['severity'] == 'C'
+    assert report['severity_counts'] == {'A': 1, 'B': 1, 'C': 1}
+    html = render(tmp_path, {'id': 'sev-task', 'object': A, 'target_b': B})
+    assert 'severity-strip' in html
+    assert 'id="severity"' in html
+    assert 'A 级 · 严重（影响使用）' in html
+    assert 'B 级 · 建议对齐' in html
+    assert 'C 级 · 可忽略' in html

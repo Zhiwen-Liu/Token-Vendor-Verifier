@@ -1,95 +1,755 @@
-"""Built-in scenarios. Model-specific values are data, not executor branches."""
+"""Vendor-organized, protocol-grouped interface test suites backed by official API docs."""
 from copy import deepcopy
 import hashlib
 import json
 import re
 
 from . import VERSION
-from . import suite
 
 PROTOCOLS = {'openai': 'Chat Completions', 'anthropic': 'Messages', 'responses': 'Responses'}
 DEFAULTS = {'timeout': 300, 'repeats': 1, 'parallel': 1, 'retries': 0}
+DEFAULT_PROFILE = 'zhipu'
+
 PROFILES = {
-    'generic': {'name': '通用协议规则', 'basis': '汇总两份报告的通用条目，保留请求参数不同的变体；模型特殊能力请选对应模型规则。相同请求合并采集，逐项比较。'},
-    'deepseek_flash': {'name': 'DeepSeek V4.1 Flash', 'basis': '完整纳入所提供报告的 357 个条目，并保留原有用例；A 的本次实际返回是比较基准。'},
-    'glm_flash': {'name': 'GLM 5.3 Flash', 'basis': '完整纳入所提供报告的 322 个条目，并保留原有用例；参数接受与功能效果分别检查。'},
+    'zhipu': {
+        'name': '智谱（GLM）',
+        'basis': '统一三大协议通用底座（Chat Completions 30 项 / Messages 21 项 / Responses 21 项，含多模态、输入 Token 加工探测与 <think> 透传）+ 智谱专属 6 项（request_id、do_sample、chunk_include_usage、thinking=disabled、clear_thinking，流式工具带 tool_stream=true）。',
+        'protocol_hints': {
+            'openai': '官方基址：https://open.bigmodel.cn/api/paas/v4',
+            'anthropic': '官方基址：https://open.bigmodel.cn/api/anthropic/v1',
+            'responses': '官方基址：https://open.bigmodel.cn/api/v1',
+        },
+    },
+    'deepseek': {
+        'name': 'DeepSeek',
+        'basis': '统一三大协议通用底座（30 / 21 / 21 项）+ DeepSeek 专属 2 项（prompt_cache_hit/miss_tokens 缓存字段与 thinking.type=disabled）。',
+        'protocol_hints': {
+            'openai': '官方基址：https://api.deepseek.com/v1',
+            'anthropic': '官方基址：https://api.deepseek.com/anthropic/v1',
+            'responses': '官方基址：https://api.deepseek.com/v1',
+        },
+    },
+    'kimi': {
+        'name': 'Kimi（Moonshot）',
+        'basis': '统一三大协议通用底座（30 / 21 / 21 项）+ Kimi 专属 2 项（推荐温度 temperature=1.0 与 reasoning_effort=low）。',
+        'protocol_hints': {
+            'openai': '官方基址：https://api.moonshot.cn/v1 或 https://api.moonshot.ai/v1',
+            'anthropic': '官方基址：https://api.moonshot.ai/anthropic/v1',
+            'responses': '聚合网关或兼容 Responses 端点时勾选',
+        },
+    },
+    'minimax': {
+        'name': 'MiniMax',
+        'basis': '统一三大协议通用底座（30 / 21 / 21 项）+ MiniMax 专属 2 项（OpenAI reasoning_split=true 与 Anthropic output_config.effort=low）。',
+        'protocol_hints': {
+            'openai': '官方基址：https://api.minimaxi.com/v1',
+            'anthropic': '官方基址：https://api.minimaxi.com/anthropic/v1',
+            'responses': '聚合网关或兼容 Responses 端点时勾选',
+        },
+    },
 }
 
 
-def case(id, name, purpose, kind, *, steps=1, **extra):
-    return dict(id=id, name=name, purpose=purpose, kind=kind, steps=steps,
-                group='common', protocols=list(PROTOCOLS), **extra)
+def case(id, name, purpose, kind, *, category, doc_ref, group='common', protocol='openai', steps=1, **extra):
+    return dict(id=id, name=name, purpose=purpose, kind=kind, category=category, doc_ref=doc_ref,
+                group=group, protocol=protocol, steps=steps, **extra)
 
 
-CASES = [
-    # Messages requires max_tokens. Budgets belong to each scenario, not the runner.
-    case('text', '基础响应与字段', '一次请求检查响应结构、字段类型、正文、结束状态和用量。', 'text',
-         protocol_overrides={'anthropic': {'max_tokens': 2048}}),
-    case('stream', '流式文本与完整结束', '检查 SSE、结束标记和中文、重音字母、日文是否完整保留。', 'stream',
-         protocol_overrides={'anthropic': {'max_tokens': 2048}}),
-    case('history', '多轮历史信息', '从两个历史回合读取固定标记，检查消息是否保留。', 'history',
-         protocol_overrides={'anthropic': {'max_tokens': 1024}}),
-    case('json', 'JSON 对象输出', '要求 JSON 对象并校验固定键与类型；不提供任意 JSON Schema 验证。', 'json',
-         protocol_overrides={'anthropic': {'max_tokens': 1024}}),
-    case('tools', '工具调用结构', '检查固定工具名称、参数对象和本侧调用 ID。', 'tools',
-         protocol_overrides={'anthropic': {'max_tokens': 600}}),
-    case('tools_stream', '流式工具参数', '按调用索引或 ID 拼接工具参数，校验完整 JSON。', 'tools_stream',
-         protocol_overrides={'anthropic': {'max_tokens': 1024}}),
-    case('tools_roundtrip', '真实工具 ID 回传', '取得本次真实调用 ID，回传固定结果，再检查返回标记。', 'tools_roundtrip', steps=2,
-         protocol_overrides={'anthropic': {'max_tokens': 2048}}),
-    case('parallel_tools', '并行工具与结果对应', '两个工具调用分别回传不同标记，检查 ID 对应和结果。', 'parallel_tools', steps=2,
-         protocol_overrides={'anthropic': {'max_tokens': 2048}}),
-    case('parallel_stream', '流式并行工具不混串', '按各自调用索引拼接两个工具调用，检查参数不会混串。', 'parallel_stream',
-         protocol_overrides={'anthropic': {'max_tokens': 2048}}),
-    case('invalid_limit', '输出上限类型错误', '发送字符串形式的非法输出上限，记录原厂与候选的拒绝行为。', 'invalid_limit'),
-    case('missing_input', '缺少输入字段', '省略 messages 或 input，记录 HTTP 状态及错误结构。', 'missing_input',
-         protocol_overrides={'anthropic': {'max_tokens': 1024}}),
-]
+def _openai_base(*, doc_prefix='OpenAI Chat Completions'):
+    return [
+        case(
+            'basic_chat', '非流式基础对话',
+            '发送含 system/user 的最小非流式请求，校验响应结构、角色、正文、finish_reason 与 usage 字段。',
+            'basic_chat', category='基础对话',
+            doc_ref=f'{doc_prefix} · 基础请求与响应',
+            overrides={'stream': False, 'max_tokens': 2048},
+        ),
+        case(
+            'basic_multi_turn', '多轮上下文记忆',
+            '发送 3 轮 user/assistant/user 消息，验证多轮历史顺序透传与上下文保留。',
+            'history', category='基础对话',
+            doc_ref=f'{doc_prefix} · messages 多轮对话历史',
+            overrides={'stream': False, 'max_tokens': 2048},
+        ),
+        case(
+            'stream_basic', '标准流式输出与 UTF-8 完整性',
+            '开启 stream=true（不附加额外流式选项），检查 SSE 解析、中英日字符完整性与 [DONE] 结束标记。',
+            'stream', category='流式传输',
+            doc_ref=f'{doc_prefix} · stream 流式传输',
+            overrides={'stream': True, 'max_tokens': 2048},
+        ),
+        case(
+            'stream_include_usage', '标准流式用量开关（stream_options.include_usage=true）',
+            '传入 OpenAI 标准 stream_options={"include_usage":true}，校验流式末尾返回有效 usage 统计。',
+            'stream_usage', category='流式传输',
+            doc_ref='OpenAI Chat Completions · stream_options.include_usage=true',
+            overrides={'stream': True, 'max_tokens': 2048, 'stream_options': {'include_usage': True}},
+            rules={'require_final_usage': True},
+        ),
+        case(
+            'param_max_tokens', 'max_tokens 截断行为',
+            '设置极小 max_tokens=16 并要求长文本输出，检查 finish_reason=length 与输出 Token 不超上限（兼容思考模型）。',
+            'max_tokens_limit', category='生成参数',
+            doc_ref=f'{doc_prefix} · max_tokens 与 finish_reason=length',
+            overrides={'stream': False, 'max_tokens': 16},
+            rules={'max_tokens_cap': 16},
+        ),
+        case(
+            'param_max_completion_tokens', '新版输出上限参数（max_completion_tokens）',
+            '按新版 OpenAI SDK 规范传 max_completion_tokens=2048（不传 max_tokens），验证参数接受与基础响应兼容。',
+            'basic_chat', category='生成参数',
+            doc_ref='OpenAI Chat Completions · max_completion_tokens 参数兼容',
+            overrides={'stream': False, 'max_completion_tokens': 2048},
+        ),
+        case(
+            'param_stop', 'stop 停止词截断',
+            '要求输出 1 到 20 并传入 stop=["15"]（停止词不出现在题干中，避免思考阶段提前触发），检查输出在 15 之前截断。',
+            'stop_sequence', category='生成参数',
+            doc_ref=f'{doc_prefix} · stop 停止词参数',
+            overrides={'stream': False, 'max_tokens': 2048, 'stop': ['15']},
+            rules={'stop_prefix': '10', 'stop_marker': '15', 'stop_after': '20'},
+        ),
+        case(
+            'param_json_object', 'JSON 模式（response_format: json_object）',
+            '声明 response_format={"type":"json_object"}，校验返回正文为合法 JSON 对象且符合预设键类型。',
+            'json', category='生成参数',
+            doc_ref=f'{doc_prefix} · response_format=json_object',
+            overrides={'stream': False, 'max_tokens': 2048, 'response_format': {'type': 'json_object'}},
+        ),
+        case(
+            'param_json_schema', 'JSON Schema 模式（response_format: json_schema）',
+            '声明 response_format={"type":"json_schema","json_schema":{...,"strict":true}}，校验接受情况及必填字段、类型、枚举与 additionalProperties 约束。',
+            'json_schema', category='生成参数',
+            doc_ref='OpenAI Chat Completions · response_format=json_schema',
+            overrides={
+                'stream': False,
+                'max_tokens': 2048,
+                'response_format': {
+                    'type': 'json_schema',
+                    'json_schema': {
+                        'name': 'person_info',
+                        'strict': True,
+                        'schema': {
+                            'type': 'object',
+                            'properties': {
+                                'name': {'type': 'string'},
+                                'age': {'type': 'integer'},
+                                'status': {'type': 'string', 'enum': ['active', 'inactive']},
+                            },
+                            'required': ['name', 'age', 'status'],
+                            'additionalProperties': False,
+                        },
+                    },
+                },
+            },
+            rules={'expected_json': {'name': 'Tom', 'age': 30, 'status': 'active'}},
+        ),
+        case(
+            'error_missing_messages', '缺少必填字段 messages',
+            '故意省略必填的 messages 字段，验证 4xx 拒绝行为及错误体结构。',
+            'missing_input', category='错误处理',
+            doc_ref=f'{doc_prefix} · 4xx 参数校验错误',
+        ),
+        case(
+            'error_invalid_param', '非法参数类型（max_tokens 为字符串）',
+            '故意传入字符串形式的 max_tokens="invalid-integer"，验证 4xx 拒绝行为与错误体结构。',
+            'invalid_limit', category='错误处理',
+            doc_ref=f'{doc_prefix} · 4xx 参数类型错误',
+            overrides={'max_tokens': 'invalid-integer'},
+        ),
+    ]
 
-SPECIAL = {
-    'deepseek_flash': [
-        dict(id='ds_cache', name='原厂缓存用量字段', purpose='检查缓存计数字段是否存在且为非负整数，不据此声称缓存命中。', kind='text',
-             protocols=['openai'], overrides={'max_tokens': 2048}, rules={'fields': [['usage', 'prompt_cache_hit_tokens'], ['usage', 'prompt_cache_miss_tokens']]}),
-        dict(id='ds_thinking_off', name='关闭思考的可见表现', purpose='记录 thinking.type=disabled 的接受情况和可见思考字段，不推断内部思考机制。', kind='text',
-             protocols=['openai', 'anthropic'], overrides={'max_tokens': 200, 'thinking': {'type': 'disabled'}}, rules={'reasoning': 'absent'}),
+
+def _openai_tools(*, tool_stream=False, doc_prefix='OpenAI Chat Completions'):
+    stream_overrides = {'stream': True, 'max_tokens': 2048, 'tool_choice': 'auto'}
+    stream_name = '流式工具调用（delta.tool_calls）'
+    stream_purpose = '开启 stream=true，检查 SSE delta.tool_calls 按 index 拼接出完整工具名、参数 JSON 与 ID。'
+    if tool_stream:
+        stream_overrides['tool_stream'] = True
+        stream_name = '流式工具调用（tool_stream=true）'
+        stream_purpose = '开启 stream=true 与智谱官方 tool_stream=true，检查 SSE delta.tool_calls 按 index 拼接出完整工具名、参数 JSON 与 ID。'
+    return [
+        case(
+            'tool_call_single', '单工具调用与真实 ID 两步回传',
+            '以 tool_choice=auto 触发 read_slot，第 2 步用本侧真实 tool_call_id 回传模拟结果并校验最终输出。',
+            'tools_roundtrip', category='工具调用', group='advanced', steps=2,
+            doc_ref=f'{doc_prefix} · Function Calling（tools + role=tool）',
+            overrides={'stream': False, 'max_tokens': 2048, 'tool_choice': 'auto'},
+        ),
+        case(
+            'tool_call_stream', stream_name, stream_purpose,
+            'tools_stream', category='工具调用', group='advanced',
+            doc_ref=f'{doc_prefix} · stream=true' + (' + tool_stream=true' if tool_stream else ' 流式工具调用'),
+            overrides=stream_overrides,
+        ),
+        case(
+            'tool_call_stream_finish_chunk', 'Tool Call 流式结束块 chunk 规范判断',
+            '检查流式工具调用中 finish_reason=tool_calls 所在的 SSE chunk，确认其 delta 不能夹带 tool_calls / function 内容。',
+            'tool_call_stream_finish_chunk', category='工具调用', group='advanced',
+            doc_ref='OpenAI Chat Completions Streaming · finish_reason=tool_calls 结束块规范',
+            overrides={'stream': True, 'max_tokens': 2048, 'tool_choice': 'auto'},
+        ),
+        case(
+            'tool_call_parallel', '并行多工具调用与结果对应（两步）',
+            '开启 parallel_tool_calls=true，检查单轮返回 2 个不同 ID 的工具调用，第 2 步分别回传后结果准确对应。',
+            'parallel_tools', category='工具调用', group='advanced', steps=2,
+            doc_ref=f'{doc_prefix} · parallel_tool_calls=true',
+            overrides={'stream': False, 'max_tokens': 2048, 'tool_choice': 'auto', 'parallel_tool_calls': True},
+        ),
+        case(
+            'tool_call_parallel_stream', '流式并行多工具不混串（stream + parallel_tool_calls）',
+            '同时开启 stream=true 与 parallel_tool_calls=true，按各自 index 拼接两个工具调用的参数与 ID，验证不混串。',
+            'parallel_stream', category='工具调用', group='advanced',
+            doc_ref='OpenAI Chat Completions Streaming · 并行工具分片拼接',
+            overrides={'stream': True, 'max_tokens': 2048, 'tool_choice': 'auto', 'parallel_tool_calls': True},
+        ),
+        case(
+            'tool_choice_named', '强制指定函数调用（tool_choice 指定函数名）',
+            '传入 tool_choice={"type":"function","function":{"name":"read_slot"}}，验证强制指定函数策略的兼容与执行。',
+            'tools', category='工具调用', group='advanced',
+            doc_ref='OpenAI Chat Completions · tool_choice 指定具体函数',
+            overrides={'stream': False, 'max_tokens': 2048, 'tool_choice': {'type': 'function', 'function': {'name': 'read_slot'}}},
+        ),
+        case(
+            'tool_choice_none', '禁止工具调用策略（tool_choice=none）',
+            '声明 tools 但设置 tool_choice="none"，检查平台接受/拒绝行为及是否确保不触发任何工具调用。',
+            'tool_choice_none', category='工具调用', group='advanced',
+            doc_ref=f'{doc_prefix} · tool_choice=none 策略兼容',
+            overrides={'stream': False, 'max_tokens': 2048, 'tool_choice': 'none'},
+        ),
+    ]
+
+
+def _openai_vlm(*, doc_prefix='OpenAI Chat Completions'):
+    return [
+        case(
+            'vlm_image_basic', '基础图片输入（VLM · Base64 PNG）',
+            '通过 image_url Data URI 发送内置 32×32 纯红 PNG，验证 VLM 图文输入链路与基础识色。',
+            'vlm_image', category='多模态 VLM', group='advanced',
+            doc_ref=f'{doc_prefix} · 多模态图片输入（image_url）',
+            overrides={'stream': False, 'max_tokens': 2048},
+        ),
+        case(
+            'vlm_multi_image_order', '多图输入与顺序校验（红 + 蓝 PNG）',
+            '单请求传入内置 32×32 纯红与纯蓝两张 PNG，验证 VLM 按传入顺序识别两张图片且顺序不颠倒。',
+            'vlm_multi_image', category='多模态 VLM', group='advanced',
+            doc_ref=f'{doc_prefix} · 多图数组输入（image_url）',
+            overrides={'stream': False, 'max_tokens': 2048},
+            rules={'expected_colors': ['red', 'blue']},
+        ),
+        case(
+            'vlm_image_stream', '图文流式输出（VLM + SSE）',
+            '以 stream=true 发送内置 32×32 纯绿 PNG，验证多模态输入配合流式 SSE 输出与识色。',
+            'vlm_image_stream', category='多模态 VLM', group='advanced',
+            doc_ref=f'{doc_prefix} · 多模态图片 + stream=true',
+            overrides={'stream': True, 'max_tokens': 2048},
+            rules={'expected_color': 'green'},
+        ),
+        case(
+            'vlm_image_multi_turn', '多轮图文上下文记忆（两步）',
+            '第 1 轮发送纯蓝 PNG 识色，第 2 轮不重传图片追问首轮图片颜色，验证多轮带图 messages 历史透传。',
+            'vlm_image_multi_turn', category='多模态 VLM', group='advanced', steps=2,
+            doc_ref=f'{doc_prefix} · 多轮多模态 messages 历史',
+            overrides={'stream': False, 'max_tokens': 2048},
+            rules={'expected_color': 'blue'},
+        ),
+    ]
+
+
+def _openai_suite(extras=(), *, tool_stream=False, doc_prefix='OpenAI Chat Completions'):
+    return [
+        *_openai_base(doc_prefix=doc_prefix),
+        *extras,
+        case(
+            'thinking_enabled', '开启深度思考（reasoning_content 与 reasoning_tokens）',
+            '显式传 thinking={"type":"enabled"}，检查 reasoning_content 可见思考输出、reasoning_tokens 用量字段与最终答案。',
+            'thinking_enabled', category='深度思考', group='advanced',
+            doc_ref=f'{doc_prefix} · thinking.type=enabled',
+            overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled'}},
+            rules={'expected_substring': '80'},
+        ),
+        *_openai_tools(tool_stream=tool_stream, doc_prefix=doc_prefix),
+        *_openai_vlm(doc_prefix=doc_prefix),
+        *_input_token_probes('openai', doc_prefix=doc_prefix),
+    ]
+
+
+def _input_token_probes(protocol, *, doc_prefix=''):
+    limit_key = 'max_output_tokens' if protocol == 'responses' else 'max_tokens'
+    label = doc_prefix or PROTOCOLS[protocol]
+    return [
+        case(
+            'input_token_repeat_stability', '同一请求多次调用输入 Token 稳定性（3 次）',
+            '连续发送 3 次完全相同的请求，检验本侧 input_tokens / prompt_tokens 是否恒定（波动为 0），排查多后端混池、动态注入或缓存口径抖动。',
+            'input_token_repeat', category='输入计费与加工', group='advanced', protocol=protocol, steps=3,
+            doc_ref=f'{label} · 重复请求输入 Token 稳定性',
+            overrides={'stream': False, limit_key: 64},
+        ),
+        case(
+            'input_token_baseline_slope', '输入 Token 基线偏移与增量斜率探测（2 步差分）',
+            '第 1 步发极短无 system 基线，第 2 步附加固定 ~700 token 中英文本；拆解固定截距差与增量斜率，区分隐藏注入、分词器差异与倍率放大。',
+            'input_token_baseline_slope', category='输入计费与加工', group='advanced', protocol=protocol, steps=2,
+            doc_ref=f'{label} · 输入 Token 基线与增量斜率差分',
+            overrides={'stream': False, limit_key: 64},
+        ),
+        case(
+            'input_token_tool_overhead', '工具定义（Tools）输入 Token 加工开销探测（2 步）',
+            '对比无 tools 与带固定 read_slot schema 的输入 Token 增量，识别将 tools 改写成冗长 Prompt 模板或静默丢弃 tools 的行为。',
+            'input_token_tool_overhead', category='输入计费与加工', group='advanced', protocol=protocol, steps=2,
+            doc_ref=f'{label} · tools 定义输入 Token 增量',
+            overrides={'stream': False, limit_key: 64},
+        ),
+        case(
+            'input_token_context_fidelity', '长上下文保真与防静默截断探测（头/中/尾锚点）',
+            '发送含头/中/尾 3 个唯一锚点的 ~3000 token 固定文档，联合检验输入 Token 规模与三段锚点召回，区分静默截断与计费虚报。',
+            'input_token_context_fidelity', category='输入计费与加工', group='advanced', protocol=protocol, steps=1,
+            doc_ref=f'{label} · 长上下文保真与输入 Token 对照',
+            overrides={'stream': False, limit_key: 2048},
+            rules={'anchors': ['ANCHOR-HEAD-719', 'ANCHOR-MID-482', 'ANCHOR-TAIL-905']},
+        ),
+        case(
+            'input_token_image_cost', 'VLM 图片输入 Token 计费口径探测（2 步）',
+            '对比纯文本与附加内置 32×32 PNG 的输入 Token 增量，识别图片分块计费口径差异或误将 Base64 按文本计费。',
+            'input_token_image_cost', category='多模态 VLM', group='advanced', protocol=protocol, steps=2,
+            doc_ref=f'{label} · VLM 图片输入 Token 增量',
+            overrides={'stream': False, limit_key: 64},
+        ),
+        case(
+            'think_tag_literal', '特殊标签字面透传（<think> 非流式）',
+            '要求原样输出 A<think>B</think>C，检验正文是否完整保留字面量，排查网关/解析器误将 <think> 内容劫持进思考字段或静默剥离。',
+            'think_tag_literal', category='特殊标记解析', group='advanced', protocol=protocol,
+            doc_ref=f'{label} · <think> 特殊标签字面透传（非流式）',
+            overrides={'stream': False, limit_key: 2048},
+            rules={'expected_literal': 'A<think>B</think>C'},
+        ),
+        case(
+            'think_tag_literal_stream', '特殊标签字面透传（<think> 流式 SSE）',
+            '以 stream=true 要求原样输出 A<think>B</think>C，排查流式状态机误将正文中的 <think>B</think> 拆入思考流或吞掉前置字符。',
+            'think_tag_literal_stream', category='特殊标记解析', group='advanced', protocol=protocol,
+            doc_ref=f'{label} · <think> 特殊标签字面透传（流式）',
+            overrides={'stream': True, limit_key: 2048},
+            rules={'expected_literal': 'A<think>B</think>C'},
+        ),
+    ]
+
+
+def _anthropic_suite(extras=(), *, doc_prefix='Anthropic Messages'):
+    return [
+        case(
+            'basic_chat', '非流式基础对话（system + messages）',
+            '发送 Anthropic 原生顶层 system 与 messages，校验 id/model/content/role/stop_reason/usage 与正文 OK。',
+            'basic_chat', category='基础对话', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · /v1/messages 基础调用',
+            overrides={'stream': False, 'max_tokens': 2048},
+        ),
+        case(
+            'system_blocks_cache_control', '数组 system + cache_control（Claude Code 兼容）',
+            '按 Claude Code 格式发送数组形态 system 块并携带 cache_control={"type":"ephemeral"}，验证兼容并观测缓存用量字段。',
+            'anthropic_system_cache', category='基础对话', protocol='anthropic',
+            doc_ref='Anthropic Messages · system 内容块数组与 Prompt Caching',
+            overrides={'stream': False, 'max_tokens': 2048},
+        ),
+        case(
+            'basic_multi_turn', '多轮上下文记忆',
+            '发送 3 轮 user/assistant/user 消息，验证 Anthropic 协议多轮历史透传与上下文保留。',
+            'history', category='基础对话', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · messages 多轮历史',
+            overrides={'stream': False, 'max_tokens': 2048},
+        ),
+        case(
+            'stream_basic', '标准流式 SSE 与 UTF-8 完整性',
+            '开启 stream=true，检查 message_start / content_block_delta / message_delta / message_stop 及中英日字符完整性。',
+            'stream', category='流式传输', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · stream=true SSE',
+            overrides={'stream': True, 'max_tokens': 2048},
+        ),
+        case(
+            'param_max_tokens', 'max_tokens 截断行为',
+            '设置极小 max_tokens=16 并要求长文本，检查 stop_reason=max_tokens 与 output_tokens 不超上限。',
+            'max_tokens_limit', category='生成参数', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · max_tokens 与 stop_reason',
+            overrides={'stream': False, 'max_tokens': 16},
+            rules={'max_tokens_cap': 16},
+        ),
+        case(
+            'param_stop', 'stop_sequences 停止词截断',
+            '要求输出 1 到 20 并传 stop_sequences=["15"]，检查输出在 15 之前截断。',
+            'stop_sequence', category='生成参数', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · stop_sequences',
+            overrides={'stream': False, 'max_tokens': 2048, 'stop_sequences': ['15']},
+            rules={'stop_prefix': '10', 'stop_marker': '15', 'stop_after': '20'},
+        ),
+        case(
+            'error_missing_messages', '缺少必填字段 messages',
+            '故意省略必填的 messages 字段，验证 4xx 拒绝行为及错误体结构。',
+            'missing_input', category='错误处理', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · 4xx 参数校验错误',
+            overrides={'max_tokens': 1024},
+        ),
+        case(
+            'error_invalid_param', '非法参数类型（max_tokens 为字符串）',
+            '故意传入字符串形式的 max_tokens="invalid-integer"，验证 4xx 拒绝行为及错误体结构。',
+            'invalid_limit', category='错误处理', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · 4xx 参数类型错误',
+            overrides={'max_tokens': 'invalid-integer'},
+        ),
+        *extras,
+        case(
+            'thinking_enabled', '开启深度思考（thinking 块）',
+            '显式传 thinking={"type":"enabled"}，检查是否返回 type=thinking 块及最终答案 80。',
+            'thinking_enabled', category='深度思考', group='advanced', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · thinking.type=enabled',
+            overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled'}},
+            rules={'expected_substring': '80'},
+        ),
+        case(
+            'thinking_tool_roundtrip', 'Thinking + Tool Use 两步回传（含 signature）',
+            '开启 thinking 并触发 tool_use，第 2 步原样回传含 signature 的 thinking 块、tool_use 与 tool_result，验证 Agent 闭环。',
+            'thinking_tools_roundtrip', category='思考与工具', group='advanced', protocol='anthropic', steps=2,
+            doc_ref='Anthropic Messages · Interleaved Thinking + Tool Use 签名回传',
+            overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled'}},
+        ),
+        case(
+            'tool_call_single', '单工具调用与 tool_result 两步回传',
+            '触发 Anthropic tool_use，第 2 步回传本侧真实 tool_use_id 的 tool_result 并验证最终输出。',
+            'tools_roundtrip', category='工具调用', group='advanced', protocol='anthropic', steps=2,
+            doc_ref=f'{doc_prefix} · tool_use / tool_result',
+            overrides={'stream': False, 'max_tokens': 2048},
+        ),
+        case(
+            'tool_call_parallel', '并行多工具调用与 tool_result 对应（两步）',
+            '检查单轮返回 2 个不同 ID 的 tool_use，第 2 步分别回传 tool_result 后结果准确对应。',
+            'parallel_tools', category='工具调用', group='advanced', protocol='anthropic', steps=2,
+            doc_ref=f'{doc_prefix} · 并行 tool_use / tool_result',
+            overrides={'stream': False, 'max_tokens': 2048},
+        ),
+        case(
+            'tool_call_stream', '流式工具调用（input_json_delta）',
+            '开启 stream=true，验证 content_block_start(tool_use) + input_json_delta 拼接完整 JSON 参数。',
+            'tools_stream', category='工具调用', group='advanced', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · 流式工具调用',
+            overrides={'stream': True, 'max_tokens': 2048},
+        ),
+        case(
+            'vlm_image_basic', '原生图片输入（Base64 image 块）',
+            '使用 Anthropic 原生 type=image (source.base64) 发送内置 32×32 纯红 PNG，验证 VLM 图文输入与识色。',
+            'vlm_image', category='多模态 VLM', group='advanced', protocol='anthropic',
+            doc_ref=f'{doc_prefix} · image base64 输入',
+            overrides={'stream': False, 'max_tokens': 2048},
+            rules={'expected_color': 'red'},
+        ),
+        *_input_token_probes('anthropic', doc_prefix=doc_prefix),
+    ]
+
+
+def _responses_suite(extras=(), *, doc_prefix='Response API'):
+    return [
+        case(
+            'basic_chat', '非流式基础响应（instructions + input）',
+            '发送 Responses 原生 instructions 与 input，校验 id/model/output/status=completed/usage 与正文 OK。',
+            'basic_chat', category='基础对话', protocol='responses',
+            doc_ref=f'{doc_prefix} · /responses 基础调用',
+            overrides={'stream': False, 'max_output_tokens': 2048},
+        ),
+        case(
+            'basic_multi_turn', '多轮数组 input 记忆',
+            '在 input 数组中发送 3 轮 user/assistant/user 消息，验证多轮上下文保留。',
+            'history', category='基础对话', protocol='responses',
+            doc_ref=f'{doc_prefix} · input 多轮数组',
+            overrides={'stream': False, 'max_output_tokens': 2048},
+        ),
+        case(
+            'stream_basic', '标准流式 SSE 与 UTF-8 完整性',
+            '开启 stream=true，检查 response.output_text.delta、response.completed 结束事件及中英日字符完整性。',
+            'stream', category='流式传输', protocol='responses',
+            doc_ref=f'{doc_prefix} · stream=true SSE',
+            overrides={'stream': True, 'max_output_tokens': 2048},
+        ),
+        case(
+            'param_max_tokens', 'max_output_tokens 截断行为',
+            '设置极小 max_output_tokens=16 并要求长文本，检查 status=incomplete 与 output_tokens 不超上限。',
+            'max_tokens_limit', category='生成参数', protocol='responses',
+            doc_ref=f'{doc_prefix} · max_output_tokens',
+            overrides={'stream': False, 'max_output_tokens': 16},
+            rules={'max_tokens_cap': 16},
+        ),
+        case(
+            'param_json_object', 'JSON 模式（text.format: json_object）',
+            '声明 text={"format":{"type":"json_object"}}，校验返回正文为合法 JSON 对象 {"ok":true}。',
+            'json', category='生成参数', protocol='responses',
+            doc_ref=f'{doc_prefix} · text.format=json_object',
+            overrides={'stream': False, 'max_output_tokens': 2048},
+        ),
+        case(
+            'param_json_schema', 'JSON Schema 模式（text.format: json_schema）',
+            '声明 Responses 原生 text.format.type=json_schema（strict=true），校验接受情况及必填、类型、枚举与 additionalProperties 约束。',
+            'json_schema', category='生成参数', protocol='responses',
+            doc_ref='OpenAI Responses API · text.format=json_schema',
+            overrides={
+                'stream': False,
+                'max_output_tokens': 2048,
+                'text': {
+                    'format': {
+                        'type': 'json_schema',
+                        'name': 'person_info',
+                        'strict': True,
+                        'schema': {
+                            'type': 'object',
+                            'properties': {
+                                'name': {'type': 'string'},
+                                'age': {'type': 'integer'},
+                                'status': {'type': 'string', 'enum': ['active', 'inactive']},
+                            },
+                            'required': ['name', 'age', 'status'],
+                            'additionalProperties': False,
+                        },
+                    },
+                },
+            },
+            rules={'expected_json': {'name': 'Tom', 'age': 30, 'status': 'active'}},
+        ),
+        case(
+            'error_missing_input', '缺少必填字段 input',
+            '故意省略 input 字段，验证 4xx 拒绝行为及错误体结构。',
+            'missing_input', category='错误处理', protocol='responses',
+            doc_ref=f'{doc_prefix} · 4xx 参数校验错误',
+        ),
+        case(
+            'error_invalid_param', '非法参数类型（max_output_tokens 为字符串）',
+            '故意传入字符串形式的 max_output_tokens="invalid-integer"，验证 4xx 拒绝行为及错误体结构。',
+            'invalid_limit', category='错误处理', protocol='responses',
+            doc_ref=f'{doc_prefix} · 4xx 参数类型错误',
+            overrides={'max_output_tokens': 'invalid-integer'},
+        ),
+        *extras,
+        case(
+            'reasoning_effort', '深度思考推理控制（reasoning.effort=low）',
+            '传入 Responses 原生 reasoning={"effort":"low"}，检查接受情况、output 中 reasoning 项观测及最终答案 80。',
+            'responses_reasoning', category='深度思考', group='advanced', protocol='responses',
+            doc_ref='OpenAI Responses API / Codex · reasoning.effort',
+            overrides={'stream': False, 'max_output_tokens': 2048, 'reasoning': {'effort': 'low'}},
+            rules={'expected_substring': '80'},
+        ),
+        case(
+            'previous_response_id', '有效 previous_response_id 多轮续接（valid previous_response_id）',
+            '第 1 步显式传 store=true 取得本侧真实 response.id，第 2 步传入合法 previous_response_id 续接上下文，校验 HTTP 200 与记忆 MK9421（若返回 4xx/501 直接判不支持并对比）。',
+            'previous_response_id', category='服务端状态', group='advanced', protocol='responses', steps=2,
+            doc_ref=f'{doc_prefix} · valid previous_response_id',
+            overrides={'stream': False, 'max_output_tokens': 2048, 'store': True},
+            rules={'expected_substring': 'MK9421'},
+        ),
+        case(
+            'tool_call_single', '单函数调用与 function_call_output 两步回传',
+            '触发 Responses function_call，第 2 步以本侧真实 call_id 回传 function_call_output 并验证最终输出。',
+            'tools_roundtrip', category='工具调用', group='advanced', protocol='responses', steps=2,
+            doc_ref=f'{doc_prefix} · function_call / function_call_output',
+            overrides={'stream': False, 'max_output_tokens': 2048},
+        ),
+        case(
+            'tool_call_stream', '流式函数调用（function_call_arguments.delta）',
+            '开启 stream=true，验证 response.output_item.added 与 arguments.delta 拼接完整 JSON 参数。',
+            'tools_stream', category='工具调用', group='advanced', protocol='responses',
+            doc_ref=f'{doc_prefix} · 流式函数调用',
+            overrides={'stream': True, 'max_output_tokens': 2048},
+        ),
+        case(
+            'web_search', '内置联网搜索（tools: web_search）',
+            '通过 Responses API 传入 tools=[{"type":"web_search"}] 发起实时新闻检索，检查调用/引用证据与带来源链接的非空回答（不比较实时新闻措辞）。',
+            'web_search', category='内置工具', group='advanced', protocol='responses',
+            doc_ref=f'{doc_prefix} · tools=[{{"type":"web_search"}}]',
+            overrides={'max_output_tokens': 4000, 'tools': [{'type': 'web_search'}]},
+        ),
+        case(
+            'vlm_image_basic', '原生图片输入（input_image）',
+            '使用 Responses 原生 input_text + input_image 发送内置 32×32 纯红 PNG，验证 VLM 图文输入与识色。',
+            'vlm_image', category='多模态 VLM', group='advanced', protocol='responses',
+            doc_ref=f'{doc_prefix} · input_image 多模态',
+            overrides={'stream': False, 'max_output_tokens': 2048},
+            rules={'expected_color': 'red'},
+        ),
+        *_input_token_probes('responses', doc_prefix=doc_prefix),
+    ]
+
+
+SUITES = {
+    'zhipu': [
+        *_openai_suite(
+            extras=[
+                case(
+                    'zhipu_request_id', '自定义 request_id 参数与回传',
+                    '请求体携带智谱官方 request_id 字段，验证参数接受情况并对比响应是否回传该标识。',
+                    'request_id', category='智谱参数', group='special',
+                    doc_ref='docs.bigmodel.cn · request_id 请求与响应字段',
+                    overrides={'stream': False, 'max_tokens': 2048, 'request_id': 'tvv-zhipu-req-001'},
+                    rules={'request_id': 'tvv-zhipu-req-001'},
+                ),
+                case(
+                    'zhipu_sampling', '采样控制参数（do_sample + temperature）',
+                    '按智谱文档传入 do_sample=true 与 temperature=0.2（不与 top_p 同时配置），验证采样参数兼容。',
+                    'basic_chat', category='智谱参数', group='special',
+                    doc_ref='docs.bigmodel.cn · do_sample 与 temperature',
+                    overrides={'stream': False, 'max_tokens': 2048, 'do_sample': True, 'temperature': 0.2},
+                ),
+                case(
+                    'zhipu_stream_usage_final', '流式用量仅末尾返回（chunk_include_usage=false）',
+                    '设置 stream_options.chunk_include_usage=false，检查中间内容分片不带 usage、末尾分片带有效 usage。',
+                    'stream_usage', category='智谱流式', group='special',
+                    doc_ref='docs.bigmodel.cn · stream_options.chunk_include_usage',
+                    overrides={'stream': True, 'max_tokens': 2048, 'stream_options': {'chunk_include_usage': False}},
+                    rules={'usage_mode': 'final'},
+                ),
+                case(
+                    'zhipu_stream_usage_chunks', '流式逐片返回用量（chunk_include_usage=true）',
+                    '设置 stream_options.chunk_include_usage=true，检查各内容分片是否带有效 usage 并对照 A/B 行为。',
+                    'stream_usage', category='智谱流式', group='special',
+                    doc_ref='docs.bigmodel.cn · stream_options.chunk_include_usage',
+                    overrides={'stream': True, 'max_tokens': 2048, 'stream_options': {'chunk_include_usage': True}},
+                    rules={'usage_mode': 'chunks'},
+                ),
+                case(
+                    'thinking_disabled', '关闭深度思考（thinking.type=disabled）',
+                    '显式传 thinking={"type":"disabled"}，检查接口接受情况与可见 reasoning_content 是否关闭。',
+                    'thinking_disabled', category='智谱参数', group='special',
+                    doc_ref='docs.bigmodel.cn · thinking.type=disabled',
+                    overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'disabled'}},
+                    rules={'reasoning': 'absent'},
+                ),
+                case(
+                    'thinking_clear_history', '多轮保留式思考（clear_thinking=false 两步回传）',
+                    '第 1 步采集本侧真实 reasoning_content，第 2 步按智谱文档原样回传 assistant 消息并追问历史标记。',
+                    'thinking_clear_history', category='智谱参数', group='special', steps=2,
+                    doc_ref='docs.bigmodel.cn · thinking.clear_thinking=false 保留式思考',
+                    overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled', 'clear_thinking': False}},
+                    rules={'expected_substring': 'MK9421'},
+                ),
+            ],
+            tool_stream=True,
+            doc_prefix='docs.bigmodel.cn · Chat Completions',
+        ),
+        *_anthropic_suite(doc_prefix='docs.bigmodel.cn · Anthropic'),
+        *_responses_suite(doc_prefix='docs.bigmodel.cn · Response API'),
     ],
-    'glm_flash': [
-        dict(id='glm_usage_chunks', name='每个内容分片的 usage', purpose='检查开启 chunk_include_usage 后，各内容分片是否带有效用量。', kind='stream',
-             protocols=['openai'], overrides={'max_tokens': 1024, 'stream_options': {'chunk_include_usage': True}, 'reasoning_effort': 'low'}, rules={'usage_mode': 'chunks'}),
-        dict(id='glm_usage_final', name='仅末尾分片的 usage', purpose='检查关闭 chunk_include_usage 后，中间内容分片不带 usage，末尾有用量。', kind='stream',
-             protocols=['openai'], overrides={'max_tokens': 1024, 'stream_options': {'chunk_include_usage': False}, 'reasoning_effort': 'low'}, rules={'usage_mode': 'final'}),
-        dict(id='glm_clear_thinking', name='clear_thinking 请求接受情况', purpose='只检查携带 clear_thinking 的多轮请求能否处理，不据此证明历史思考已清理。', kind='history',
-             protocols=['openai'], overrides={'max_tokens': 1024, 'thinking': {'type': 'enabled', 'clear_thinking': False}, 'reasoning_effort': 'low'}),
+    'deepseek': [
+        *_openai_suite(
+            extras=[
+                case(
+                    'deepseek_cache_usage', '上下文缓存用量字段（prompt_cache_hit/miss_tokens）',
+                    '检查响应 usage 中的 prompt_cache_hit_tokens 与 prompt_cache_miss_tokens 是否存在且为非负整数。',
+                    'basic_chat', category='DeepSeek 参数', group='special',
+                    doc_ref='api-docs.deepseek.com · 上下文缓存 usage 字段',
+                    overrides={'stream': False, 'max_tokens': 2048},
+                    rules={'fields': [['usage', 'prompt_cache_hit_tokens'], ['usage', 'prompt_cache_miss_tokens']]},
+                ),
+                case(
+                    'deepseek_thinking_off', '关闭深度思考（thinking.type=disabled）',
+                    '显式传 thinking={"type":"disabled"}，检查接口接受情况与可见 reasoning_content 是否关闭。',
+                    'thinking_disabled', category='DeepSeek 参数', group='special',
+                    doc_ref='api-docs.deepseek.com · thinking.type=disabled',
+                    overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'disabled'}},
+                    rules={'reasoning': 'absent'},
+                ),
+            ],
+            doc_prefix='api-docs.deepseek.com · Chat Completions',
+        ),
+        *_anthropic_suite(doc_prefix='api-docs.deepseek.com · Anthropic'),
+        *_responses_suite(doc_prefix='api-docs.deepseek.com · Response API'),
+    ],
+    'kimi': [
+        *_openai_suite(
+            extras=[
+                case(
+                    'kimi_temperature', '推荐采样温度（temperature=1.0）',
+                    '按 Kimi 推理模型官方推荐传入 temperature=1.0，验证参数接受与基础响应正常。',
+                    'basic_chat', category='Kimi 参数', group='special',
+                    doc_ref='platform.moonshot.cn · Kimi temperature 推荐配置',
+                    overrides={'stream': False, 'max_tokens': 2048, 'temperature': 1.0},
+                ),
+                case(
+                    'kimi_reasoning_effort', '推理强度控制（reasoning_effort=low）',
+                    '传入 reasoning_effort="low"，验证参数接受情况及基础响应正常。',
+                    'basic_chat', category='Kimi 参数', group='special',
+                    doc_ref='platform.moonshot.cn · reasoning_effort 参数',
+                    overrides={'stream': False, 'max_tokens': 2048, 'reasoning_effort': 'low'},
+                ),
+            ],
+            doc_prefix='platform.moonshot.cn · Chat Completions',
+        ),
+        *_anthropic_suite(doc_prefix='api.moonshot.ai · Anthropic'),
+        *_responses_suite(doc_prefix='OpenAI Responses API'),
+    ],
+    'minimax': [
+        *_openai_suite(
+            extras=[
+                case(
+                    'minimax_reasoning_split', '思考与正文分离（reasoning_split=true）',
+                    '传入 MiniMax OpenAI 兼容参数 reasoning_split=true，验证参数接受与正文干净输出。',
+                    'basic_chat', category='MiniMax 参数', group='special',
+                    doc_ref='platform.minimaxi.com · reasoning_split 参数',
+                    overrides={'stream': False, 'max_tokens': 2048, 'reasoning_split': True},
+                ),
+            ],
+            doc_prefix='platform.minimaxi.com · Chat Completions',
+        ),
+        *_anthropic_suite(
+            extras=[
+                case(
+                    'minimax_output_effort', 'Anthropic 推理强度控制（output_config.effort）',
+                    '按 MiniMax Anthropic 兼容文档传入 output_config={"effort":"low"}，验证参数接受与基础响应。',
+                    'basic_chat', category='MiniMax 参数', group='special', protocol='anthropic',
+                    doc_ref='platform.minimaxi.com · Anthropic output_config.effort',
+                    overrides={'stream': False, 'max_tokens': 2048, 'output_config': {'effort': 'low'}},
+                ),
+            ],
+            doc_prefix='platform.minimaxi.com · Anthropic',
+        ),
+        *_responses_suite(doc_prefix='OpenAI Responses API'),
     ],
 }
 
 
-def catalog(profile='generic', protocol=None):
+def _summary_params(body):
+    keys = [k for k in ('stream', 'max_tokens', 'max_completion_tokens', 'max_output_tokens', 'do_sample', 'temperature',
+                        'stop', 'stop_sequences', 'response_format', 'text', 'stream_options',
+                        'request_id', 'thinking', 'reasoning', 'reasoning_effort', 'reasoning_split',
+                        'output_config', 'store', 'tools', 'tool_choice', 'tool_stream', 'parallel_tool_calls')
+            if k in body]
+    out = {}
+    for k in keys:
+        val = body[k]
+        if k == 'response_format' and isinstance(val, dict) and val.get('type') == 'json_schema':
+            js = val.get('json_schema') or {}
+            out[k] = {'type': 'json_schema', 'name': js.get('name'), 'strict': js.get('strict')}
+        elif k == 'text' and isinstance(val, dict) and (val.get('format') or {}).get('type') == 'json_schema':
+            fmt = val['format']
+            out[k] = {'format': {'type': 'json_schema', 'name': fmt.get('name'), 'strict': fmt.get('strict')}}
+        elif k == 'tools' and isinstance(val, list):
+            out[k] = [t.get('type') or t.get('name') for t in val if isinstance(t, dict)]
+        else:
+            out[k] = val
+    return out
+
+
+def catalog(profile=DEFAULT_PROFILE, protocol=None):
     from .wire import request_body
 
     if profile not in PROFILES or (protocol is not None and protocol not in PROTOCOLS):
-        raise ValueError('请选择支持的原厂模型规则和接口协议')
-    templates = [*CASES, *(dict(steps=1, group='special', **c) for c in SPECIAL.get(profile, []))]
+        raise ValueError('请选择支持的测试套件和接口协议')
     rows = []
-    for current in ([protocol] if protocol else PROTOCOLS):
-        for template in templates:
-            if current not in template['protocols']:
-                continue
-            item = deepcopy(template)
-            item.pop('protocols')
-            item['id'] = current + '__' + item['id']
-            item['protocol'] = current
-            item['name'] = '[' + PROTOCOLS[current] + '] ' + item['name']
-            item['overrides'] = {**item.get('overrides', {}), **item.pop('protocol_overrides', {}).get(current, {})}
-            body = request_body({'model': 'preview'}, item)
-            field = 'max_output_tokens' if current == 'responses' else 'max_tokens'
-            item['output_limit'] = {'field': field, 'sent': field in body}
-            if field in body:
-                item['output_limit']['value'] = body[field]
-            rows.append(item)
-    for item in suite.rows(profile):
-        if protocol is not None and item['protocol'] != protocol: continue
-        item['name'] = '['+PROTOCOLS[item['protocol']]+'] '+item['name']
+    for template in SUITES[profile]:
+        current = template['protocol']
+        if protocol is not None and current != protocol:
+            continue
+        item = deepcopy(template)
+        item['id'] = current + '__' + item['id']
+        item['name'] = '[' + PROTOCOLS[current] + '] ' + item['name']
+        body = request_body({'model': 'preview'}, item)
+        field = ('max_output_tokens' if current == 'responses'
+                 else 'max_completion_tokens' if 'max_completion_tokens' in body
+                 else 'max_tokens')
+        item['output_limit'] = {'field': field, 'sent': field in body}
+        if field in body:
+            item['output_limit']['value'] = body[field]
+        item['summary_params'] = _summary_params(body)
         rows.append(item)
     return rows
 
@@ -108,13 +768,13 @@ def normalize(data):
     if set(options) - {'operation', 'profile', 'reference', 'timeout', 'provider-name'}:
         raise ValueError('包含未支持的接口测试参数')
     operation = options.get('operation', 'direct')
-    profile = options.get('profile', 'generic')
+    profile = options.get('profile', DEFAULT_PROFILE)
     if operation not in {'direct', 'record', 'compare'}:
         raise ValueError('请选择支持的接口测试方式')
     available = {c['id']: c for c in catalog(profile)}
     ids = selected_ids(data)
     if not ids or set(ids) - available.keys():
-        raise ValueError('请选择当前模型规则支持的测试用例')
+        raise ValueError('请选择当前测试套件支持的测试用例')
     normalized = dict(operation=operation, profile=profile, reference=options.get('reference', ''))
     provider = options.get('provider-name', '').strip() or 'unknown'
     if not re.fullmatch(r'[\w.-]+', provider):
@@ -145,7 +805,8 @@ def normalize(data):
     protocols = [p for p in PROTOCOLS if any(available[id]['protocol'] == p for id in ids)]
     result = dict(mode='consistency', object_id=data.get('object_id', ''), model=model, protocols=protocols,
                   datasets=[], all=False, case_ids=ids, options=normalized, rules_version=VERSION)
-    if target_b is not None: result['target_b'] = target_b
+    if target_b is not None:
+        result['target_b'] = target_b
     return result
 
 
@@ -153,7 +814,7 @@ def signature(spec, item):
     from .wire import request_body
 
     # Endpoints, credentials and deployment aliases differ between the two sides.
-    body = {'request_key':item['request_key']} if item['kind']=='report' else request_body({'model': 'deployment-alias'}, item)
+    body = request_body({'model': 'deployment-alias'}, item)
     raw = [VERSION, item['protocol'], spec['options']['profile'], item, body]
     return hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -161,7 +822,8 @@ def signature(spec, item):
 def plan(spec):
     ids = selected_ids(spec)
     selected = [c for c in catalog(spec['options']['profile']) if c['id'] in ids]
-    executions={suite.execution_key(c):c['steps'] for c in selected}
-    return dict(cases=selected, requests_max=sum(executions.values()) * (2 if spec['options']['operation'] == 'direct' else 1), request_groups=len(executions), defaults=DEFAULTS,
+    executions = {c.get('request_key', c['id']): c['steps'] for c in selected}
+    return dict(cases=selected, requests_max=sum(executions.values()) * (2 if spec['options']['operation'] == 'direct' else 1),
+                request_groups=len(executions), defaults=DEFAULTS,
                 protocols=[p for p in PROTOCOLS if any(c['protocol'] == p for c in selected)],
                 rules_version=VERSION, profile=PROFILES[spec['options']['profile']])

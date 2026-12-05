@@ -27,7 +27,7 @@
   const buckets=['1k','9k','16k','32k','64k','128k','200k','512k','1m'];
   const fields=['th-judge-model','th-judge-url','th-sandbox','th-model','th-protocol','th-provider-name','th-perf-command','th-bucket','th-number','th-parallel','th-buckets','th-ladder','th-cooldown','th-success','th-warmup','th-tokenizer','th-limit','th-repeats','th-batch','th-timeout',...buckets.map(b=>'th-n-'+b)];
   let evalscopePolicy='1.9.0';
-  const state={version:7,stage:2,mode:'perf',datasets:[],all:false,fields:{},connections:[],connectionsLoaded:false,connectionId:'',taskId:'',replay:null,taskTab:'results'};
+  const state={version:7,stage:2,mode:'consistency',datasets:[],all:false,fields:{},connections:[],connectionsLoaded:false,connectionId:'',taskId:'',replay:null,taskTab:'results'};
   let connectionDirty=false,editingId='',returnToTest=false,pendingDeleteId='';
   const connectionFields=['th-connection-name','th-api-url'];
   const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -772,7 +772,7 @@
   async function init(){
     try{
       const saved=JSON.parse(localStorage.getItem('thvv-test-form')||'null');
-      if(saved){state.mode=['perf','eval','consistency'].includes(saved.mode)?saved.mode:'perf';state.datasets=Array.isArray(saved.datasets)?saved.datasets:[];state.all=!!saved.all;state.connectionId=saved.connectionId||'';for(const id of fields)if(typeof saved.fields?.[id]==='string')q('#'+id).value=saved.fields[id];}
+      if(saved){state.mode=['consistency','eval','perf'].includes(saved.mode)?saved.mode:'consistency';state.datasets=Array.isArray(saved.datasets)?saved.datasets:[];state.all=!!saved.all;state.connectionId=saved.connectionId||'';for(const id of fields)if(typeof saved.fields?.[id]==='string')q('#'+id).value=saved.fields[id];}
       syncAllDropdowns();
       render();
       const meta=await api('/meta');

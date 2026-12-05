@@ -12,7 +12,6 @@ from .catalog import plan, signature
 from .checks import compare, evaluate
 from .wire import capture, continuation
 from . import wire
-from . import suite
 
 
 def save(path, value, key=''):
@@ -42,6 +41,8 @@ async def execute(spec, url, key, output, reference=None, transport=None):
     cache = {}
     def persist():
         report['counts'] = dict(Counter(c.get('comparison', {}).get('status', c['verdict']) for c in report['cases']))
+        if spec['options']['operation'] == 'compare':
+            report['severity_counts'] = {lvl: sum(1 for c in report['cases'] if c.get('comparison', {}).get('severity') == lvl) for lvl in ('A', 'B', 'C')}
         save(output / 'summary.json', report, key)
         save(output / 'progress.json', dict(completed=len(report['cases']), total=len(selected['cases']),
              requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), key)
@@ -52,7 +53,7 @@ async def execute(spec, url, key, output, reference=None, transport=None):
             report['current'] = item['name']; persist()
             row = dict(id=item['id'], name=item['name'], purpose=item['purpose'], group=item['group'], protocol=protocol,
                        signature=signature(spec, item), evidence=[], verdict='unknown', reference_usable=False)
-            cache_key = suite.execution_key(item)
+            cache_key = item.get('request_key', item['id'])
             cached = cache.get(cache_key)
             if cached:
                 row['evidence'] = cached['evidence']; row['reused_from'] = cached['id']
@@ -67,7 +68,7 @@ async def execute(spec, url, key, output, reference=None, transport=None):
                     try:
                         if not ev['complete'] or not 200 <= (ev['status'] or 0) < 300 or ev['observed'].get('error'):
                             break
-                        body = suite.next_request(spec,item,row['evidence']) if item['kind']=='report' else continuation(protocol, body, ev['observed'])
+                        body = continuation(protocol, body, ev['observed'], kind=item['kind'])
                     except (ValueError, TypeError, KeyError, AttributeError):
                         break
             cache.setdefault(cache_key,dict(id=item['id'],evidence=row['evidence']))
@@ -104,11 +105,12 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
         return {**row, **{side: {k: v for k, v in row[side].items() if k != 'evidence'} for side in ('platform_a', 'platform_b')}}
     def persist():
         report['counts'] = dict(Counter(c['comparison']['status'] for c in report['cases']))
+        report['severity_counts'] = {lvl: sum(1 for c in report['cases'] if c.get('comparison', {}).get('severity') == lvl) for lvl in ('A', 'B', 'C')}
         save(output/'summary.json', {**report, 'cases': [compact(c) for c in report['cases']]}, keys)
         save(output/'progress.json', dict(completed=sum(c.get('finished', False) for c in report['cases']), total=len(selected['cases']),
              requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), keys)
     async def side_run(item, side, side_spec, target, key, transport, row):
-        cache_key = suite.execution_key(item)
+        cache_key = item.get('request_key', item['id'])
         cached = cache[side].get(cache_key)
         if cached:
             row['evidence'] = cached['evidence']; row['reused_from'] = cached['id']
@@ -124,7 +126,7 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
                 save(output/(item['id']+'.'+side+'.json'), row, keys)
                 if step + 1 < item['steps']:
                     if not ev['complete'] or not 200 <= (ev['status'] or 0) < 300 or ev['observed'].get('error'): break
-                    try: body = suite.next_request(side_spec,item,row['evidence']) if item['kind']=='report' else continuation(item['protocol'], body, ev['observed'])
+                    try: body = continuation(item['protocol'], body, ev['observed'], kind=item['kind'])
                     except (ValueError, TypeError, KeyError, AttributeError) as exc:
                         row['continuation_note']=str(exc); break
             cache[side][cache_key]=dict(id=item['id'],evidence=row['evidence'])
@@ -141,7 +143,7 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
             row = {**{k: item[k] for k in ('id', 'name', 'purpose', 'group', 'protocol')},
                    'platform_a': side_row(), 'platform_b': side_row(), 'finished': False,
                    'comparison': dict(status='inconclusive', reason='正在采集两侧证据', differences=[])}
-            for field in ('source_id','source_row','source_profile','source_title','notes','category'):
+            for field in ('source_id','source_row','source_profile','source_title','notes','category','doc_ref'):
                 if field in item: row[field]=item[field]
             report['cases'].append(row); persist()
             async with asyncio.TaskGroup() as group:

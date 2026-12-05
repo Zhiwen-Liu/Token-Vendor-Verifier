@@ -61,6 +61,16 @@
 #thvv-concept .th-interface-protocol-actions button{font-size:12px}
 #thvv-concept .th-interface-protocol-body{padding:12px;border-top:1px solid var(--th-line)}
 #thvv-concept .th-interface-protocol-body .th-grid{margin-top:0;max-height:440px;overflow:auto;padding:3px}
+#thvv-concept .th-interface-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#thvv-concept .th-interface-section-head h3{margin:0}
+#thvv-concept .th-interface-section-head button{font-size:12px;padding:5px 10px}
+#thvv-concept .th-interface-cat-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px;padding-bottom:10px;border-bottom:1px dashed var(--th-line)}
+#thvv-concept .th-interface-cat-label{font-size:12px;color:var(--th-muted);margin-right:2px}
+#thvv-concept .th-cat-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border:1px solid var(--th-line);border-radius:999px;background:var(--th-bg);color:var(--th-text);font-size:12px;line-height:1.4}
+#thvv-concept .th-cat-chip .th-cat-count{font-size:11px;color:var(--th-muted);font-variant-numeric:tabular-nums}
+#thvv-concept .th-cat-chip[data-state=partial]{border-color:var(--th-accent);border-style:dashed;color:var(--th-accent);background:var(--th-panel)}
+#thvv-concept .th-cat-chip[data-state=all]{border-color:var(--th-accent);background:var(--th-tint);color:var(--th-accent);font-weight:600}
+#thvv-concept .th-cat-chip[data-state=all] .th-cat-count,#thvv-concept .th-cat-chip[data-state=partial] .th-cat-count{color:var(--th-accent)}
 @media(max-width:600px){#thvv-concept .th-interface-protocol-head{flex-wrap:wrap;gap:8px;padding:10px 12px}#thvv-concept .th-interface-protocol-toggle{flex-basis:100%;gap:8px}#thvv-concept .th-interface-protocol-actions{margin-left:20px}#thvv-concept .th-interface-protocol-body{padding:8px}}
 </style>
 <div id="thvv-concept" aria-label="THVV 测试页面与接口配置保存">
@@ -102,7 +112,7 @@
         <button type="button" class="th-link-button th-space" id="web-view-active-task">查看当前任务</button>
       </section>
       <section class="th-panel" id="th-target-panel" aria-label="本次测试对象与协议">
-        <div class="th-mode" aria-label="框架测试模块"><button type="button" data-mode="perf" aria-pressed="false">性能压测</button><button type="button" data-mode="eval" aria-pressed="true">效果评测</button><button type="button" data-mode="consistency" aria-pressed="false">接口一致性</button></div>
+        <div class="th-mode" aria-label="框架测试模块"><button type="button" data-mode="consistency" aria-pressed="true">接口一致性</button><button type="button" data-mode="eval" aria-pressed="false">效果评测</button><button type="button" data-mode="perf" aria-pressed="false">性能压测</button></div>
         <p class="th-note" id="interface-pair-note" hidden>同一组用例同时请求两个平台，以 A 的实际行为为基准，判断 B 是否与 A 一致。用例预设检查仅作辅助说明。</p>
         <div id="th-target-grid" class="th-target-grid">
         <section id="interface-target-a-card" class="th-target-card" aria-label="测试对象配置">
@@ -137,23 +147,24 @@
       <section class="th-panel" id="interface-panel" hidden aria-label="接口一致性配置">
         <h3>共用测试配置</h3>
         <div class="th-fields th-space">
-          <label class="th-field">模型用例规则<div class="th-dropdown" id="interface-profile-wrap"><button type="button" class="th-dropdown-btn" id="interface-profile-btn">通用协议规则</button><div class="th-dropdown-menu" id="interface-profile-menu" hidden></div></div><input type="hidden" id="interface-profile" value="generic"></label>
+          <label class="th-field">厂商测试套件<div class="th-dropdown" id="interface-profile-wrap"><button type="button" class="th-dropdown-btn" id="interface-profile-btn">智谱（GLM）</button><div class="th-dropdown-menu" id="interface-profile-menu" hidden></div></div><input type="hidden" id="interface-profile" value="zhipu"></label>
           <label class="th-field">单请求总超时（秒）<input id="interface-timeout" type="number" min="1" max="900" value="300"><small>本模块默认 300 秒（5 分钟），可修改；包含等待响应和完整流式接收。</small></label>
         </div>
         <p class="th-note" id="interface-basis"></p>
-        <p class="th-note">输出上限由各用例指定，下方显示实际发送的参数；未指定时不额外补值。Messages 协议所需的 max_tokens 已在用例中设置。</p>
+        <p class="th-note">按厂商组织套件、套件下按协议分组；展开协议后可按类别一键快选（如多模态 VLM、工具调用、输入计费与加工等），也可一键“只选基础项”或“全选本协议”。</p>
         <div class="th-fields th-space">
-          <label class="th-field">搜索测试项<input id="interface-search" type="search" placeholder="搜索参数、字段、工具、图片、PDF…"></label>
+          <label class="th-field">搜索测试项<input id="interface-search" type="search" placeholder="搜索基础对话、流式、stop、JSON、VLM、工具、思考、web_search…"></label>
           <label class="th-field">按协议筛选测试项<div class="th-dropdown" id="interface-filter-protocol-wrap" data-empty-placeholder="false"><button type="button" class="th-dropdown-btn" id="interface-filter-protocol-btn">全部协议</button><div class="th-dropdown-menu" id="interface-filter-protocol-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="" aria-selected="true">全部协议</button><button type="button" class="th-dropdown-item" data-dropdown-value="openai">Chat Completions</button><button type="button" class="th-dropdown-item" data-dropdown-value="anthropic">Messages</button><button type="button" class="th-dropdown-item" data-dropdown-value="responses">Responses</button></div></div><input type="hidden" id="interface-filter-protocol" value=""></label>
         </div>
         <p class="th-note" id="interface-filter-count" aria-live="polite"></p>
-        <h3 class="th-space">通用能力 <small id="interface-common-count"></small></h3>
-        <div class="th-interface-groups" id="interface-common"></div>
-        <h3 class="th-space">模型特殊能力 <small id="interface-special-count"></small></h3>
-        <div class="th-interface-groups" id="interface-special"></div>
-        <p class="th-note">相同请求合并采集、逐项比较；A、B 同时请求，请求组之间顺序执行，不自动重试。长文本、图片和 PDF 使用内置素材；选中这些用例会增加输入 Token。工具回传使用固定模拟结果；内置搜索用例会请求平台的搜索能力。</p>
+        <div class="th-interface-section-head th-space">
+          <h3>按协议选择测试用例 <small id="interface-total-count"></small></h3>
+          <button type="button" class="th-link-button" id="interface-clear-all" disabled>清空全部已选</button>
+        </div>
+        <div class="th-interface-groups" id="interface-protocols"></div>
+        <p class="th-note">A、B 两侧并发执行同一用例，用例之间顺序执行、不自动重试。基础 VLM 识图使用极轻量的内置 32×32 纯色 PNG，无需下载数据集。</p>
         <p class="th-notice" id="interface-plan" role="status">请选择测试用例。</p>
-        <div class="th-save-row"><button type="button" class="th-link-button" id="interface-check">检查运行环境</button><span class="th-small" id="interface-ready" role="status">复用网页运行环境；内置用例无需下载数据集或 Tokenizer。</span></div>
+        <div class="th-save-row"><button type="button" class="th-link-button" id="interface-check">检查运行环境</button><span class="th-small" id="interface-ready" role="status">复用网页运行环境；内置厂商套件无需下载数据集或 Tokenizer。</span></div>
       </section>
       <section class="th-panel" id="th-eval-panel" aria-labelledby="th-eval-heading">
         <h3 id="th-eval-heading">评测数据集</h3>

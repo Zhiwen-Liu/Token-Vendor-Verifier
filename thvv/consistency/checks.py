@@ -1,64 +1,239 @@
-"""Small fixed assertions; functional outcomes and reference comparison stay separate."""
+"""Small fixed assertions; functional outcomes and A-baseline comparison stay separate."""
 import json
 
 from .wire import MARKER, RESULTS, json_value
 
 MISSING = object()
+INPUT_TOKEN_PROBES = {'input_token_repeat', 'input_token_baseline_slope', 'input_token_tool_overhead', 'input_token_image_cost'}
+SEVERITY_RANK = {'A': 0, 'B': 1, 'C': 2}
+SEVERITY_LABELS = {
+    'A': 'A 级 · 严重（影响使用）',
+    'B': 'B 级 · 建议对齐',
+    'C': 'C 级 · 可忽略',
+}
+_B_FIELDS = {
+    'http', 'id', 'model', 'index', 'usage.total_tokens',
+    'final_usage', 'usage_position', 'visible_reasoning', 'reasoning_tokens',
+    'reasoning_item', 'thinking_signature', 'request_id', 'cache_fields',
+    'usage.prompt_cache_hit_tokens', 'usage.prompt_cache_miss_tokens',
+    'error', 'error.type', 'error.code',
+}
+_C_FIELDS = {'object', 'created', 'error.param'}
+
+
+def classify_difference(key, left, right, *, result_facts=None):
+    """Classify a measured difference into A (severe/breaking), B (recommended to align), or C (ignorable)."""
+    field = key.split('.', 1)[1] if key.startswith('step') and '.' in key else key
+    left_valid = bool((left or {}).get('valid'))
+    right_valid = bool((right or {}).get('valid'))
+    left_obs = (left or {}).get('observed')
+    right_obs = (right or {}).get('observed')
+
+    if field in _C_FIELDS:
+        return 'C'
+    if field in {'content_type', 'finish'}:
+        return 'C' if (left_valid and right_valid) else 'A'
+    if field == 'input_token_stability':
+        a_stable = isinstance(left_obs, dict) and bool(left_obs.get('stable'))
+        b_stable = isinstance(right_obs, dict) and bool(right_obs.get('stable'))
+        return 'B' if (a_stable and b_stable) else 'A'
+    if field == 'input_token_tool_overhead':
+        da = left_obs.get('delta') if isinstance(left_obs, dict) else None
+        db = right_obs.get('delta') if isinstance(right_obs, dict) else None
+        if db is not None and da is not None and db <= 0 < da:
+            return 'A'
+        return 'B'
+    if field == 'input_token_image_cost':
+        da = left_obs.get('delta') if isinstance(left_obs, dict) else None
+        db = right_obs.get('delta') if isinstance(right_obs, dict) else None
+        if db is not None and da is not None and (db <= 0 < da or db / max(da, 1) >= 4.0):
+            return 'A'
+        return 'B'
+    if field == 'long_input_tokens':
+        step_prefix = key.split('.', 1)[0] + '.' if '.' in key else ''
+        anchors_fact = (result_facts or {}).get(step_prefix + 'anchors')
+        if anchors_fact is not None and not anchors_fact.get('valid'):
+            return 'A'
+        return 'B'
+    if field in _B_FIELDS:
+        return 'B'
+    return 'A'
+
+
+def effective_input_tokens(protocol, usage):
+    if not isinstance(usage, dict):
+        return None
+    if protocol == 'openai':
+        v = usage.get('prompt_tokens')
+        return v if type(v) is int and v >= 0 else None
+    if protocol == 'anthropic':
+        base = usage.get('input_tokens')
+        if type(base) is not int or base < 0:
+            return None
+        c_create = usage.get('cache_creation_input_tokens')
+        c_read = usage.get('cache_read_input_tokens')
+        extra = ((c_create if type(c_create) is int and c_create >= 0 else 0)
+                 + (c_read if type(c_read) is int and c_read >= 0 else 0))
+        return base + extra
+    v = usage.get('input_tokens')
+    return v if type(v) is int and v >= 0 else None
+
+
+def _compare_fact(left_obs, right_obs):
+    """Compare observed facts; supports tolerance-based diagnostics for input-token probes."""
+    if isinstance(left_obs, dict) and isinstance(right_obs, dict) and left_obs.get('kind') == right_obs.get('kind'):
+        kind = left_obs.get('kind')
+        if kind == 'input_token_repeat':
+            a_stable, b_stable = bool(left_obs.get('stable')), bool(right_obs.get('stable'))
+            a_vals, b_vals = left_obs.get('values') or [], right_obs.get('values') or []
+            if a_stable != b_stable:
+                return False, f"重复稳定性不一致：A={a_vals}（{'稳定' if a_stable else '波动'}），B={b_vals}（{'稳定' if b_stable else '波动'}）"
+            if a_vals and b_vals:
+                a0, b0 = a_vals[0], b_vals[0]
+                diff = b0 - a0
+                tol = max(15, round(0.05 * max(a0, 1)))
+                if abs(diff) > tol:
+                    return False, f"两侧自身均稳定，但输入 Token 基准差异显著：A={a0}，B={b0}（差值 {diff:+d}，容差 ±{tol}）"
+            return True, None
+        if kind == 'tolerance_slope':
+            a0, b0 = left_obs.get('t0'), right_obs.get('t0')
+            da, db = left_obs.get('delta'), right_obs.get('delta')
+            if None in (a0, b0, da, db) or da <= 0:
+                return json.dumps(left_obs, sort_keys=True) == json.dumps(right_obs, sort_keys=True), None
+            d0 = b0 - a0
+            ratio = db / da
+            if abs(d0) <= 12 and 0.95 <= ratio <= 1.05:
+                return True, None
+            if ratio > 1.05:
+                diag = f"疑似分词器差异或线性倍率放大（增量斜率 k={ratio:.3f}，基线差 {d0:+d}；A: {a0}→{left_obs['t1']} [+{da}]，B: {b0}→{right_obs['t1']} [+{db}]）"
+            elif ratio < 0.95:
+                diag = f"疑似分词器差异或输入被压缩/截断（增量斜率 k={ratio:.3f}，基线差 {d0:+d}；A: {a0}→{left_obs['t1']} [+{da}]，B: {b0}→{right_obs['t1']} [+{db}]）"
+            elif d0 > 12:
+                diag = f"疑似隐藏 Prompt/模板注入（固定基线多 +{d0} tokens，文本斜率正常 k={ratio:.3f}；A: {a0}→{left_obs['t1']}，B: {b0}→{right_obs['t1']}）"
+            else:
+                diag = f"B 侧固定基线偏少（固定基线差 {d0:+d} tokens，文本斜率正常 k={ratio:.3f}；A: {a0}→{left_obs['t1']}，B: {b0}→{right_obs['t1']}）"
+            return False, diag
+        if kind == 'tolerance_delta':
+            da, db = left_obs.get('delta'), right_obs.get('delta')
+            if da is None or db is None:
+                return json.dumps(left_obs, sort_keys=True) == json.dumps(right_obs, sort_keys=True), None
+            abs_tol = left_obs.get('abs_tol', 25)
+            rel_tol = left_obs.get('rel_tol', 0.15)
+            tol = max(abs_tol, round(rel_tol * max(abs(da), 1)))
+            diff = db - da
+            if abs(diff) <= tol:
+                return True, None
+            feat = left_obs.get('feature', '特性')
+            if db <= 0 < da:
+                diag = f"B 侧{feat}增量为 {db}（A 为 +{da}），疑似静默丢弃或未计入该输入"
+            elif diff > 0:
+                diag = f"B 侧{feat}多消耗 +{diff} tokens（A=+{da}，B=+{db}，容差 ±{tol}），疑似模板改写或额外注入"
+            else:
+                diag = f"B 侧{feat}少消耗 {abs(diff)} tokens（A=+{da}，B=+{db}，容差 ±{tol}），疑似计费口径不同或字段裁剪"
+            return False, diag
+        if kind == 'tolerance_value':
+            va, vb = left_obs.get('value'), right_obs.get('value')
+            if va is None or vb is None:
+                return json.dumps(left_obs, sort_keys=True) == json.dumps(right_obs, sort_keys=True), None
+            abs_tol = left_obs.get('abs_tol', 50)
+            rel_tol = left_obs.get('rel_tol', 0.05)
+            tol = max(abs_tol, round(rel_tol * max(abs(va), 1)))
+            diff = vb - va
+            if abs(diff) <= tol:
+                return True, None
+            label = left_obs.get('label', '输入 Token')
+            ratio = vb / max(va, 1)
+            diag = f"{label}偏差显著：A={va}，B={vb}（差值 {diff:+d}，比值 {ratio:.3f}，容差 ±{tol}）"
+            return False, diag
+    return json.dumps(left_obs, sort_keys=True) == json.dumps(right_obs, sort_keys=True), None
+
 
 def at(value, path):
     for key in path:
-        try: value = value[key]
-        except (KeyError, IndexError, TypeError): return MISSING
+        try:
+            value = value[key]
+        except (KeyError, IndexError, TypeError):
+            return MISSING
     return value
 
 
 def typename(value):
-    if value is MISSING: return 'missing'
+    if value is MISSING:
+        return 'missing'
     return {str: 'string', bool: 'boolean', int: 'integer', float: 'number', dict: 'object', list: 'array', type(None): 'null'}.get(type(value), 'invalid')
 
 
+def schema_errors(value, schema, path='$'):
+    """Validate basic JSON Schema constraints: type, enum, required, properties, additionalProperties, items."""
+    errors = []
+    expected_type = schema.get('type')
+    actual = typename(value)
+    if expected_type and not (actual == expected_type or (expected_type == 'number' and actual == 'integer')):
+        return [f'{path}: 应为 {expected_type}，实际 {actual}']
+    if 'enum' in schema and json.dumps(value, sort_keys=True) not in [json.dumps(v, sort_keys=True) for v in schema['enum']]:
+        errors.append(f'{path}: 不在枚举范围')
+    if isinstance(value, dict):
+        for key in schema.get('required', []):
+            if key not in value:
+                errors.append(f'{path}.{key}: 缺少必填字段')
+        properties = schema.get('properties', {})
+        for key, v in value.items():
+            if key in properties:
+                errors.extend(schema_errors(v, properties[key], f'{path}.{key}'))
+            elif schema.get('additionalProperties') is False:
+                errors.append(f'{path}.{key}: 多余字段')
+    if isinstance(value, list) and isinstance(schema.get('items'), dict):
+        for i, v in enumerate(value):
+            errors.extend(schema_errors(v, schema['items'], f'{path}[{i}]'))
+    return errors
+
+
 def evaluate(protocol, item, evidence):
-    if item['kind']=='report':
-        from .suite import evaluate as evaluate_suite
-        return evaluate_suite(item,evidence)
     checks, facts = [], {}
-    def check(id, name, expected, actual, passed, *, fact=None):
+
+    def check(id, name, expected, actual, passed, *, fact=None, scope=None):
         if actual is MISSING:
             actual = '（字段缺失）'
             fact = {'type': 'missing'}
-        checks.append(dict(id=id, name=name, expected=expected, actual=actual, status='pass' if passed else 'fail'))
+        entry = dict(id=id, name=name, expected=expected, actual=actual, status='pass' if passed else 'fail')
+        if scope:
+            entry['scope'] = scope
+        checks.append(entry)
         facts[id] = {'observed': actual if fact is None else fact, 'valid': bool(passed)}
 
     if not evidence:
         return dict(checks=[], facts={}, verdict='unknown', reference_usable=False, reason='尚未执行')
+    kind = item['kind']
+    rules = item.get('rules') or {}
+    input_tokens_series = []
     for index, ev in enumerate(evidence):
         prefix = f'step{index + 1}.'
         status = ev['status']
-        check(prefix+'http', 'HTTP 状态', '记录实际状态，对照两侧响应', status, status is not None)
+        check(prefix + 'http', 'HTTP 状态', '记录实际状态，对照两侧响应', status, status is not None)
         if not ev['complete']:
-            check(prefix+'complete', '响应完整且可解析', True, ev.get('error') or False, False)
+            check(prefix + 'complete', '响应完整且可解析', True, ev.get('error') or False, False)
             return dict(checks=checks, facts=facts, verdict='fail' if ev['wire_complete'] and not ev['stream'] else 'unknown',
                         reference_usable=False, reason=ev['error'] or '记录不完整')
         observed = ev['observed']
         accepted = bool(status is not None and 200 <= status < 300 and not observed.get('error'))
-        negative = item['kind'] in {'invalid_limit', 'missing_input'}
-        check(prefix+'handling', '请求处理', '拒绝异常参数' if negative else '接受请求',
+        negative = kind in {'invalid_limit', 'missing_input'}
+        check(prefix + 'handling', '请求处理', '拒绝异常参数' if negative else '接受请求',
               'accepted' if accepted else 'rejected', (not accepted and status is not None and 400 <= status < 500) if negative else accepted)
-        if status in (401, 403, 429) or status is None or status >= 500:
+        # HTTP 501 (Not Implemented) is a deterministic feature-rejection response, not a transient outage.
+        if status in (401, 403, 429) or status is None or (status >= 500 and status != 501):
             return dict(checks=checks, facts=facts, verdict='unknown', reference_usable=False, reason='鉴权、限流或服务异常，不能作为有效参考')
         if not accepted:
             error = observed.get('error')
             shape = {str(k): typename(v) for k, v in error.items()} if isinstance(error, dict) else typename(error)
-            check(prefix+'error', '错误结构', '可读取错误信息', shape, bool(error), fact=shape)
+            check(prefix + 'error', '错误结构', '可读取错误信息', shape, bool(error), fact=shape)
             if isinstance(error, dict):
                 for field in ('type', 'code', 'param'):
                     if field in error:
-                        check(prefix+'error.'+field, '错误字段 '+field, '记录实际类型与取值', error[field], True,
+                        check(prefix + 'error.' + field, '错误字段 ' + field, '记录实际类型与取值', error[field], True,
                               fact={'type': typename(error[field]), 'value': error[field]})
-            # A completed rejection is evidence of rejection, never feature support.
             continue
         native = observed['native']
-        check(prefix+'format', '返回模式', 'stream' if ev['request'].get('stream') is True else 'json',
+        check(prefix + 'format', '返回模式', 'stream' if ev['request'].get('stream') is True else 'json',
               'stream' if ev['stream'] else 'json', ev['stream'] == (ev['request'].get('stream') is True))
         paths = [('id',), ('model',)]
         if not ev['stream']:
@@ -66,67 +241,355 @@ def evaluate(protocol, item, evidence):
         for path in paths:
             expected = 'array' if path[0] in {'choices', 'content', 'output'} else 'string'
             value = at(native, path)
-            check(prefix+'.'.join(path), '字段 '+'.'.join(path), expected, typename(value), typename(value) == expected)
+            check(prefix + '.'.join(path), '字段 ' + '.'.join(path), expected, typename(value), typename(value) == expected)
         if not ev['stream']:
+            if protocol == 'openai':
+                obj_val = at(native, ['object'])
+                check(prefix + 'object', '响应类型 object', 'chat.completion', obj_val, obj_val == 'chat.completion',
+                      fact={'type': typename(obj_val), 'value': obj_val if obj_val is not MISSING else None})
+                created_val = at(native, ['created'])
+                check(prefix + 'created', '时间戳 created', 'integer', typename(created_val), typename(created_val) == 'integer',
+                      scope='比较类型是否为整数；不比较时间戳精确值')
             role_path = ['choices', 0, 'message', 'role'] if protocol == 'openai' else ['role'] if protocol == 'anthropic' else None
             if role_path:
                 role = at(native, role_path)
-                check(prefix+'role', '响应角色', 'assistant', role, role == 'assistant')
+                check(prefix + 'role', '响应角色', 'assistant', role, role == 'assistant')
             if protocol == 'openai':
                 index_value = at(native, ['choices', 0, 'index'])
-                check(prefix+'index', '首个结果索引', 0, index_value, type(index_value) is int and index_value == 0)
+                check(prefix + 'index', '首个结果索引', 0, index_value, type(index_value) is int and index_value == 0)
                 content = at(native, ['choices', 0, 'message', 'content'])
-                allowed = ('string', 'missing', 'null') if observed['calls'] else ('string',)
-                check(prefix+'content_type', '正文类型', '/'.join(allowed), typename(content), typename(content) in allowed)
-        wants_tools = index == 0 and item['kind'] in {'tools', 'tools_stream', 'tools_roundtrip', 'parallel_tools', 'parallel_stream'}
-        allowed_finish = (['tool_calls'] if wants_tools else ['stop']) if protocol == 'openai' else (
-            ['tool_use'] if wants_tools else ['end_turn', 'stop_sequence']) if protocol == 'anthropic' else ['completed']
-        check(prefix+'finish', '结束状态', allowed_finish, observed['finish'], observed['finish'] in allowed_finish)
+                allow_empty_content = bool(observed['calls']) or kind in ({'max_tokens_limit', 'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream'} | INPUT_TOKEN_PROBES)
+                allowed = ('string', 'missing', 'null') if allow_empty_content else ('string',)
+                content_type = typename(content)
+                content_fact = ('valid_or_empty' if content_type in allowed else content_type) if allow_empty_content else content_type
+                check(prefix + 'content_type', '正文类型', '/'.join(allowed), content_type, content_type in allowed,
+                      fact=content_fact,
+                      scope='无正文/工具调用场景下空字符串 ""、null、缺失与合法字符串视为等价' if allow_empty_content else None)
+        wants_tools = index == 0 and kind in {'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream'}
+        if kind in INPUT_TOKEN_PROBES:
+            allowed_finish = (['stop', 'length', 'tool_calls'] if protocol == 'openai'
+                              else ['end_turn', 'stop_sequence', 'max_tokens', 'tool_use'] if protocol == 'anthropic'
+                              else ['completed', 'incomplete'])
+        elif kind == 'max_tokens_limit':
+            allowed_finish = ['length'] if protocol == 'openai' else ['max_tokens'] if protocol == 'anthropic' else ['incomplete']
+        else:
+            allowed_finish = (['tool_calls'] if wants_tools else ['stop']) if protocol == 'openai' else (
+                ['tool_use'] if wants_tools else ['end_turn', 'stop_sequence']) if protocol == 'anthropic' else ['completed']
+        finish_ok = observed['finish'] in allowed_finish
+        check(prefix + 'finish', '结束状态', allowed_finish, observed['finish'], finish_ok,
+              fact={'valid': finish_ok} if kind in INPUT_TOKEN_PROBES else None,
+              scope='输入 Token 探测用例仅校验是否正常完成，不因思考长度导致的 stop/length 差异误报' if kind in INPUT_TOKEN_PROBES else None)
         usage_keys = ('prompt_tokens', 'completion_tokens', 'total_tokens') if protocol == 'openai' else ('input_tokens', 'output_tokens')
         for key in usage_keys:
             value = at(observed['usage'], [key])
-            check(prefix+'usage.'+key, '用量 '+key, '非负整数', '（字段缺失）' if value is MISSING else value,
+            check(prefix + 'usage.' + key, '用量 ' + key, '非负整数', '（字段缺失）' if value is MISSING else value,
                   type(value) is int and value >= 0,
                   fact={'type': typename(value), 'non_negative': type(value) in (int, float) and value >= 0})
-        kind = item['kind']
-        if index > 0:
-            expected = '|'.join(RESULTS[s] for s in (['north', 'south'] if kind == 'parallel_tools' else ['north']))
-            check(prefix+'result', '工具结果回传', expected, observed['text'].strip(), observed['text'].strip() == expected)
-        elif kind in {'tools', 'tools_stream', 'tools_roundtrip', 'parallel_tools', 'parallel_stream'}:
+        eff_in = effective_input_tokens(protocol, observed['usage'])
+        input_tokens_series.append(eff_in)
+
+        text = observed['text'].strip()
+        if kind in INPUT_TOKEN_PROBES:
+            pass
+        elif kind == 'input_token_context_fidelity':
+            anchors = rules.get('anchors', ['ANCHOR-HEAD-719', 'ANCHOR-MID-482', 'ANCHOR-TAIL-905'])
+            hits = {a: (a in text) for a in anchors}
+            all_hit = all(hits.values())
+            check(prefix + 'anchors', '长上下文头/中/尾锚点召回', ' | '.join(anchors),
+                  {'text': text, 'hits': hits}, all_hit,
+                  fact={'all_hit': all_hit, 'hits': hits},
+                  scope='检验开头、中间、结尾三个锚点是否全部召回，排查静默截断或中间丢弃')
+            check(prefix + 'long_input_tokens', '长上下文有效输入 Token', '>= 500（双平台容差 ±5% 或 ±50）',
+                  '（字段缺失）' if eff_in is None else eff_in, eff_in is not None and eff_in >= 500,
+                  fact={'kind': 'tolerance_value', 'value': eff_in, 'abs_tol': 50, 'rel_tol': 0.05, 'label': '长上下文输入 Token'},
+                  scope='联合锚点召回对比长文本输入 Token 规模（容差 ±5% 且至少 ±50），区分静默截断与计费虚报')
+        elif index > 0 and kind in {'thinking_clear_history', 'previous_response_id'}:
+            marker = rules.get('expected_substring', 'MK9421')
+            matched = marker in text
+            label = '服务端状态多轮记忆' if kind == 'previous_response_id' else '保留式思考多轮记忆'
+            check(prefix + 'text', label, f'包含 {marker}', text, matched,
+                  fact={'nonempty': bool(text), 'matched': matched},
+                  scope='检查第 2 轮是否记住历史标记，忽略标点或附加解释')
+        elif index > 0 and kind == 'vlm_image_multi_turn':
+            color = rules.get('expected_color', 'blue')
+            matched = color in text.lower()
+            check(prefix + 'image_color', '多轮图片颜色回忆', f'包含 {color}（不区分大小写）', text, matched,
+                  fact={'nonempty': bool(text), 'matched_color': matched},
+                  scope='检查第 2 轮在不再重传图片的情况下，能否回忆首轮图片主色')
+        elif index > 0:
+            wanted_slots = ['north', 'south'] if kind == 'parallel_tools' else ['north']
+            expected_vals = [RESULTS[s] for s in wanted_slots]
+            matched = all(v in text for v in expected_vals)
+            check(prefix + 'result', '工具结果回传', '|'.join(expected_vals), text, matched,
+                  fact={'nonempty': bool(text), 'matched': matched},
+                  scope='检查模型是否完整消化并返回工具结果值，忽略标点或轻微措辞差异')
+        elif kind in {'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream'}:
             calls = observed['calls']
             wanted = ['north', 'south'] if kind in {'parallel_tools', 'parallel_stream'} else ['north']
             normalized = sorted([{'name': c.get('name'), 'arguments': c.get('arguments')} for c in calls], key=lambda c: json.dumps(c, sort_keys=True))
             expected = [{'name': 'read_slot', 'arguments': {'slot': s}} for s in wanted]
-            check(prefix+'tools', '工具名称与参数', expected, normalized, normalized == expected)
+            check(prefix + 'tools', '工具名称与参数', expected, normalized, normalized == expected)
             ids = [c.get('id') for c in calls]
             valid = bool(ids) and all(isinstance(v, str) and v for v in ids) and len(set(ids)) == len(ids)
-            check(prefix+'tool_ids', '本侧工具 ID 完整且不重复', True, valid, valid)
+            check(prefix + 'tool_ids', '本侧工具 ID 完整且不重复', True, valid, valid)
+            if kind == 'thinking_tools_roundtrip':
+                blocks = native.get('content') if isinstance(native.get('content'), list) else []
+                thinking_blocks = [b for b in blocks if isinstance(b, dict) and b.get('type') in ('thinking', 'redacted_thinking')]
+                has_thinking = bool(thinking_blocks)
+                has_signature = any(
+                    (isinstance(b.get('signature'), str) and bool(b['signature'])) or (b.get('type') == 'redacted_thinking' and bool(b.get('data')))
+                    for b in thinking_blocks
+                )
+                check(prefix + 'thinking_signature', '第 1 步思考块与 signature',
+                      '返回 thinking 块（并记录是否携带 signature）',
+                      {'has_thinking': has_thinking, 'has_signature': has_signature},
+                      has_thinking,
+                      fact={'has_thinking': has_thinking, 'has_signature': has_signature},
+                      scope='检查开启 thinking 调用工具时是否返回 thinking 块及 signature（第 2 步原样回传），不比较思考文案与签名值')
+            if kind == 'tool_call_stream_finish_chunk':
+                tfc = observed.get('tool_finish_chunk') or {'found': False, 'has_function_content': False, 'delta_empty': False, 'delta_keys': []}
+                clean_finish = bool(tfc.get('found')) and not bool(tfc.get('has_function_content'))
+                check(prefix + 'tool_finish_chunk', 'finish_reason=tool_calls 块不含 function 内容',
+                      'finish_reason=tool_calls 所在 chunk 的 delta 不包含 tool_calls / function',
+                      tfc, clean_finish,
+                      fact={'found': bool(tfc.get('found')), 'has_function_content': bool(tfc.get('has_function_content'))},
+                      scope='校验流式结束块是否与工具参数分片分离，不夹带 tool_calls / function 内容')
+        elif kind == 'web_search':
+            def find_search(v):
+                if isinstance(v, dict):
+                    for k, x in v.items():
+                        if k == 'type' and isinstance(x, str) and ('search' in x or 'citation' in x):
+                            yield x
+                        if k in ('web_search', 'search_results', 'citations', 'annotations') and x:
+                            yield k
+                        yield from find_search(x)
+                elif isinstance(v, list):
+                    for x in v:
+                        yield from find_search(x)
+            traces = sorted(set(find_search(native)))
+            check(prefix + 'web_search_trace', '内置搜索调用 / 引用证据', '存在搜索调用或引用字段',
+                  traces if traces else '未见结构化搜索调用或引用字段', bool(traces),
+                  fact={'has_trace': bool(traces), 'trace_types': traces},
+                  scope='比较结构化搜索调用/引用类型，不比较实时网页文案，不据此证明时效性')
+            has_url = 'http://' in text or 'https://' in text
+            check(prefix + 'web_search_links', '联网搜索来源链接', '含来源链接的非空回答',
+                  '含来源链接的非空回答' if (text and has_url) else ('无链接正文' if text else '空正文'),
+                  bool(text) and has_url,
+                  fact={'nonempty': bool(text), 'has_url': has_url},
+                  scope='仅检查是否返回包含链接的非空回答，不比较实时新闻内容')
+        elif kind == 'tool_choice_none':
+            no_calls = len(observed['calls']) == 0
+            check(prefix + 'no_tool_calls', '禁止触发工具调用', 0, len(observed['calls']), no_calls,
+                  fact={'no_tool_calls': no_calls},
+                  scope='检查 tool_choice=none 时是否未返回任何工具调用')
+            check(prefix + 'text', '非空正文回复', '非空字符串', text, bool(text),
+                  fact={'nonempty': bool(text)},
+                  scope='检查禁止调用工具时正常返回文本正文')
+        elif kind == 'thinking_enabled':
+            check(prefix + 'visible_reasoning', '可见思考内容', True, observed['reasoning_visible'], observed['reasoning_visible'],
+                  scope='比较开启思考后是否返回可见思考内容，不比较思考文案细节')
+            if protocol == 'openai':
+                rtok = at(observed['usage'], ['completion_tokens_details', 'reasoning_tokens'])
+                rtok_valid = type(rtok) is int and rtok >= 0
+                check(prefix + 'reasoning_tokens', '思考用量 reasoning_tokens', '非负整数',
+                      '（字段缺失）' if rtok is MISSING else rtok, rtok_valid,
+                      fact={'present': rtok is not MISSING, 'type': typename(rtok), 'non_negative': rtok_valid},
+                      scope='比较是否返回 reasoning_tokens 及类型合法性，不比较精确数值')
+            marker = rules.get('expected_substring', '80')
+            matched = marker in text
+            check(prefix + 'text', '正文结果', f'包含 {marker}', text, matched,
+                  fact={'nonempty': bool(text), 'matched': matched},
+                  scope='检查开启思考后的最终答案是否正确，忽略单位或标点差异')
+        elif kind == 'responses_reasoning':
+            output_items = native.get('output') if isinstance(native.get('output'), list) else []
+            has_reasoning_item = any(isinstance(it, dict) and it.get('type') == 'reasoning' for it in output_items)
+            check(prefix + 'reasoning_item', '思考输出项（output reasoning）',
+                  '返回 type=reasoning 项或可见思考摘要',
+                  {'has_reasoning_item': has_reasoning_item, 'reasoning_visible': observed['reasoning_visible']},
+                  has_reasoning_item or observed['reasoning_visible'],
+                  fact={'has_reasoning_item': has_reasoning_item, 'reasoning_visible': observed['reasoning_visible']},
+                  scope='检查 Responses output 是否包含 type=reasoning 项或可见思考摘要，不比较思考文案细节')
+            marker = rules.get('expected_substring', '80')
+            matched = marker in text
+            check(prefix + 'text', '正文结果', f'包含 {marker}', text, matched,
+                  fact={'nonempty': bool(text), 'matched': matched},
+                  scope='检查开启 reasoning.effort 后的最终答案是否正确，忽略单位或标点差异')
+        elif kind in {'thinking_clear_history', 'previous_response_id'}:
+            if kind == 'thinking_clear_history':
+                check(prefix + 'visible_reasoning', '第 1 轮可见思考 reasoning_content', True, observed['reasoning_visible'], observed['reasoning_visible'],
+                      scope='记录第 1 轮是否产生可回传的 reasoning_content')
+            matched = 'ok' in text.lower()
+            check(prefix + 'text', '第 1 轮确认正文', '包含 OK', text, matched,
+                  fact={'nonempty': bool(text), 'matched': matched},
+                  scope='检查第 1 轮正常回复确认文本')
         elif kind == 'json':
-            raw = observed['text'].strip()
-            try: value = json_value(raw); parsed = True
-            except (ValueError, TypeError): value = None; parsed = False
+            try:
+                value = json_value(text)
+                parsed = True
+            except (ValueError, TypeError):
+                value = None
+                parsed = False
             valid = isinstance(value, dict) and set(value) == {'ok'} and value['ok'] is True
-            check(prefix+'json', '固定 JSON 键与类型', {'ok': True}, value if parsed else raw, valid,
-                  fact={'parsed': parsed, 'value': value} if parsed else {'parsed': False, 'text': raw})
+            check(prefix + 'json', '固定 JSON 键与类型', {'ok': True}, value if parsed else text, valid,
+                  fact={'parsed': parsed, 'value': value} if parsed else {'parsed': False, 'text': text})
+        elif kind == 'json_schema':
+            try:
+                value = json_value(text)
+                parsed = True
+            except (ValueError, TypeError):
+                value = None
+                parsed = False
+            expected_json = rules.get('expected_json')
+            valid_json = parsed and (json.dumps(value, sort_keys=True) == json.dumps(expected_json, sort_keys=True) if expected_json is not None else isinstance(value, dict))
+            check(prefix + 'json', 'JSON 输出内容', expected_json if expected_json is not None else '合法 JSON 对象',
+                  value if parsed else text, valid_json,
+                  fact={'parsed': parsed, 'value': value} if parsed else {'parsed': False, 'text': text})
+            schema = (
+                ((ev['request'].get('response_format') or {}).get('json_schema') or {}).get('schema')
+                or ((ev['request'].get('text') or {}).get('format') or {}).get('schema')
+            )
+            if schema:
+                errors = schema_errors(value, schema) if parsed else ['未返回合法 JSON']
+                check(prefix + 'schema', 'JSON Schema 约束（类型/必填/枚举/额外键）', '无违例', errors if errors else '符合 Schema', not errors,
+                      fact={'valid': not errors, 'errors': errors},
+                      scope='按声明的 JSON Schema 校验必填字段、类型、枚举及 additionalProperties=false')
+        elif kind == 'max_tokens_limit':
+            cap = int(rules.get('max_tokens_cap', 16))
+            comp = at(observed['usage'], ['completion_tokens' if protocol == 'openai' else 'output_tokens'])
+            within = type(comp) is int and 0 <= comp <= cap
+            check(prefix + 'max_tokens_cap', '输出 Token 上限约束', f'<= {cap}',
+                  '（字段缺失）' if comp is MISSING else comp, within,
+                  fact={'within_limit': within, 'limit': cap},
+                  scope='检查输出 Token 是否不超过 max_tokens 上限，不要求精确等于上限值')
+        elif kind == 'stop_sequence':
+            stop_prefix = rules.get('stop_prefix', '10')
+            stop_marker = rules.get('stop_marker', '15')
+            stop_after = rules.get('stop_after', '20')
+            has_prefix = stop_prefix in text
+            stopped = stop_marker not in text and stop_after not in text
+            check(prefix + 'stop_match', '停止词截断效果', f'含 {stop_prefix} 且不含 {stop_marker}/{stop_after}',
+                  text, has_prefix and stopped,
+                  fact={'has_prefix': has_prefix, 'stopped': stopped},
+                  scope='检查输出是否在停止词之前截断，忽略末尾空白差异')
+        elif kind == 'stream_usage':
+            check(prefix + 'text', '流式正文非空', '非空字符串', text, bool(text),
+                  fact={'nonempty': bool(text)},
+                  scope='检查流式输出返回非空正文，不比较数字格式细节')
+        elif kind in {'vlm_image', 'vlm_image_stream', 'vlm_image_multi_turn'}:
+            color = rules.get('expected_color', 'red')
+            matched = color in text.lower()
+            check(prefix + 'image_color', '图片主色识别', f'包含 {color}（不区分大小写）', text, matched,
+                  fact={'nonempty': bool(text), 'matched_color': matched},
+                  scope='比较图片理解是否成功识别目标主色，不比较大小写或标点差异')
+        elif kind == 'vlm_multi_image':
+            first, second = rules.get('expected_colors', ['red', 'blue'])
+            lower = text.lower()
+            i1, i2 = lower.find(first), lower.find(second)
+            ordered = i1 != -1 and i2 != -1 and i1 < i2
+            check(prefix + 'image_order', '多图顺序识别', f'{first} 在 {second} 之前', text, ordered,
+                  fact={'nonempty': bool(text), 'ordered': ordered},
+                  scope='检查模型是否按附件传入顺序识别两张图片，忽略分隔符或大小写差异')
+        elif kind in {'think_tag_literal', 'think_tag_literal_stream'}:
+            expected = rules.get('expected_literal', 'A<think>B</think>C')
+            rtext = observed.get('reasoning_text') or ''
+            exact_match = text == expected
+            if exact_match:
+                behavior = 'preserved'
+                detail = expected
+            elif text == 'AC' and ('B' in rtext or observed.get('reasoning_visible')):
+                behavior = 'hijacked_to_reasoning'
+                detail = f'正文被拆残为 "{text}"，中间内容疑似被误劫持进思考字段'
+            elif text == 'C':
+                behavior = 'swallowed_before_close_tag'
+                detail = f'正文仅剩 "{text}"，</think> 之前的内容被误吞'
+            elif '<think>' not in text or '</think>' not in text:
+                behavior = 'tags_stripped'
+                detail = f'正文 "{text}" 丢失 <think>/</think> 标签'
+            else:
+                behavior = 'mismatch'
+                detail = text
+            check(prefix + 'think_tag_literal', '特殊标签 <think> 字面透传', expected,
+                  {'behavior': behavior, 'text': text, 'detail': detail}, exact_match,
+                  fact={'preserved': exact_match, 'behavior': behavior, 'text': text},
+                  scope='检验正文中的字面量 A<think>B</think>C 是否原样保留，不被网关/推理引擎的 <think> 解析器误劫持或剥离')
+        elif kind == 'anthropic_system_cache':
+            check(prefix + 'text', '正文标记', 'OK', text, text == 'OK')
+            c_create = at(observed['usage'], ['cache_creation_input_tokens'])
+            c_read = at(observed['usage'], ['cache_read_input_tokens'])
+            cache_obs = {
+                'cache_creation_input_tokens': typename(c_create),
+                'cache_read_input_tokens': typename(c_read),
+            }
+            check(prefix + 'cache_fields', '缓存用量字段（观测）', '记录缓存字段类型（不强制命中）',
+                  cache_obs, True, fact=cache_obs,
+                  scope='观测 usage 中 cache_creation_input_tokens / cache_read_input_tokens 字段存在性与类型，不比较具体数值')
         else:
             expected = MARKER if kind == 'stream' else 'AX739516|BY624810' if kind == 'history' else 'OK'
-            text = observed['text'].strip()
-            check(prefix+'text', '正文标记' if expected else '非空正文', expected or '非空字符串', text if expected else bool(text), text == expected if expected else bool(text))
-        for path in item.get('rules', {}).get('fields', []):
+            check(prefix + 'text', '正文标记', expected, text, text == expected)
+
+        if kind == 'request_id':
+            expected_req_id = rules.get('request_id', ev['request'].get('request_id'))
+            val = at(native, ['request_id'])
+            matched = val == expected_req_id
+            check(prefix + 'request_id', '请求标识 request_id 回传', expected_req_id, val, matched,
+                  fact={'present': val is not MISSING, 'type': typename(val), 'matched': matched},
+                  scope='比较是否返回 request_id 及是否回显请求值；未回显时允许各自生成不同随机标识')
+        for path in rules.get('fields', []):
             value = at(native, path)
-            check(prefix+'.'.join(path), '专属字段 '+'.'.join(path), '非负整数', typename(value), type(value) is int and value >= 0,
+            check(prefix + '.'.join(path), '专属字段 ' + '.'.join(path), '非负整数', typename(value), type(value) is int and value >= 0,
                   fact={'type': typename(value), 'non_negative': type(value) in (int, float) and value >= 0})
-        if item.get('rules', {}).get('reasoning') == 'absent':
-            check(prefix+'visible_reasoning', '关闭后的可见思考内容', False, observed['reasoning_visible'], not observed['reasoning_visible'])
-        usage_mode = item.get('rules', {}).get('usage_mode')
+        if rules.get('reasoning') == 'absent':
+            check(prefix + 'visible_reasoning', '关闭后的可见思考内容', False, observed['reasoning_visible'], not observed['reasoning_visible'])
+        usage_mode = rules.get('usage_mode')
         if usage_mode:
             count, with_usage = observed['content_chunks'], observed['usage_chunks']
-            mode = 'chunks' if count and with_usage == count else 'final' if count and not with_usage and observed['final_usage'] else 'other'
-            check(prefix+'usage_position', '流式用量出现位置', usage_mode, mode, mode == usage_mode)
+            mid_all, mid_usage = observed.get('non_final_chunks', count), observed.get('non_final_usage_chunks', with_usage)
+            if count:
+                mode = 'chunks' if with_usage == count else 'final' if not with_usage and observed['final_usage'] else 'other'
+            else:
+                mode = 'chunks' if observed['final_usage'] and mid_all and mid_usage == mid_all else 'final' if observed['final_usage'] and not mid_usage else 'other'
+            check(prefix + 'usage_position', '流式用量出现位置', usage_mode, mode, mode == usage_mode)
+        if rules.get('require_final_usage'):
+            has_final = bool(observed.get('final_usage'))
+            check(prefix + 'final_usage', '流式末尾用量块', True, has_final, has_final,
+                  fact={'final_usage': has_final},
+                  scope='开启 stream_options.include_usage=true 后，流式末尾是否返回 usage 块')
     expected_steps = item['steps']
+    if kind == 'input_token_repeat' and len(input_tokens_series) == expected_steps and all(v is not None for v in input_tokens_series):
+        spread = max(input_tokens_series) - min(input_tokens_series)
+        stable = spread == 0
+        check('input_token_stability', '重复请求输入 Token 稳定性',
+              '3 次相同请求输入 Token 完全一致（波动为 0）',
+              {'values': input_tokens_series, 'spread': spread, 'stable': stable}, stable,
+              fact={'kind': 'input_token_repeat', 'stable': stable, 'spread': spread, 'values': input_tokens_series},
+              scope='连续 3 次相同请求的输入 Token 须完全一致（波动=0）；双平台对比允许小幅固定模板差（±15 或 ±5%）')
+    elif kind == 'input_token_baseline_slope' and len(input_tokens_series) == 2 and all(v is not None for v in input_tokens_series):
+        t0, t1 = input_tokens_series
+        delta = t1 - t0
+        check('input_token_slope', '输入 Token 基线与增量斜率',
+              '长文本增量 > 50（双平台：基线差 ≤ 12 且斜率偏差 ≤ 5%）',
+              {'t0': t0, 't1': t1, 'delta': delta}, t0 >= 0 and delta > 50,
+              fact={'kind': 'tolerance_slope', 't0': t0, 't1': t1, 'delta': delta},
+              scope='用 (基线 T0, 增量 Δ=T1-T0) 拆解固定 Prompt 注入与分词器/倍率差异；容差：|Δ0| ≤ 12 且 0.95 ≤ k ≤ 1.05')
+    elif kind == 'input_token_tool_overhead' and len(input_tokens_series) == 2 and all(v is not None for v in input_tokens_series):
+        t_base, t_tools = input_tokens_series
+        delta = t_tools - t_base
+        check('input_token_tool_overhead', '工具定义输入 Token 增量',
+              '附加 tools 后输入 Token 增量 > 0（双平台容差 ±25 或 ±15%）',
+              {'base': t_base, 'with_tools': t_tools, 'delta': delta}, delta > 0,
+              fact={'kind': 'tolerance_delta', 'base': t_base, 'with_feature': t_tools, 'delta': delta,
+                    'abs_tol': 25, 'rel_tol': 0.15, 'feature': '工具定义（tools）'},
+              scope='对比无 tools 与带固定 schema tools 的输入 Token 增量，识别 Prompt 模板膨胀或静默丢弃 tools')
+    elif kind == 'input_token_image_cost' and len(input_tokens_series) == 2 and all(v is not None for v in input_tokens_series):
+        t_text, t_img = input_tokens_series
+        delta = t_img - t_text
+        check('input_token_image_cost', 'VLM 图片输入 Token 增量',
+              '附加 32×32 PNG 后输入 Token 增量 > 0（双平台容差 ±20 或 ±15%）',
+              {'text_only': t_text, 'with_image': t_img, 'delta': delta}, delta > 0,
+              fact={'kind': 'tolerance_delta', 'base': t_text, 'with_feature': t_img, 'delta': delta,
+                    'abs_tol': 20, 'rel_tol': 0.15, 'feature': '32×32 图片输入'},
+              scope='对比纯文本与附加 32×32 PNG 的输入 Token 增量，识别图片计费口径差异或 Base64 误按文本计费')
     if expected_steps > 1:
-        # Reaching a response that cannot continue is itself observed behavior.
-        # Cancellation never reaches evaluate(); partial responses return above.
         check('steps', '多步骤已完成', expected_steps, len(evidence), len(evidence) == expected_steps)
     passed = all(c['status'] == 'pass' for c in checks)
     failures = [c['name'] for c in checks if c['status'] != 'pass']
@@ -136,7 +599,15 @@ def evaluate(protocol, item, evidence):
 
 def compare(result, reference):
     def conclusion(status, reason, differences=None):
-        return dict(status=status, reason=reason, differences=differences or [], basis='platform_a')
+        diffs = differences or []
+        sev_counts = {'A': 0, 'B': 0, 'C': 0}
+        for d in diffs:
+            lvl = d.get('severity')
+            if lvl in sev_counts:
+                sev_counts[lvl] += 1
+        highest = next((lvl for lvl in ('A', 'B', 'C') if sev_counts[lvl] > 0), None)
+        return dict(status=status, reason=reason, differences=diffs, basis='platform_a',
+                    severity=highest, severity_counts=sev_counts)
     if not reference or reference.get('signature') != result['signature']:
         return conclusion('inconclusive', '缺少相同请求条件及规则版本的 A 平台基准')
     if not reference.get('evidence_complete', reference.get('reference_usable')) or not result.get('evidence_complete', result.get('reference_usable')):
@@ -147,10 +618,29 @@ def compare(result, reference):
         left, right = reference['facts'].get(key), result['facts'].get(key)
         if right is None and _is_optional_error_fact(key, reference['facts']):
             continue
-        same = right is not None and _facts_match(key, left, right)
+        if right is None:
+            same, diagnosis = False, None
+        elif _facts_match(key, left, right):
+            same, diagnosis = True, None
+        else:
+            same, diagnosis = _compare_fact(left['observed'], right['observed'])
         if not same:
-            differences.append(dict(id=key, name=labels.get(key, key), reference=left, candidate=right))
-    reason = ('B 与 A 在 ' + str(len(differences)) + ' 项已比较行为上不一致') if differences else 'B 与 A 的已比较行为一致；预设用例检查仅作辅助说明'
+            severity = classify_difference(key, left, right, result_facts=result.get('facts'))
+            diff_entry = dict(id=key, name=labels.get(key, key), severity=severity,
+                              severity_label=SEVERITY_LABELS[severity], reference=left, candidate=right)
+            if diagnosis:
+                diff_entry['diagnosis'] = diagnosis
+            differences.append(diff_entry)
+    differences.sort(key=lambda d: (SEVERITY_RANK.get(d['severity'], 9), d['id']))
+    if differences:
+        sev_counts = {'A': 0, 'B': 0, 'C': 0}
+        for d in differences:
+            sev_counts[d['severity']] += 1
+        highest = next(lvl for lvl in ('A', 'B', 'C') if sev_counts[lvl] > 0)
+        parts = [f'{lvl} 级 {sev_counts[lvl]} 项' for lvl in ('A', 'B', 'C') if sev_counts[lvl]]
+        reason = f"B 与 A 在 {len(differences)} 项已比较行为上不一致（最高 {SEVERITY_LABELS[highest]}：{'、'.join(parts)}）"
+    else:
+        reason = 'B 与 A 的已比较行为一致；预设用例检查仅作辅助说明'
     if not differences and reference['facts'].get('step1.handling', {}).get('observed') == 'rejected':
         reason = 'B 与 A 均拒绝本次请求，已比较的拒绝行为一致'
     return conclusion('different' if differences else 'consistent', reason, differences)

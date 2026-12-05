@@ -178,9 +178,6 @@ def prepare_run(task, workspace, secrets):
         if workspace.is_symlink() or (workspace / 'consistency').is_symlink():
             raise ValueError('任务工作目录不能是符号链接')
         from thvv.consistency.runner import save
-        from thvv.consistency.suite import readiness as fixture_readiness
-        if not fixture_readiness()['ready']:
-            raise ValueError('接口测试用例或内置素材不完整，请恢复项目文件后重试')
         workspace.mkdir(parents=True, exist_ok=True)
         dest = workspace / 'consistency'
         dest.mkdir(exist_ok=True)
