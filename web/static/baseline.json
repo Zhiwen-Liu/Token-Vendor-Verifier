@@ -36,7 +36,10 @@
         "glm-5.3-flashx": 31.49,
         "glm-5.3": 38.83,
         "glm-5.4": 38.33,
-        "deepseek-v4.1-flash-1017": 38.32
+        "deepseek-v4.1-flash-1017": 38.32,
+        "HY3": 29.74,
+        "deepseek-v4-flash-0731": 32.35,
+        "hy4-preview": 34.33
       },
       "tolerance": "±2-4%"
     },
@@ -50,7 +53,10 @@
         "glm-5.3-flashx": 87.38,
         "glm-5.3": 88.09,
         "glm-5.4": 87.83,
-        "deepseek-v4.1-flash-1017": 88.17
+        "deepseek-v4.1-flash-1017": 88.17,
+        "HY3": 87.36,
+        "deepseek-v4-flash-0731": 87.25,
+        "hy4-preview": 85.96
       },
       "tolerance": "±2-4%"
     },
@@ -64,7 +70,10 @@
         "glm-5.3-flashx": 34.66,
         "glm-5.3": 38.9,
         "glm-5.4": 36.25,
-        "deepseek-v4.1-flash-1017": 44.06
+        "deepseek-v4.1-flash-1017": 44.06,
+        "HY3": 34.41,
+        "deepseek-v4-flash-0731": 37.56,
+        "hy4-preview": 33.7
       },
       "tolerance": "±2-4%"
     },
@@ -78,7 +87,10 @@
         "glm-5.3-flashx": 92.09,
         "glm-5.3": 92.09,
         "glm-5.4": 89.73,
-        "deepseek-v4.1-flash-1017": 92.09
+        "deepseek-v4.1-flash-1017": 92.09,
+        "HY3": 90.66,
+        "deepseek-v4-flash-0731": 89.73,
+        "hy4-preview": 94.44
       },
       "tolerance": "±2-4%"
     },
@@ -92,7 +104,10 @@
         "glm-5.3-flashx": 69.44,
         "glm-5.3": 68.33,
         "glm-5.4": 73.89,
-        "deepseek-v4.1-flash-1017": 71.67
+        "deepseek-v4.1-flash-1017": 71.67,
+        "HY3": 65.54,
+        "deepseek-v4-flash-0731": 68.89,
+        "hy4-preview": 67.56
       },
       "tolerance": "±2-4%"
     },
