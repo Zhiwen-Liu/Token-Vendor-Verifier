@@ -258,7 +258,7 @@ def evaluate(protocol, item, evidence):
                 index_value = at(native, ['choices', 0, 'index'])
                 check(prefix + 'index', '首个结果索引', 0, index_value, type(index_value) is int and index_value == 0)
                 content = at(native, ['choices', 0, 'message', 'content'])
-                allow_empty_content = bool(observed['calls']) or kind in ({'max_tokens_limit', 'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream'} | INPUT_TOKEN_PROBES)
+                allow_empty_content = bool(observed['calls']) or kind in ({'max_tokens_limit', 'stop_sequence', 'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream'} | INPUT_TOKEN_PROBES)
                 allowed = ('string', 'missing', 'null') if allow_empty_content else ('string',)
                 content_type = typename(content)
                 content_fact = ('valid_or_empty' if content_type in allowed else content_type) if allow_empty_content else content_type
@@ -465,12 +465,16 @@ def evaluate(protocol, item, evidence):
             stop_prefix = rules.get('stop_prefix', '10')
             stop_marker = rules.get('stop_marker', '15')
             stop_after = rules.get('stop_after', '20')
-            has_prefix = stop_prefix in text
-            stopped = stop_marker not in text and stop_after not in text
+            rtext = (observed.get('reasoning_text') or '').strip()
+            in_reasoning = not text and bool(rtext)
+            target_text = rtext if in_reasoning else text
+            has_prefix = stop_prefix in target_text
+            stopped = stop_marker not in target_text and stop_after not in target_text
+            display = f'（思考阶段触发截断）{rtext}' if in_reasoning else text
             check(prefix + 'stop_match', '停止词截断效果', f'含 {stop_prefix} 且不含 {stop_marker}/{stop_after}',
-                  text, has_prefix and stopped,
+                  display, has_prefix and stopped,
                   fact={'has_prefix': has_prefix, 'stopped': stopped},
-                  scope='检查输出是否在停止词之前截断，忽略末尾空白差异')
+                  scope='检查输出是否在停止词之前截断（含思考阶段提前命中停止词触发截断的情况），忽略末尾空白差异')
         elif kind == 'stream_usage':
             check(prefix + 'text', '流式正文非空', '非空字符串', text, bool(text),
                   fact={'nonempty': bool(text)},
@@ -584,11 +588,11 @@ def evaluate(protocol, item, evidence):
         t_text, t_img = input_tokens_series
         delta = t_img - t_text
         check('input_token_image_cost', 'VLM 图片输入 Token 增量',
-              '附加 32×32 PNG 后输入 Token 增量 > 0（双平台容差 ±20 或 ±15%）',
+              '附加 256×256 PNG 后输入 Token 增量 > 0（双平台容差 ±20 或 ±15%）',
               {'text_only': t_text, 'with_image': t_img, 'delta': delta}, delta > 0,
               fact={'kind': 'tolerance_delta', 'base': t_text, 'with_feature': t_img, 'delta': delta,
-                    'abs_tol': 20, 'rel_tol': 0.15, 'feature': '32×32 图片输入'},
-              scope='对比纯文本与附加 32×32 PNG 的输入 Token 增量，识别图片计费口径差异或 Base64 误按文本计费')
+                    'abs_tol': 20, 'rel_tol': 0.15, 'feature': '256×256 图片输入'},
+              scope='对比纯文本与附加 256×256 PNG 的输入 Token 增量，识别图片计费口径差异或 Base64 误按文本计费')
     if expected_steps > 1:
         check('steps', '多步骤已完成', expected_steps, len(evidence), len(evidence) == expected_steps)
     passed = all(c['status'] == 'pass' for c in checks)

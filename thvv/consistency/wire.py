@@ -67,14 +67,14 @@ def _build_fidelity_payload():
 FIDELITY_PAYLOAD_TEXT = _build_fidelity_payload()
 
 
-def _solid_png_b64(r, g, b):
+def _solid_png_b64(r, g, b, size=256):
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xFFFFFFFF)
     pixel = bytes((r, g, b))
     raw = (
         b'\x89PNG\r\n\x1a\n'
-        + chunk(b'IHDR', struct.pack('>IIBBBBB', 32, 32, 8, 2, 0, 0, 0))
-        + chunk(b'IDAT', zlib.compress((b'\x00' + pixel * 32) * 32))
+        + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0))
+        + chunk(b'IDAT', zlib.compress((b'\x00' + pixel * size) * size))
         + chunk(b'IEND', b'')
     )
     return base64.b64encode(raw).decode()

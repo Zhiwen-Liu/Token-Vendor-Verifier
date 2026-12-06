@@ -224,14 +224,14 @@ def _openai_vlm(*, doc_prefix='OpenAI Chat Completions'):
     return [
         case(
             'vlm_image_basic', '基础图片输入（VLM · Base64 PNG）',
-            '通过 image_url Data URI 发送内置 32×32 纯红 PNG，验证 VLM 图文输入链路与基础识色。',
+            '通过 image_url Data URI 发送内置 256×256 纯红 PNG，验证 VLM 图文输入链路与基础识色。',
             'vlm_image', category='多模态 VLM', group='advanced',
             doc_ref=f'{doc_prefix} · 多模态图片输入（image_url）',
             overrides={'stream': False, 'max_tokens': 2048},
         ),
         case(
             'vlm_multi_image_order', '多图输入与顺序校验（红 + 蓝 PNG）',
-            '单请求传入内置 32×32 纯红与纯蓝两张 PNG，验证 VLM 按传入顺序识别两张图片且顺序不颠倒。',
+            '单请求传入内置 256×256 纯红与纯蓝两张 PNG，验证 VLM 按传入顺序识别两张图片且顺序不颠倒。',
             'vlm_multi_image', category='多模态 VLM', group='advanced',
             doc_ref=f'{doc_prefix} · 多图数组输入（image_url）',
             overrides={'stream': False, 'max_tokens': 2048},
@@ -239,7 +239,7 @@ def _openai_vlm(*, doc_prefix='OpenAI Chat Completions'):
         ),
         case(
             'vlm_image_stream', '图文流式输出（VLM + SSE）',
-            '以 stream=true 发送内置 32×32 纯绿 PNG，验证多模态输入配合流式 SSE 输出与识色。',
+            '以 stream=true 发送内置 256×256 纯绿 PNG，验证多模态输入配合流式 SSE 输出与识色。',
             'vlm_image_stream', category='多模态 VLM', group='advanced',
             doc_ref=f'{doc_prefix} · 多模态图片 + stream=true',
             overrides={'stream': True, 'max_tokens': 2048},
@@ -309,7 +309,7 @@ def _input_token_probes(protocol, *, doc_prefix=''):
         ),
         case(
             'input_token_image_cost', 'VLM 图片输入 Token 计费口径探测（2 步）',
-            '对比纯文本与附加内置 32×32 PNG 的输入 Token 增量，识别图片分块计费口径差异或误将 Base64 按文本计费。',
+            '对比纯文本与附加内置 256×256 PNG 的输入 Token 增量，识别图片分块计费口径差异或误将 Base64 按文本计费。',
             'input_token_image_cost', category='多模态 VLM', group='advanced', protocol=protocol, steps=2,
             doc_ref=f'{label} · VLM 图片输入 Token 增量',
             overrides={'stream': False, limit_key: 64},
@@ -396,18 +396,18 @@ def _anthropic_suite(extras=(), *, doc_prefix='Anthropic Messages'):
         *extras,
         case(
             'thinking_enabled', '开启深度思考（thinking 块）',
-            '显式传 thinking={"type":"enabled"}，检查是否返回 type=thinking 块及最终答案 80。',
+            '显式传 thinking={"type":"enabled","budget_tokens":1024}，检查是否返回 type=thinking 块及最终答案 80。',
             'thinking_enabled', category='深度思考', group='advanced', protocol='anthropic',
             doc_ref=f'{doc_prefix} · thinking.type=enabled',
-            overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled'}},
+            overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled', 'budget_tokens': 1024}},
             rules={'expected_substring': '80'},
         ),
         case(
             'thinking_tool_roundtrip', 'Thinking + Tool Use 两步回传（含 signature）',
-            '开启 thinking 并触发 tool_use，第 2 步原样回传含 signature 的 thinking 块、tool_use 与 tool_result，验证 Agent 闭环。',
+            '开启 thinking（含 budget_tokens=1024）并触发 tool_use，第 2 步原样回传含 signature 的 thinking 块、tool_use 与 tool_result，验证 Agent 闭环。',
             'thinking_tools_roundtrip', category='思考与工具', group='advanced', protocol='anthropic', steps=2,
             doc_ref='Anthropic Messages · Interleaved Thinking + Tool Use 签名回传',
-            overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled'}},
+            overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled', 'budget_tokens': 1024}},
         ),
         case(
             'tool_call_single', '单工具调用与 tool_result 两步回传',
@@ -432,7 +432,7 @@ def _anthropic_suite(extras=(), *, doc_prefix='Anthropic Messages'):
         ),
         case(
             'vlm_image_basic', '原生图片输入（Base64 image 块）',
-            '使用 Anthropic 原生 type=image (source.base64) 发送内置 32×32 纯红 PNG，验证 VLM 图文输入与识色。',
+            '使用 Anthropic 原生 type=image (source.base64) 发送内置 256×256 纯红 PNG，验证 VLM 图文输入与识色。',
             'vlm_image', category='多模态 VLM', group='advanced', protocol='anthropic',
             doc_ref=f'{doc_prefix} · image base64 输入',
             overrides={'stream': False, 'max_tokens': 2048},
@@ -561,7 +561,7 @@ def _responses_suite(extras=(), *, doc_prefix='Response API'):
         ),
         case(
             'vlm_image_basic', '原生图片输入（input_image）',
-            '使用 Responses 原生 input_text + input_image 发送内置 32×32 纯红 PNG，验证 VLM 图文输入与识色。',
+            '使用 Responses 原生 input_text + input_image 发送内置 256×256 纯红 PNG，验证 VLM 图文输入与识色。',
             'vlm_image', category='多模态 VLM', group='advanced', protocol='responses',
             doc_ref=f'{doc_prefix} · input_image 多模态',
             overrides={'stream': False, 'max_output_tokens': 2048},
