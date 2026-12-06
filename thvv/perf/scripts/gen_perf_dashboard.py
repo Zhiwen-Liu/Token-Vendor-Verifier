@@ -6,8 +6,8 @@
   一、总体结论        指标卡片 + 处置建议
   二、并发梯度对比    按并发梯度做矩阵，一行一个并发档，横向比指标
   三、失败分析        失败原因聚合统计（不再逐条罗列）
-  四、失败请求明细    逐条罗列所有失败请求（HTTP状态码 / 请求Body / 响应Body /
-                      TTFT / TTLT，不提取 Request ID，与效果评测口径一致）
+  四、失败请求明细    逐条罗列所有失败请求（HTTP状态码 / 供应商请求 ID /
+                      请求Body / 响应Body / TTFT / TTLT）
 
 用法:
   python3 scripts/gen_perf_dashboard.py --results-dir results --out 性能测试报告.html
@@ -31,9 +31,10 @@ from typing import Any, Dict, List, Optional, Tuple
 # SLA 判定与 Excel 报告共用同一套阈值（同目录脚本）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sla_eval import (  # noqa: E402
-    FIELD_AVG_RATE, FIELD_AVG_TTFT, FIELD_P90_TTFT,
-    RATE_MIN_TOKENS_PER_SEC, classify_tier, evaluate_report_row,
-    get_tier_thresholds,
+    DEFAULT_ADMISSION_RATIO, FIELD_AVG_RATE, FIELD_AVG_TTFT,
+    FIELD_CACHE_HIT, FIELD_P5_RATE, FIELD_P50_RATE, FIELD_P50_TTFT,
+    FIELD_P90_TTFT, FIELD_P95_TTFT, FIELD_SUCCESS, admission_model_key,
+    admission_ratio_text, evaluate_report_row, set_admission_ratio,
 )
 
 
@@ -300,7 +301,7 @@ def _fmt(v: Any, prec: int = 2, dash: str = '-') -> str:
 
 
 def render(dbs: List[Tuple[str, str, int, int, str]], title: str,
-           model_hint: str = "") -> str:
+           model_hint: str = "", admission_model: str = "") -> str:
     groups = defaultdict(list)
     vendors = set()
     fail_items: List[dict] = []
@@ -327,7 +328,7 @@ def render(dbs: List[Tuple[str, str, int, int, str]], title: str,
     overall_fail = sum(s["failed"] for s in all_stats)
     overall_rate = (1 - overall_fail / overall_total) if overall_total else 0.0
 
-    # SLA 判定（与 Excel 报告同口径：成功率 100% + 档位 TTFT 阈值 + 吞吐下限）
+    # SLA 判定与 Excel 共用：成功率不到 100% 标红；准入模型另看分桶 TPS/TTFT
     def _sla_of(st: dict) -> dict:
         return evaluate_report_row(
             avg_prompt_tokens=st.get("prompt_tokens_mean"),
@@ -335,6 +336,13 @@ def render(dbs: List[Tuple[str, str, int, int, str]], title: str,
             avg_ttft_s=st.get("ttft_mean"),
             p90_ttft_s=st.get("ttft_p90"),
             avg_rate_tps=st.get("rate_mean"),
+            model=admission_model or model_hint,
+            bucket=st.get("bucket"),
+            p50_ttft_s=st.get("ttft_p50"),
+            p95_ttft_s=st.get("ttft_p95"),
+            p50_rate_tps=st.get("rate_p50"),
+            p5_rate_tps=st.get("rate_p5"),
+            cache_hit_ratio=st.get("cache_hit_ratio"),
         )
 
     sla_map = {id(s): _sla_of(s) for s in all_stats}
@@ -405,7 +413,7 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
   <div class="card info"><div class="lbl">总请求数</div><div class="val">{overall_total}</div></div>
   <div class="card ok"><div class="lbl">成功</div><div class="val">{overall_total - overall_fail}</div></div>
   <div class="card warn"><div class="lbl">失败</div><div class="val">{overall_fail}</div></div>
-  <div class="card {'ok' if overall_rate >= 0.95 else 'warn'}"><div class="lbl">总成功率</div>
+  <div class="card {'ok' if overall_rate + 1e-9 >= 1.0 else 'warn'}"><div class="lbl">总成功率</div>
     <div class="val">{overall_rate:.1%}</div></div>
   <div class="card {'ok' if not bad_stats else 'warn'}"><div class="lbl">SLA 不达标</div>
     <div class="val">{len(bad_stats)} / {len(all_stats)}</div></div>
@@ -435,17 +443,15 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
     for bucket in sorted(groups, key=bucket_tokens):
         stats = sorted(groups[bucket], key=lambda s: s["parallel"])
         P.append(f"<h3>档位 {bucket}</h3>")
-        # 该档位的验收阈值提示（按实际平均输入 tokens 归档，与判定口径一致）
-        _prompts = [s["prompt_tokens_mean"] for s in stats
-                    if s.get("prompt_tokens_mean") is not None]
-        _tier = classify_tier(sum(_prompts) / len(_prompts)) if _prompts else None
-        if _tier:
-            _th = get_tier_thresholds(_tier)
+        _sample = sla_map.get(id(stats[0])) if stats else None
+        if _sample and _sample.get("mode") == "admission" and _sample.get("thresholds"):
+            _b = _sample["thresholds"]
             P.append(
-                f'<div class="sla-hint">验收阈值（{_tier}）：P90 TTFT ≤ {_th["p90"]:g}s ｜ '
-                f'Avg TTFT ≤ {_th["p50"]:g}s ｜ '
-                f'Avg Rate &gt; {RATE_MIN_TOKENS_PER_SEC:g} t/s ｜ '
-                f'成功率 100%（不达标行标红，超标单元格加粗）</div>')
+                f'<div class="sla-hint">准入基准（{_b["band_label"]}）：'
+                f'TPS P50 {_b["tps_p50"]:.2f} ｜ TPS P5 {_b["tps_p5"]:.2f} ｜ '
+                f'TTFT P50 {_b["ttft_p50"]:.2f}s ｜ TTFT P95 {_b["ttft_p95"]:.2f}s'
+                f'（准入线 = 基准 × {admission_ratio_text()}；成功率须 100%；'
+                f'KV 命中不参与标红；不达标行标红，未达标单元格加粗）</div>')
         P.append('<div class="table-wrap"><table><thead><tr>'
                  '<th>并发</th><th>总请求</th><th>成功</th><th>失败</th><th>成功率</th>'
                  '<th>Avg TTFT(s)</th><th>Min TTFT(s)</th><th>Max TTFT(s)</th>'
@@ -460,7 +466,7 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
         for s in stats:
             sla = sla_map[id(s)]
             rate = s["success_rate"]
-            cls = "good" if rate >= 0.95 else ("bad" if rate < 0.8 else "")
+            cls = "good" if rate + 1e-9 >= 1.0 else "bad"
             cells = [
                 str(s["parallel"]), str(s["total"]), str(s["success"]), str(s["failed"]),
                 f'<span class="{cls}">{rate:.2%}</span>',
@@ -482,14 +488,20 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
                 _fmt(s["input_tpm"]), _fmt(s["tpm"]),
             ]
             # 超标单元格标红（列序与上面的 cells 一一对应）
-            if "成功率" in sla["failed_fields"]:
-                cells[4] = f'<span class="cell-bad">{cells[4]}</span>'
-            if FIELD_AVG_TTFT in sla["failed_fields"]:
-                cells[5] = f'<span class="cell-bad">{cells[5]}</span>'
-            if FIELD_P90_TTFT in sla["failed_fields"]:
-                cells[9] = f'<span class="cell-bad">{cells[9]}</span>'
-            if FIELD_AVG_RATE in sla["failed_fields"]:
-                cells[17] = f'<span class="cell-bad">{cells[17]}</span>'
+            _bad_cols = {
+                FIELD_SUCCESS: 4,
+                FIELD_AVG_TTFT: 5,
+                FIELD_P50_TTFT: 8,
+                FIELD_P90_TTFT: 9,
+                FIELD_P95_TTFT: 10,
+                FIELD_AVG_RATE: 17,
+                FIELD_P5_RATE: 18,
+                FIELD_P50_RATE: 19,
+                FIELD_CACHE_HIT: 32,
+            }
+            for _field, _idx in _bad_cols.items():
+                if _field in sla["failed_fields"]:
+                    cells[_idx] = f'<span class="cell-bad">{cells[_idx]}</span>'
             row_cls = ' class="row-bad"' if not sla["pass"] else ""
             P.append(f"<tr{row_cls}>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
         P.append("</tbody></table></div>")
@@ -570,10 +582,97 @@ def failure_advice(agg: Counter) -> str:
 
 # 失败请求 Body 截断长度（报告为单文件 HTML，避免体积失控）
 _FAIL_BODY_CHARS = 2000
+# 供应商请求 id：显式 request_id，或 OpenAI 兼容流式 chunk 的 completion id。
+_REQUEST_ID_KEYS = (
+    "request_id", "requestId", "x-request-id", "x_request_id",
+    "X-Request-Id", "Request-Id",
+)
+_HEADER_ID_KEYS = {"x-request-id", "x-requestid", "request-id", "x-dashscope-request-id"}
+_ID_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{6,128}$")
+_COMPLETION_ID_RE = re.compile(r"^(?:chat)?cmpl-[A-Za-z0-9_-]{8,}$")
+_REQUEST_ID_TEXT_RE = re.compile(
+    r"""(?:request[_ ]?id|x-request-id)["'\s:=]+["']?([A-Za-z0-9_.:-]{6,128})""",
+    re.I,
+)
+_COMPLETION_TEXT_RE = re.compile(r"\b((?:chat)?cmpl-[A-Za-z0-9_-]{8,})\b")
+
+
+def _take_request_id(obj: Any, found: List[str]) -> None:
+    """只看这一层和 error / headers，不进模型输出，避免把正文里的 id 当成请求号。"""
+    if not isinstance(obj, dict):
+        return
+    for key in _REQUEST_ID_KEYS:
+        val = obj.get(key)
+        if isinstance(val, str) and _ID_TOKEN_RE.match(val.strip()) and val.strip() not in found:
+            found.append(val.strip())
+    headers = obj.get("headers") or obj.get("response_headers")
+    if isinstance(headers, dict):
+        for key, val in headers.items():
+            if str(key).lower() in _HEADER_ID_KEYS and isinstance(val, str):
+                token = val.strip()
+                if _ID_TOKEN_RE.match(token) and token not in found:
+                    found.append(token)
+    err = obj.get("error")
+    if isinstance(err, dict):
+        _take_request_id(err, found)
+    elif isinstance(err, str):
+        for match in _REQUEST_ID_TEXT_RE.finditer(err):
+            token = match.group(1)
+            if token not in found:
+                found.append(token)
+
+
+def _vendor_request_id(msgs: Any, error_text: str = "") -> str:
+    """失败响应里的供应商请求 id。有 request_id 用 request_id，否则用 completion id。"""
+    request_ids: List[str] = []
+    completion_ids: List[str] = []
+    items = msgs if isinstance(msgs, list) else ([msgs] if isinstance(msgs, dict) else [])
+    for msg in items[:8]:
+        if isinstance(msg, str):
+            for match in _REQUEST_ID_TEXT_RE.finditer(msg):
+                token = match.group(1)
+                if token not in request_ids:
+                    request_ids.append(token)
+            if not completion_ids:
+                match = _COMPLETION_TEXT_RE.search(msg)
+                if match:
+                    completion_ids.append(match.group(1))
+            continue
+        if not isinstance(msg, dict):
+            continue
+        _take_request_id(msg, request_ids)
+        obj = str(msg.get("object") or "")
+        raw_id = msg.get("id")
+        if isinstance(raw_id, str):
+            token = raw_id.strip()
+            if token and token not in completion_ids and (
+                "completion" in obj or _COMPLETION_ID_RE.match(token)
+            ) and _ID_TOKEN_RE.match(token):
+                completion_ids.append(token)
+    if not request_ids and not completion_ids and error_text:
+        text = error_text.strip()
+        parsed = None
+        if text[:1] in "[{":
+            try:
+                parsed = json.loads(text)
+            except (json.JSONDecodeError, ValueError):
+                parsed = None
+        if isinstance(parsed, (dict, list)):
+            return _vendor_request_id(parsed if isinstance(parsed, list) else [parsed], "")
+        for match in _REQUEST_ID_TEXT_RE.finditer(text):
+            token = match.group(1)
+            if token not in request_ids:
+                request_ids.append(token)
+        match = _COMPLETION_TEXT_RE.search(text)
+        if match:
+            completion_ids.append(match.group(1))
+    if request_ids:
+        return request_ids[0]
+    return completion_ids[0] if completion_ids else ""
 
 
 def _failed_detail(row: dict, bucket: str, parallel: int, no: int) -> dict:
-    """提取单条失败请求的明细（不提取 Request ID，与效果评测口径一致）。"""
+    """提取单条失败请求的明细，含供应商侧请求 id。"""
     msgs = _decode_response_messages(row.get("response_messages"))
     status = ""
     if msgs and isinstance(msgs[-1], dict):
@@ -596,6 +695,7 @@ def _failed_detail(row: dict, bucket: str, parallel: int, no: int) -> dict:
         "bucket": bucket,
         "parallel": parallel,
         "status": status,
+        "request_id": _vendor_request_id(msgs, str(row.get("error") or "")),
         "summary": summary,
         "request": str(row.get("request") or "")[:_FAIL_BODY_CHARS],
         "response": body[:_FAIL_BODY_CHARS],
@@ -613,7 +713,7 @@ def render_failure_details(items: List[dict]) -> str:
         '点击「详情」展开完整请求 / 响应 Body（超长截断，原始数据见 benchmark_data.db）。</p>',
         '<table class="fail-table"><thead><tr>'
         '<th>#</th><th>档位</th><th>并发</th><th>HTTP状态码</th>'
-        '<th>错误摘要</th><th>TTLT(s)</th><th>详情</th>'
+        '<th>请求 ID</th><th>错误摘要</th><th>TTLT(s)</th><th>详情</th>'
         '</tr></thead><tbody>',
     ]
     for it in items:
@@ -622,6 +722,7 @@ def render_failure_details(items: List[dict]) -> str:
             f'<td>{escape(str(it["bucket"]))}</td>'
             f'<td>{it["parallel"]}</td>'
             f'<td>{escape(it["status"])}</td>'
+            f'<td>{escape(it.get("request_id") or "-")}</td>'
             f'<td class="summary">{escape(it["summary"])}</td>'
             f'<td>{_fmt(it["latency"])}</td>'
             f'<td><details><summary>详情</summary><div>'
@@ -641,7 +742,23 @@ def main():
     ap.add_argument("--out", default="", help="输出 HTML 路径，默认 <root>/性能测试报告.html")
     ap.add_argument("--title", default="性能压测仪表盘")
     ap.add_argument("--model", default="", help="模型名（展示用）")
+    ap.add_argument("--admission-model", default=os.environ.get("ADMISSION_MODEL", ""),
+                    help="准入判定用的标准模型名（如 glm-5.3-flash）；默认取环境变量 "
+                         "ADMISSION_MODEL，否则回退 --model")
+    ap.add_argument("--admission-ratio", default=None,
+                    help=f"分桶准入比例：0.6 / 60 / 60%% 均可（默认取环境变量 "
+                         f"ADMISSION_RATIO，否则 {DEFAULT_ADMISSION_RATIO:g}）")
     args = ap.parse_args()
+
+    if args.admission_ratio:
+        try:
+            set_admission_ratio(args.admission_ratio)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+    sla_model = args.admission_model or args.model
+    hit_key = admission_model_key(sla_model)
+    print(f"[sla] 分桶准入比例 = {admission_ratio_text()}｜准入模型 = {sla_model or '-'}"
+          f"｜命中准入表 = {hit_key or '否（仅判成功率）'}")
 
     root = args.run_dir or args.results_dir
     if not os.path.isdir(root):
@@ -651,7 +768,7 @@ def main():
     if not dbs:
         raise SystemExit(f"未在 {root} 下找到 benchmark_data.db")
 
-    html = render(dbs, args.title, args.model)
+    html = render(dbs, args.title, args.model, args.admission_model)
     out = args.out or os.path.join(root, "性能测试报告.html")
     with open(out, "w", encoding="utf-8") as f:
         f.write(html)

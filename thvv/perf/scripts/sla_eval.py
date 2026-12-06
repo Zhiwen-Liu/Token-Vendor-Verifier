@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -49,8 +51,9 @@ TIERS: List[Tuple[str, int, int, Dict[str, float]]] = [
     ("<256K", 128_000, 256_000, {"p50": 30.0, "p90": 70.0}),
 ]
 
-# 通用吞吐阈值
+# 通用吞吐阈值。报告标红里的绝对阈值已暂停，见 ABSOLUTE_SLA_ENABLED。
 RATE_MIN_TOKENS_PER_SEC = 30.0   # avg_token_rates 必须 > 30
+ABSOLUTE_SLA_ENABLED = False
 
 
 def classify_tier(avg_prompt_tokens: Optional[float]) -> Optional[str]:
@@ -366,7 +369,230 @@ FIELD_SUCCESS = "成功率"
 FIELD_AVG_TTFT = "Avg TTFT(s)"
 FIELD_P90_TTFT = "P90 TTFT(s)"
 FIELD_AVG_RATE = "Avg Rate(t/s)"
+FIELD_P50_TTFT = "P50 TTFT(s)"
+FIELD_P95_TTFT = "P95 TTFT(s)"
+FIELD_P50_RATE = "P50 Rate(t/s)"
+FIELD_P5_RATE = "P5 Rate(t/s)"
+FIELD_CACHE_HIT = "Avg Cache Hit Ratio"
 SLA_FIELDS = (FIELD_SUCCESS, FIELD_AVG_TTFT, FIELD_P90_TTFT, FIELD_AVG_RATE)
+
+# 上下文分桶准入：实测相对基准 ≥ ADMISSION_RATIO（默认 60%，可由流水线/环境变量覆盖）。
+# TPS（越大越好）= 实测 / 基准；TTFT（越小越好）= 基准 / 实测。
+# 分桶按压测档位标签，不按实测 prompt token：
+#   1k–128k → ≤128K，200k → 128K–200K，512k/1m → 200K–1M。
+# KV 命中只展示，不参与标红。
+DEFAULT_ADMISSION_RATIO = 0.60
+
+
+def parse_admission_ratio(raw: Any) -> Optional[float]:
+    """把 0.6 / "0.6" / "60" / "60%" 统一成小数比例；非法返回 None。
+
+    口径：带 % 按百分数；不带 % 时 >1 视为百分数、≤1 视为小数。
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        v, pct = float(raw), False
+    else:
+        s = str(raw).strip()
+        if not s:
+            return None
+        pct = s.endswith("%")
+        if pct:
+            s = s[:-1].strip()
+        try:
+            v = float(s)
+        except ValueError:
+            return None
+        if not pct and v > 1:
+            pct = True
+    ratio = v / 100.0 if pct else v
+    if not (0 < ratio <= 1):
+        return None
+    return ratio
+
+
+def _env_admission_ratio() -> float:
+    raw = os.environ.get("ADMISSION_RATIO", "")
+    if not str(raw).strip():
+        return DEFAULT_ADMISSION_RATIO
+    ratio = parse_admission_ratio(raw)
+    if ratio is None:
+        print(
+            f"[warn] ADMISSION_RATIO={raw!r} 非法（应为 (0,1] 的小数或 (0,100] 的百分数），"
+            f"回退默认 {DEFAULT_ADMISSION_RATIO * 100:g}%",
+            file=sys.stderr,
+        )
+        return DEFAULT_ADMISSION_RATIO
+    return ratio
+
+
+ADMISSION_RATIO = _env_admission_ratio()
+
+
+def set_admission_ratio(raw: Any) -> float:
+    """运行期覆盖准入比例（报告生成器 CLI 用）。非法值抛 ValueError。"""
+    global ADMISSION_RATIO
+    ratio = parse_admission_ratio(raw)
+    if ratio is None:
+        raise ValueError(
+            f"非法准入比例 {raw!r}：应为 (0,1] 的小数或 (0,100] 的百分数")
+    ADMISSION_RATIO = ratio
+    return ratio
+
+
+def admission_ratio_text() -> str:
+    """给报告文案用：0.6 → "60%"、"0.55" → "55%"、0.625 → "62.5%"。"""
+    return f"{ADMISSION_RATIO * 100:g}%"
+# (tps_p50, tps_p5, ttft_p50_s, ttft_p95_s)
+# 2026-12-01 原厂实测分桶值。页头汇总不入库；KV 命中只展示，不进这张表。
+_ADMISSION_TABLES: Dict[str, Dict[str, Tuple[float, float, float, float]]] = {
+    # AP-000321 北京月之暗面
+    "kimi-k3": {
+        "le_128k": (73.1, 37.9, 3.91, 10.81),
+        "128_200k": (73.0, 39.6, 5.80, 14.94),
+        "200k_1m": (72.2, 39.3, 8.01, 22.93),
+    },
+    # AP-004103 北京月之暗面
+    "kimi-k3.1-pro": {
+        "le_128k": (52.4, 31.7, 3.50, 11.52),
+        "128_200k": (55.5, 33.0, 4.58, 13.65),
+        "200k_1m": (57.5, 34.2, 5.78, 17.89),
+    },
+    # 准入表键 = 标准模型名；接入点名/版本后缀请在流水线用 ADMISSION_MODEL 显式指定
+    # AP-002366 北京智谱华章
+    "glm-5.3-flashx": {
+        "le_128k": (200.5, 129.3, 1.73, 4.53),
+        "128_200k": (207.2, 129.4, 2.27, 5.78),
+        "200k_1m": (204.8, 128.3, 3.07, 8.03),
+    },
+    # AP-000816 北京智谱华章
+    "glm-5.3-flash": {
+        "le_128k": (68.5, 45.7, 1.87, 6.18),
+        "128_200k": (72.6, 47.3, 2.42, 7.34),
+        "200k_1m": (75.1, 48.4, 3.31, 11.52),
+    },
+    # AP-000650 北京智谱华章
+    "glm-5.3": {
+        "le_128k": (93.7, 54.9, 1.48, 3.97),
+        "128_200k": (98.5, 58.9, 2.26, 5.66),
+        "200k_1m": (103.3, 55.2, 3.27, 8.53),
+    },
+    # AP-100312 北京智谱华章
+    "glm-5.4": {
+        "le_128k": (94.7, 59.4, 2.34, 5.99),
+        "128_200k": (94.6, 61.0, 2.92, 7.71),
+        "200k_1m": (95.0, 61.5, 3.80, 11.32),
+    },
+    # 标准名；deepseek-v4.1-flash-1017 这类带后缀的名字需通过 ADMISSION_MODEL 指定本键
+    # AP-003976 北京火山引擎
+    "deepseek-v4.1-flash": {
+        "le_128k": (192.2, 91.4, 1.28, 2.09),
+        "128_200k": (249.7, 183.0, 2.11, 5.05),
+        "200k_1m": (252.6, 185.1, 2.90, 7.61),
+    },
+}
+# 数据集设计命中率（%）。与 build_hot_dataset.HIT_RATIO 一致。
+_KV_DESIGN_PCT = {
+    "1k": 33.3,
+    "9k": 67.2,
+    "16k": 67.2,
+    "32k": 89.5,
+    "64k": 89.5,
+    "128k": 89.5,
+    "200k": 96.0,
+    "512k": 96.8,
+}
+_ADMISSION_BANDS = (
+    ("le_128k", "≤128K"),
+    ("128_200k", "128K–200K"),
+    ("200k_1m", "200K–1M"),
+)
+_ADMISSION_KEYS = (
+    "kimi-k3",
+    "kimi-k3.1-pro",
+    "glm-5.3-flashx",
+    "glm-5.3-flash",
+    "glm-5.3",
+    "glm-5.4",
+    "deepseek-v4.1-flash",
+)
+
+
+def _bucket_tokens(bucket: Optional[str]) -> int:
+    import re
+    m = re.fullmatch(r"(\d+)([km])", (bucket or "").strip().lower())
+    if not m:
+        return 1 << 60
+    n = int(m.group(1))
+    return n * (1024 if m.group(2) == "k" else 1024 * 1024)
+
+
+def _norm_model_name(name: Optional[str]) -> str:
+    """去掉大小写、下划线和横线，只用于容忍写法差异（flash-x / flash_x）。"""
+    return (name or "").lower().replace("_", "").replace("-", "")
+
+
+# 规范化后精确匹配：准入判定必须拿标准模型名（流水线的 TARGET_MODEL），
+# 不再从接入点名里做包含匹配。
+_ADMISSION_KEY_INDEX = {_norm_model_name(key): key for key in _ADMISSION_KEYS}
+
+
+def admission_model_key(model: Optional[str]) -> Optional[str]:
+    """模型名规范化后与准入表精确相等才命中；接入点/别名请传标准模型名。"""
+    low = _norm_model_name(model)
+    if not low:
+        return None
+    return _ADMISSION_KEY_INDEX.get(low)
+
+
+def admission_band(bucket: Optional[str]) -> Optional[str]:
+    n = _bucket_tokens(bucket)
+    if n > 1024 * 1024:
+        return None
+    if n <= 128 * 1024:
+        return "le_128k"
+    if n <= 200 * 1024:
+        return "128_200k"
+    return "200k_1m"
+
+
+def _band_label(band: Optional[str]) -> str:
+    for key, label in _ADMISSION_BANDS:
+        if key == band:
+            return label
+    return band or ""
+
+
+def kv_design_pct(bucket: Optional[str]) -> Optional[float]:
+    """该压测档位的 KV 设计命中率（百分数）。1m 和无前缀档位返回 None，不判定。"""
+    return _KV_DESIGN_PCT.get((bucket or "").strip().lower())
+
+
+def kv_design_rows() -> List[Dict[str, Any]]:
+    """数据集各档 KV 设计命中率，供 SLA 判定标准 sheet。"""
+    return [{"bucket": bucket, "kv_pct": pct} for bucket, pct in _KV_DESIGN_PCT.items()]
+
+
+def admission_baseline(model: Optional[str], bucket: Optional[str]) -> Optional[Dict[str, Any]]:
+    key = admission_model_key(model)
+    band = admission_band(bucket)
+    if key is None or band is None:
+        return None
+    tps_p50, tps_p5, ttft_p50, ttft_p95 = _ADMISSION_TABLES[key][band]
+    design = kv_design_pct(bucket)
+    return {
+        "model_key": key,
+        "band": band,
+        "band_label": _band_label(band),
+        "tps_p50": tps_p50,
+        "tps_p5": tps_p5,
+        "ttft_p50": ttft_p50,
+        "ttft_p95": ttft_p95,
+        "kv": None if design is None else design / 100.0,
+        "kv_pct": design,
+        "ratio_min": ADMISSION_RATIO,
+    }
 
 
 def threshold_rows() -> List[Dict[str, Any]]:
@@ -384,26 +610,139 @@ def threshold_rows() -> List[Dict[str, Any]]:
     ]
 
 
+def _check_high(measured, baseline, field, label, unit, violations, failed_fields, band_label):
+    """越大越好：实测 / 基准 ≥ 准入比例。"""
+    if measured is None or baseline is None or baseline <= 0:
+        violations.append(f"{label} 缺失（档位 {band_label}）")
+        failed_fields.add(field)
+        return
+    ratio = measured / baseline
+    if ratio + 1e-12 < ADMISSION_RATIO:
+        violations.append(
+            f"{label} {measured:.2f}{unit} / 基准 {baseline:.2f}{unit} = {ratio * 100:.2f}% "
+            f"< {admission_ratio_text()}（{band_label}）")
+        failed_fields.add(field)
+
+
+def _check_low(measured, baseline, field, label, violations, failed_fields, band_label):
+    """越小越好：基准 / 实测 ≥ 准入比例。"""
+    if measured is None or baseline is None:
+        violations.append(f"{label} 缺失（档位 {band_label}）")
+        failed_fields.add(field)
+        return
+    if measured <= 0:
+        return
+    ratio = baseline / measured
+    if ratio + 1e-12 < ADMISSION_RATIO:
+        violations.append(
+            f"{label} 基准 {baseline:.2f}s / 实测 {measured:.2f}s = {ratio * 100:.2f}% "
+            f"< {admission_ratio_text()}（{band_label}）")
+        failed_fields.add(field)
+
+
+def evaluate_admission_row(
+    model: Optional[str],
+    bucket: Optional[str],
+    p50_rate_tps: Optional[float],
+    p5_rate_tps: Optional[float],
+    p50_ttft_s: Optional[float],
+    p95_ttft_s: Optional[float],
+    cache_hit_ratio: Optional[float],
+) -> Optional[Dict[str, Any]]:
+    """命中准入模型时按分桶基准判定；未命中返回 None，调用方走原绝对阈值。"""
+    if admission_model_key(model) is None:
+        return None
+    base = admission_baseline(model, bucket)
+    violations: List[str] = []
+    failed_fields: set = set()
+    if base is None:
+        violations.append(f"档位 {bucket or '-'} 超过 1M，无准入基准（不判定）")
+        return {
+            "mode": "admission",
+            "tier": None,
+            "pass": True,
+            "violations": violations,
+            "failed_fields": failed_fields,
+            "thresholds": None,
+        }
+    label = base["band_label"]
+    _check_high(p50_rate_tps, base["tps_p50"], FIELD_P50_RATE, "P50 Rate", " t/s",
+                violations, failed_fields, label)
+    _check_high(p5_rate_tps, base["tps_p5"], FIELD_P5_RATE, "P5 Rate", " t/s",
+                violations, failed_fields, label)
+    _check_low(p50_ttft_s, base["ttft_p50"], FIELD_P50_TTFT, "P50 TTFT",
+               violations, failed_fields, label)
+    _check_low(p95_ttft_s, base["ttft_p95"], FIELD_P95_TTFT, "P95 TTFT",
+               violations, failed_fields, label)
+    # cache_hit_ratio 只随报告展示，不写入 failed_fields
+    return {
+        "mode": "admission",
+        "tier": label,
+        "pass": not failed_fields,
+        "violations": violations,
+        "failed_fields": failed_fields,
+        "thresholds": base,
+    }
+
+
+def _mark_success_rate(result: Dict[str, Any], success_rate_f: Optional[float]) -> Dict[str, Any]:
+    """成功率不到 100% 则整行不达标，成功率单元格进入 failed_fields。"""
+    try:
+        rate_f = None if success_rate_f is None else float(success_rate_f)
+    except (TypeError, ValueError):
+        rate_f = None
+    if rate_f is not None and rate_f + 1e-9 < 1.0:
+        result["violations"].append(f"成功率 {rate_f * 100:.2f}% < 100%")
+        result["failed_fields"].add(FIELD_SUCCESS)
+        result["pass"] = False
+    return result
+
+
 def evaluate_report_row(
     avg_prompt_tokens: Optional[float],
     success_rate_f: Optional[float],
     avg_ttft_s: Optional[float],
     p90_ttft_s: Optional[float],
     avg_rate_tps: Optional[float],
+    model: Optional[str] = None,
+    bucket: Optional[str] = None,
+    p50_ttft_s: Optional[float] = None,
+    p95_ttft_s: Optional[float] = None,
+    p50_rate_tps: Optional[float] = None,
+    p5_rate_tps: Optional[float] = None,
+    cache_hit_ratio: Optional[float] = None,
 ) -> Dict[str, Any]:
     """单行性能指标的验收判定，给 gen_report_from_db / gen_perf_dashboard 标红用。
 
-    判定口径与 evaluate_sla() 一致：
-      - 成功率必须 100%
-      - Avg TTFT ≤ 档位 P50 阈值
-      - P90 TTFT ≤ 档位 P90 阈值
-      - Avg Rate(t/s) > RATE_MIN_TOKENS_PER_SEC（即 OTPS 下限 30 t/s）
+    成功率不到 100% 时整行不达标，HTML 与 Excel 都会把成功率单元格标红。
+    命中准入模型时，另外要求 TPS / TTFT 相对分桶基准 ≥ ADMISSION_RATIO
+    （默认 60%，可用环境变量 ADMISSION_RATIO 或 set_admission_ratio() 覆盖）。
+    绝对阈值（Avg TTFT、P90 TTFT、Avg Rate > 30 t/s）仍暂停。
 
-    P5 Rate 只出现在报告列里，不参与达标判定。
+    命中 kimi-k3 / kimi-k3.1-pro / glm-5.3-flashx / glm-5.3-flash / glm-5.3 /
+    glm-5.4 / deepseek-v4.1-flash 时改走分桶准入（相对基准 ≥ 准入比例）。
+    model 必须是标准模型名（流水线的 TARGET_MODEL / ADMISSION_MODEL），
+    按规范化后精确相等匹配，不做接入点名包含匹配。
 
     返回：
       {"tier", "pass", "violations": [...], "failed_fields": set(...), "thresholds"}
     """
+    admitted = evaluate_admission_row(
+        model, bucket, p50_rate_tps, p5_rate_tps, p50_ttft_s, p95_ttft_s, cache_hit_ratio,
+    )
+    if admitted is not None:
+        return _mark_success_rate(admitted, success_rate_f)
+
+    if not ABSOLUTE_SLA_ENABLED:
+        return _mark_success_rate({
+            "mode": "disabled",
+            "tier": classify_tier(avg_prompt_tokens),
+            "pass": True,
+            "violations": [],
+            "failed_fields": set(),
+            "thresholds": None,
+        }, success_rate_f)
+
     violations: List[str] = []
     failed_fields: set = set()
 
@@ -448,12 +787,36 @@ def evaluate_report_row(
     # 只有「档位未归入」的提示不算不达标（与 evaluate_sla 一致）
     hard_fail = bool(failed_fields)
     return {
+        "mode": "absolute",
         "tier": tier,
         "pass": not hard_fail,
         "violations": violations,
         "failed_fields": failed_fields,
         "thresholds": (dict(th) if tier is not None else None),
     }
+
+
+def admission_threshold_rows(model: Optional[str]) -> List[Dict[str, Any]]:
+    """准入模型的三档 TPS / TTFT 基准，供 SLA 判定标准 sheet。KV 不参与标红。"""
+    key = admission_model_key(model)
+    if key is None:
+        return []
+    rows = []
+    for band, label in _ADMISSION_BANDS:
+        tps_p50, tps_p5, ttft_p50, ttft_p95 = _ADMISSION_TABLES[key][band]
+        rows.append({
+            "model": key,
+            "band": label,
+            "tps_p50": tps_p50,
+            "tps_p5": tps_p5,
+            "ttft_p50": ttft_p50,
+            "ttft_p95": ttft_p95,
+            "rate_floor": tps_p50 * ADMISSION_RATIO,
+            "p5_floor": tps_p5 * ADMISSION_RATIO,
+            "ttft_p50_ceil": ttft_p50 / ADMISSION_RATIO,
+            "ttft_p95_ceil": ttft_p95 / ADMISSION_RATIO,
+        })
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -478,9 +841,18 @@ def _main() -> None:
                           "`--matrix-dir` 是兼容别名")
     ap.add_argument("--user-tpm-quota", type=int, default=5_000_000,
                     help="用户实际 TPM 配额（默认 5_000_000）")
+    ap.add_argument("--admission-ratio", default=None,
+                    help=f"分桶准入比例：0.6 / 60 / 60%% 均可（默认取环境变量 "
+                         f"ADMISSION_RATIO，否则 {DEFAULT_ADMISSION_RATIO:g}）")
     ap.add_argument("--out", "--output", type=Path, default=None, dest="out",
                     help="输出 sla_evaluation.json 路径；不传则写到来源目录")
     args = ap.parse_args()
+    if args.admission_ratio:
+        try:
+            set_admission_ratio(args.admission_ratio)
+        except ValueError as exc:
+            ap.error(str(exc))
+    print(f"   准入比例 = {admission_ratio_text()}")
 
     if args.evalscope_group_dir is not None:
         aggregated, result = evaluate_sla_from_evalscope_group(

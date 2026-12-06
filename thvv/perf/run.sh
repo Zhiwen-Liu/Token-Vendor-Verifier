@@ -27,10 +27,25 @@
 #   SUCCESS_RATE_MIN    成功率早停阈值（百分比，默认 0=关闭）；
 #                       某档并发跑完后成功率低于此值时，跳过该 bucket 剩余更高并发，
 #                       直接切到下一个 bucket。设为 0 可关闭早停。
-#   WARMUP_NUM          每次测量前的预热条数（默认 4，不计入结果统计）。
-#                       每档数据集是 4 组公共前缀轮转取样本，4 条正好各预热一组，
-#                       消除 1 并发档位被冷启动摊薄的问题（输入越长影响越大）；
+#   ADMISSION_RATIO     分桶准入比例（默认 0.6 = 60%）；命中准入表的模型按
+#                       TPS/TTFT 相对分桶基准判定，未达该比例即整行标红。
+#                       支持 0.6 / 60 / 60%，由 sla_eval.py 统一解析，可被流水线传入覆盖。
+#   ADMISSION_MODEL     准入判定用的标准模型名（如 glm-5.3-flash）；缺省依次回退
+#                       TARGET_MODEL、MODEL_NAME。准入表只做精确匹配，接入点名
+#                       或带版本后缀的名字必须用这个变量指定标准名。
+#   WARMUP_NUM          每次测量前的预热条数（默认 8 = 4 组前缀 × 2 轮，不计入统计）。
+#                       每档数据集是 4 组公共前缀轮转取样本：第一轮 4 条把 4 组各建一次
+#                       缓存，第二轮在「本该命中」的状态下复核，覆盖服务端缓存写入有延迟
+#                       的情况（实测 glm-5.3 前两次请求 cached_tokens=0，第 3 次才命中）。
 #                       设 0 关闭，需要测冷启动成本时用。
+#   WARMUP_TOKEN_BUDGET 预热 token 预算（默认 2000000）。按档位单条 prompt 长度裁剪实际
+#                       预热条数，超长档不被 8 条翻倍（512k 档会回落到 4 条 = 4 组各一次），
+#                       低档位不受影响仍跑满 WARMUP_NUM。设 0 关闭裁剪。
+#   WARMUP_MAX_TOKENS   预热请求的 max_tokens（默认 1）。预热只需要 prefill 把缓存建好，
+#                       不需要生成答案：实测 --max-tokens 4096 时每条预热白输出
+#                       1500~2800 tokens、单条 11~16s，压到 1 后只剩 TTFT（1~2s）。
+#                       由 scripts/warmup_short.py 在预热 phase 内临时替换、结束恢复，
+#                       正式测量不受影响。设 0 关闭（预热沿用正式参数）。
 #   DATASET_TOKENIZER   超长档位（512k/1m）计数/过滤用的分词器，默认 zai-org/GLM-4.6
 #                       （与数据集构建一致）。仅影响 512k/1m，其它档位仍按 TOKENIZER/MODEL_NAME。
 #                       未设置时若显式设置了 TOKENIZER，则这两档沿用该 TOKENIZER。
@@ -94,6 +109,14 @@ if [[ "$PROTOCOL" != "openai" && "$PROTOCOL" != "anthropic" ]]; then
     exit 1
 fi
 
+# 分桶准入比例：TPS/TTFT 相对基准达到该比例才算达标（默认 60%）。
+# 可写 0.6 / 60 / 60%，由 scripts/sla_eval.py 统一解析；官方流水线同名变量传入即生效。
+export ADMISSION_RATIO="${ADMISSION_RATIO:-0.6}"
+
+# 准入判定用的标准模型名：优先 ADMISSION_MODEL，其次流水线的 TARGET_MODEL，
+# 最后回退请求体模型名。准入表只做「规范化后精确匹配」，接入点/版本后缀名必须靠这里指定。
+export ADMISSION_MODEL="${ADMISSION_MODEL:-${TARGET_MODEL:-$MODEL_NAME}}"
+
 # ---- 连接配置校验 ----
 # 背景：evalscope 对 --url 做过「无端点后缀就自动补」的处理，空串会被补成 '/chat/completions'，
 # 随后 aiohttp 直接抛 InvalidUrlClientError: /chat/completions（相对路径，非绝对 URL）。
@@ -143,17 +166,83 @@ if [[ -z "${TEMPERATURE:-}" ]]; then
 fi
 echo "[info] MODEL_NAME=$MODEL_NAME → temperature=$TEMPERATURE" >&2
 
+# Excel 产物名：性能测试报告[-供应商].xlsx
+# 流水线传入 PROVIDER（供应商名）；本地未设置时沿用原文件名。
+perf_report_xlsx_name() {
+    local vendor="${PROVIDER:-${CLIENT:-}}"
+    vendor=$(printf '%s' "$vendor" | tr -d '/\\:*?"<>|' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    if [[ -n "$vendor" ]]; then
+        printf '性能测试报告-%s.xlsx\n' "$vendor"
+    else
+        printf '性能测试报告.xlsx\n'
+    fi
+}
+
 # 预热条数：每次测量前先发 N 条「不计入统计」的请求，把服务端 prefix cache 建好。
 # 为什么需要：每档数据集是 system + 4 组公共前缀 + 唯一尾部（见 datasets_clean/META.json），
 # evalscope 按行轮转取样本，前 4 条正好各命中一个前缀组、全是「首访」→ 冷启动。
 # 1 并发档位只跑 20 条，这 4 条冷请求的 prefill 成本会直接摊进平均值并随输入变长放大
 # （512k 实测：剔除后 outTPS 130.6→140.7，正好等于 8 并发的单流 140.5）。
-# 默认 4 = 前缀组数，正好把 4 组各预热一次；设 0 关闭（需要观察冷启动成本时用）。
-WARMUP_NUM="${WARMUP_NUM:-4}"
+# 默认 8 = 前缀组数(4) × 2 轮：第一轮建缓存，第二轮在命中状态下复核，用来兜住
+# 「缓存写入有延迟」——实测 glm-5.3 前两次请求 cached_tokens=0、第 3 次才命中，
+# 只预热一轮时首条正式请求仍可能落在未生效窗口里。设 0 关闭（观察冷启动成本时用）。
+WARMUP_NUM="${WARMUP_NUM:-8}"
 if [[ ! "$WARMUP_NUM" =~ ^[0-9]+$ ]]; then
     echo "[fail] WARMUP_NUM 必须是非负整数（预热条数），当前: $WARMUP_NUM" >&2
     exit 1
 fi
+
+# 预热 token 预算：避免超长档被 8 条翻倍（512k 一条预热就是 ~50 万 tokens prefill）。
+# 按档位单条 prompt 的 token 量级裁剪条数，下限仍是「4 组各预热一次」；设 0 关闭裁剪。
+WARMUP_TOKEN_BUDGET="${WARMUP_TOKEN_BUDGET:-2000000}"
+if [[ ! "$WARMUP_TOKEN_BUDGET" =~ ^[0-9]+$ ]]; then
+    echo "[fail] WARMUP_TOKEN_BUDGET 必须是非负整数（预热 token 预算），当前: $WARMUP_TOKEN_BUDGET" >&2
+    exit 1
+fi
+
+# 预热请求的 max_tokens：默认 1，只 prefill 不 decode（见 scripts/warmup_short.py）。
+# 设 0 关闭，预热沿用正式参数（等同旧行为，每条会完整生成答案）。
+WARMUP_MAX_TOKENS="${WARMUP_MAX_TOKENS:-1}"
+if [[ ! "$WARMUP_MAX_TOKENS" =~ ^[0-9]+$ ]]; then
+    echo "[fail] WARMUP_MAX_TOKENS 必须是非负整数，当前: $WARMUP_MAX_TOKENS" >&2
+    exit 1
+fi
+export WARMUP_MAX_TOKENS
+
+# 档位单条 prompt 的 token 量级（用于预热预算裁剪）
+bucket_prompt_tokens() {
+    case "$1" in
+        1k)   echo 1024 ;;
+        9k)   echo 9216 ;;
+        16k)  echo 16384 ;;
+        32k)  echo 32768 ;;
+        64k)  echo 65536 ;;
+        128k) echo 131072 ;;
+        200k) echo 204800 ;;
+        512k) echo 524288 ;;
+        1m)   echo 1048576 ;;
+        *)    echo 0 ;;
+    esac
+}
+
+# 实际预热条数：WARMUP_NUM 与 token 预算取小，但不少于「4 组各一次」（用户显式设更小则尊重）
+warmup_for() {
+    local bucket="$1"
+    local n="$WARMUP_NUM"
+    [[ "$n" -eq 0 ]] && { echo 0; return; }
+    [[ "$WARMUP_TOKEN_BUDGET" -eq 0 ]] && { echo "$n"; return; }
+
+    local per; per=$(bucket_prompt_tokens "$bucket")
+    [[ "$per" -le 0 ]] && { echo "$n"; return; }
+
+    local floor=4
+    [[ "$n" -lt 4 ]] && floor="$n"
+
+    local by_budget=$(( WARMUP_TOKEN_BUDGET / per ))
+    [[ "$by_budget" -lt "$floor" ]] && by_budget="$floor"
+    [[ "$by_budget" -lt "$n" ]] && n="$by_budget"
+    echo "$n"
+}
 
 # 保存用户在 .env 中显式设置的 TOKENIZER（如果没设则为空）
 _TOKENIZER_USER="${TOKENIZER:-}"
@@ -356,7 +445,8 @@ cmd_bench() {
     local out="results/perf-${bucket}-${ts}"
     mkdir -p "$out"
 
-    echo "[bench] model=$MODEL_NAME bucket=$bucket parallel=$p number=$n warmup=$WARMUP_NUM"
+    local wn; wn=$(warmup_for "$bucket")
+    echo "[bench] model=$MODEL_NAME bucket=$bucket parallel=$p number=$n warmup=$wn warmup_max_tokens=$WARMUP_MAX_TOKENS"
     echo "        url=$API_URL"
     echo "        tokenizer=$tok"
     echo "        out=$out"
@@ -373,7 +463,7 @@ cmd_bench() {
         --dataset-path "$ds" \
         --min-prompt-length "$minlen" --max-prompt-length "$maxlen" \
         --max-tokens 4096 --multi-turn --max-turns 1 \
-        --warmup-num "$WARMUP_NUM" \
+        --warmup-num "$wn" \
         --connect-timeout 60 --read-timeout 600 --db-commit-interval 5 \
         --outputs-dir "$out" --no-timestamp --no-test-connection \
         2>&1 | tee "$out/run.log"
@@ -383,7 +473,7 @@ cmd_bench() {
 
     # 报告出口（跑完才会到这里；Ctrl+C 中断会直接终止脚本，不生成报告）：
     #   性能测试报告.html = 阅读版：总体结论 + 并发梯度矩阵 + 失败原因聚合 + 失败请求逐条明细
-    #   性能测试报告.xlsx = 指标交付版：「性能指标」45 列聚合指标 + 「失败请求详情」sheet（14 列）
+    #   性能测试报告[-供应商].xlsx = 指标交付版：「性能指标」45 列聚合指标 + 「失败请求详情」sheet（14 列）
     # 先重算命中率，报告才能显示真实值（evalscope 流式 usage 解析有缺陷，
     # DeepSeek 把 usage 挂在有 choices 的 chunk 上，原生 KV Cache Hit Rate 恒为 0）。
     # 响应体内有 usage 明细 → 重算并写回 summary；没有明细 → 沿用 summary 原生值，不写回
@@ -398,18 +488,25 @@ cmd_bench() {
         --run-dir "$out" \
         --title "${MODEL_NAME} 性能压测报告 (${bucket})" \
         --model "$MODEL_NAME" \
+        --admission-model "$ADMISSION_MODEL" \
+        --admission-ratio "$ADMISSION_RATIO" \
         --out "$out/性能测试报告.html" \
         2>&1 | tail -3 || echo "[warn] 报告生成失败，可手动运行: python3 scripts/gen_perf_dashboard.py --run-dir $out"
+    local xlsx_name
+    xlsx_name=$(perf_report_xlsx_name)
     echo "[report] 生成 Excel 指标报告 ..."
     python3 scripts/gen_report_from_db.py --results-dir results \
         --filter "perf-${bucket}-${ts}" \
+        ${MODEL_NAME:+--model "$MODEL_NAME"} \
+        --admission-model "$ADMISSION_MODEL" \
+        --admission-ratio "$ADMISSION_RATIO" \
         ${CLIENT:+--client "$CLIENT"} \
         ${API_URL:+--api-url "$API_URL"} \
         --no-tpm-html \
-        --out "$out/性能测试报告.xlsx" \
+        --out "$out/$xlsx_name" \
         2>&1 | tail -3 || echo "[warn] Excel 报告生成失败，可手动运行: python3 scripts/gen_report_from_db.py --results-dir results --filter perf-${bucket}-${ts}"
     echo "[report] 📄 报告(HTML): $out/性能测试报告.html"
-    echo "[report] 📊 报告(Excel): $out/性能测试报告.xlsx"
+    echo "[report] 📊 报告(Excel): $out/$xlsx_name"
 }
 
 cmd_report() {
@@ -492,6 +589,8 @@ cmd_bench_all() {
     tlog "  并发梯度 : $conc_ladder"
     tlog "  档间冷却 : ${cooldown}s"
     tlog "  成功率早停阈值: ${sr_min}% (SUCCESS_RATE_MIN，设 0 关闭)"
+    tlog "  分桶准入比例  : ${ADMISSION_RATIO} (ADMISSION_RATIO，TPS/TTFT 相对基准，默认 0.6)"
+    tlog "  准入判定模型  : ${ADMISSION_MODEL:-（空，将回退报告内模型名）} (ADMISSION_MODEL/TARGET_MODEL，需与准入表标准名一致)"
     tlog "  Group dir: $group_dir"
     tlog "========================================================="
 
@@ -562,7 +661,8 @@ cmd_bench_all() {
             local out="results/perf-${label}-${run_ts}"
             mkdir -p "$out"
 
-            tlog "[bench] model=$MODEL_NAME bucket=$label parallel=$p number=$n warmup=$WARMUP_NUM"
+            local wn; wn=$(warmup_for "$label")
+            tlog "[bench] model=$MODEL_NAME bucket=$label parallel=$p number=$n warmup=$wn warmup_max_tokens=$WARMUP_MAX_TOKENS"
             tlog "        out=$out"
 
             # stdbuf 让 evalscope 输出无缓冲，tee 同时写日志和控制台（QCI 可实时看到进度）
@@ -577,7 +677,7 @@ cmd_bench_all() {
         --dataset-path "$ds" \
         --min-prompt-length "$minlen" --max-prompt-length "$maxlen" \
         --max-tokens 4096 --multi-turn --max-turns 1 \
-        --warmup-num "$WARMUP_NUM" \
+        --warmup-num "$wn" \
         --connect-timeout 60 --read-timeout 600 --db-commit-interval 5 \
         --outputs-dir "$out" --no-timestamp --no-test-connection \
         2>&1 | tee "$out/run.log" &
@@ -640,7 +740,7 @@ cmd_bench_all() {
     tlog "  日志: $group_log"
     tlog "========================================================="
 
-    # 报告出口：跨档位汇总性能测试报告.html（阅读版）+ 性能测试报告.xlsx（指标交付版）
+    # 报告出口：跨档位汇总性能测试报告.html（阅读版）+ 性能测试报告[-供应商].xlsx（指标交付版）
     # （--run-dir 指向组目录；gen_perf_dashboard 的 os.walk 已开启 followlinks，
     #   组目录内的 run 软链可正常扫描，且不会混入 results/ 下其他历史 run）
     # 只统计本次跑出的 run：否则 results/ 下的历史构建会被一起算进交付表格
@@ -660,15 +760,22 @@ cmd_bench_all() {
         --run-dir "$group_dir" \
         --title "${MODEL_NAME} 性能压测报告 (全档位 ${ts})" \
         --model "$MODEL_NAME" \
+        --admission-model "$ADMISSION_MODEL" \
+        --admission-ratio "$ADMISSION_RATIO" \
         --out "$group_dir/性能测试报告.html" \
         2>&1 | tee -a "$group_log" || tlog "[warn] 报告生成失败，可手动运行: bash run.sh report --run-dir $group_dir"
+    local xlsx_name
+    xlsx_name=$(perf_report_xlsx_name)
     tlog "[report] 生成 Excel 指标报告 ..."
     python3 scripts/gen_report_from_db.py --results-dir results \
         ${xlsx_filter[@]+"${xlsx_filter[@]}"} \
+        ${MODEL_NAME:+--model "$MODEL_NAME"} \
+        --admission-model "$ADMISSION_MODEL" \
+        --admission-ratio "$ADMISSION_RATIO" \
         ${CLIENT:+--client "$CLIENT"} \
         ${API_URL:+--api-url "$API_URL"} \
         --no-tpm-html \
-        --out "$group_dir/性能测试报告.xlsx" \
+        --out "$group_dir/$xlsx_name" \
         2>&1 | tee -a "$group_log" || tlog "[warn] Excel 报告生成失败，可手动运行: bash run.sh report"
 
 
@@ -678,8 +785,8 @@ cmd_bench_all() {
     else
         tlog "⚠ 报告(HTML) 未生成，原因见 $group_log（可用 bash run.sh report --run-dir $group_dir 补）"
     fi
-    if [[ -f "$group_dir/性能测试报告.xlsx" ]]; then
-        tlog "📊 报告(Excel): $group_dir/性能测试报告.xlsx"
+    if [[ -f "$group_dir/$xlsx_name" ]]; then
+        tlog "📊 报告(Excel): $group_dir/$xlsx_name"
     else
         tlog "⚠ 报告(Excel) 未生成，原因见 $group_log"
     fi
