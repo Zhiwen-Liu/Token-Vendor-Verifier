@@ -146,6 +146,12 @@
     q('#th-dependencies').hidden=!notes.length;q('#th-dependencies').textContent=notes.join(' ');
     if(perf){
       const bucket=q('#th-bucket').value;
+      const normBuckets=(q('#th-buckets').value.trim().toLowerCase().replace(/\s+/g,' '))||'1k 9k 16k 32k 64k 128k 200k 512k';
+      qa('[data-bucket-preset]').forEach(btn=>{
+        const match=btn.dataset.bucketPreset===normBuckets;
+        btn.dataset.state=match?'all':'none';
+        btn.setAttribute('aria-pressed',String(match));
+      });
       q('#th-selection-summary').textContent=all?'执行框架多档压测':bucket?'单档压测：'+bucket:'请选择压测输入长度';
       q('#th-selection-detail').textContent=all?'输入长度、并发梯度和请求数按上方框架规则执行。':'请求数 '+(q('#th-number').value||'500（代码默认）')+' · 并发 '+(q('#th-parallel').value||'10（代码默认）')+' · 预热 '+(q('#th-warmup').value||'8（代码默认）');
     }else{
@@ -165,7 +171,7 @@
     return baselineRequest;
   }
   let baselineDB=null;
-  let perfMetricsList=['TTFT (ms)','TPOT (ms)','ITL (ms)','Output Throughput (tok/s)','Total Throughput (tok/s)','Req Throughput (req/s)','Avg Latency (s)'];
+  let perfMetricsList=['TTFT (ms)','TPOT (ms)','ITL (ms)','Output Throughput (tok/s)','Total Throughput (tok/s)','Req Throughput (req/s)','Avg Latency (s)','P50 Rate (t/s)','P5 Rate (t/s)','P50 TTFT (s)','P95 TTFT (s)'];
   let environmentJob=null,environmentBusy=false,starting=false,environmentSelection={},connectionSelection='',judgeSelection='';
   let environmentFlowScopes=new Set();
   let environmentRowsSignature={};
@@ -668,13 +674,53 @@
         const fmt=(v,u)=>v===undefined||v===null?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(2))+' '+u:String(v);
         const successRate=get('Total Requests',0)>0?Math.round(100*get('Success Requests',0)/get('Total Requests',1)):0;
         const srColor=successRate>=99?'#28a745':successRate>=90?'#e8a630':'#d64545';
-        results+='<div class="th-panel" style="margin-top:12px"><h3>压测 '+(i+1)+(get('Concurrency')?' · 并发 '+get('Concurrency'):'')+'</h3>';
+        const adm=r.admission||null;
+        const sp=r.stream_percentiles||null;
+        const bucketLabel=r.bucket?(r.bucket+(adm?.band_label?'（'+adm.band_label+'）':'')):'';
+        let admBadge='';
+        if(adm?.matched){
+          if(adm.pass===true)admBadge='<span class="th-task-badge" data-status="succeeded" style="margin-left:8px">准入达标</span>';
+          else if(adm.pass===false)admBadge='<span class="th-task-badge" data-status="failed" style="margin-left:8px">未达准入</span>';
+          else admBadge='<span class="th-task-badge" data-status="queued" style="margin-left:8px">待核对分位数</span>';
+        }else if(adm&&adm.success_pass===false){
+          admBadge='<span class="th-task-badge" data-status="failed" style="margin-left:8px">成功率 &lt; 100%</span>';
+        }
+        results+='<div class="th-panel" style="margin-top:12px"><h3 style="display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>压测 '+(i+1)+(bucketLabel?' · '+esc(bucketLabel):'')+(get('Concurrency')?' · 并发 '+get('Concurrency'):'')+'</span>'+admBadge+'</h3>';
         results+='<div class="th-monitor-cards" style="margin:12px 0">';
         results+='<div class="th-monitor-card"><div class="th-card-label">成功率</div><div class="th-card-value" style="color:'+srColor+'">'+successRate+'%</div><div class="th-card-label">'+get('Success Requests',0)+' / '+get('Total Requests',0)+'</div></div>';
-        results+='<div class="th-monitor-card"><div class="th-card-label">TTFT</div><div class="th-card-value" style="color:var(--th-accent)">'+fmt(get('TTFT (ms)'),'ms')+'</div><div class="th-card-label">首 Token 延迟</div></div>';
+        results+='<div class="th-monitor-card"><div class="th-card-label">TTFT</div><div class="th-card-value" style="color:var(--th-accent)">'+fmt(get('TTFT (ms)'),'ms')+'</div><div class="th-card-label">首 Token 延迟（均值）</div></div>';
         results+='<div class="th-monitor-card"><div class="th-card-label">TPOT</div><div class="th-card-value" style="color:var(--th-accent)">'+fmt(get('TPOT (ms)'),'ms')+'</div><div class="th-card-label">每 Token 延迟</div></div>';
         results+='<div class="th-monitor-card"><div class="th-card-label">吞吐</div><div class="th-card-value" style="color:var(--th-accent)">'+fmt(get('Output Throughput (tok/s)'),'tok/s')+'</div><div class="th-card-label">输出吞吐</div></div>';
         results+='</div>';
+        if(adm?.matched||sp){
+          const ratioPct=Math.round(((adm?.ratio_min)||0.6)*100);
+          results+='<div style="margin:10px 0 12px;padding:12px;background:var(--th-bg);border:1px solid var(--th-line);border-radius:8px">';
+          if(adm?.matched){
+            const kvHit=r['KV Cache Hit Rate (%)'];
+            const kvInfo=adm.kv_design_pct!=null?(' · KV 设计命中 '+adm.kv_design_pct+'%'+(kvHit!=null?' / 实测 '+Number(kvHit).toFixed(1)+'%':'')):'';
+            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">原厂分桶准入对照（单流分位数）</strong><span class="th-small">基准模型 '+esc(adm.model_key)+' · 分桶 '+esc(adm.band_label)+' · 准入阈值 ≥'+ratioPct+'%'+esc(kvInfo)+'</span></div>';
+            if(adm.success_pass===false){
+              results+='<p style="margin:0 0 8px;padding:7px 10px;border-radius:6px;background:#fff3f3;color:#9a3030;font-size:12px">压测成功率 '+(adm.success_rate!=null?(adm.success_rate*100).toFixed(2)+'%':'< 100%')+'（原厂规则要求 100% 成功，存在失败请求即判定不达标）。</p>';
+            }
+            if(adm.metrics&&adm.metrics.length){
+              const mRows=adm.metrics.map(m=>{
+                const measuredText=m.measured===null||m.measured===undefined?'缺失':(m.unit==='s'?Number(m.measured).toFixed(2)+' s':Number(m.measured).toFixed(1)+' '+m.unit);
+                const baseText=m.unit==='s'?Number(m.baseline).toFixed(2)+' s':Number(m.baseline).toFixed(1)+' '+m.unit;
+                const pctText=m.ratio===null||m.ratio===undefined?'—':(m.ratio*100).toFixed(1)+'%';
+                const statusHtml=m.pass?'<span style="color:#28603b;font-weight:600">达标</span>':'<span style="color:#9a3030;font-weight:600">不达标</span>';
+                const dirHint=m.direction==='high'?'越大越好':'越小越好';
+                return '<tr><td style="text-align:left;padding:6px 8px;color:var(--th-text)">'+esc(m.name)+' <span class="th-small">（'+dirHint+'）</span></td><td style="text-align:right;padding:6px 8px;font-variant-numeric:tabular-nums;color:var(--th-text);font-weight:600">'+esc(measuredText)+'</td><td style="text-align:right;padding:6px 8px;font-variant-numeric:tabular-nums;color:var(--th-muted)">'+esc(baseText)+'</td><td style="text-align:right;padding:6px 8px;font-variant-numeric:tabular-nums;color:'+(m.pass?'#28603b':'#9a3030')+';font-weight:600">'+esc(pctText)+'</td><td style="text-align:center;padding:6px 8px">'+statusHtml+'</td></tr>';
+              }).join('');
+              results+='<div class="th-table-wrap"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px">指标</th><th style="padding:6px 8px;text-align:right">实测值</th><th style="padding:6px 8px;text-align:right">原厂基准</th><th style="padding:6px 8px;text-align:right">达标比</th><th style="padding:6px 8px;text-align:center">结论</th></tr></thead><tbody>'+mRows+'</tbody></table></div>';
+            }else{
+              results+='<p class="th-note" style="margin:0">未找到同目录 benchmark_data.db，暂无法计算 P50/P5 Rate 与 P50/P95 TTFT 单流分位数。</p>';
+            }
+          }else if(sp){
+            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">单流分位数（与原厂准入口径一致）</strong><span class="th-small">当前模型未命中原厂 7 款准入表；如需对照可在高级设置指定「准入判定标准模型名」</span></div>';
+            results+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px">'+Object.entries(sp).map(([k,v])=>'<div style="display:flex;justify-content:space-between;padding:6px 10px;background:var(--th-panel);border:1px solid var(--th-line);border-radius:6px;font-size:12px"><span style="color:var(--th-muted)">'+esc(k)+'</span><strong style="font-variant-numeric:tabular-nums">'+esc(typeof v==='number'?v.toFixed(k.includes('TTFT')?2:1):v)+'</strong></div>').join('')+'</div>';
+          }
+          results+='</div>';
+        }
         const groups=[
           {title:'延迟指标',keys:['Avg Latency (s)','TTFT (ms)','First-Turn TTFT (ms)','TPOT (ms)','ITL (ms)']},
           {title:'吞吐指标',keys:['Req Throughput (req/s)','Output Throughput (tok/s)','Input Throughput (tok/s)','Total Throughput (tok/s)']},
@@ -746,6 +792,7 @@
       if(b.id==='web-confirm-cleanup'){await cleanEnvironment();return;}
       if(b.id==='web-cancel-cleanup'){cleanupPlan=null;q('#web-cleanup-confirm').hidden=true;return;}
       if(b.id==='web-toggle-datasets'){const allSelected=selected().length===datasets.length;state.all=false;state.datasets=allSelected?[]:datasets.map(d=>d.id);renderDatasets();update();save();invalidateChecks();return;}
+      if(b.dataset.bucketPreset){q('#th-buckets').value=b.dataset.bucketPreset;update();save();invalidateChecks();return;}
       if(b.dataset.viewTask){await withButton(b,'加载中…',()=>viewTask(b.dataset.viewTask));return;}
       if(b.dataset.evalscopeVersion){
         if(environmentBusy||starting||activeTask())throw new Error('请等待当前测试或环境操作完成');

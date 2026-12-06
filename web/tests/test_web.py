@@ -238,3 +238,132 @@ def test_upstream_perf_admission_options_and_baselines_api(client, tmp_path):
 
     eval_bl = c.get('/api/baselines').json()
     assert 'glm-5.4' in eval_bl['models']
+
+
+def test_perf_task_enriches_stream_percentiles_admission_and_imports_baseline(tmp_path, monkeypatch, preflight_passes):
+    monkeypatch.setattr(engine, 'readiness', lambda: {'ready': True})
+    monkeypatch.setattr(engine, 'missing_perf_data', lambda spec: [])
+
+    def fake_perf_run(task, workspace, secrets):
+        workspace.mkdir(parents=True, exist_ok=True)
+        script = """
+import json, os, pathlib, sqlite3
+base = pathlib.Path('perf/results/perf-32k-20261206-1200/glm-5.4/parallel_8_number_60')
+base.mkdir(parents=True)
+summary = {
+    'Concurrency': 8,
+    'Total Requests': 4,
+    'Success Requests': 4,
+    'Failed Requests': 0,
+    'TTFT (ms)': 1800.0,
+    'TPOT (ms)': 12.5,
+    'ITL (ms)': 12.0,
+    'Output Throughput (tok/s)': 600.0,
+    'Total Throughput (tok/s)': 8000.0,
+    'Req Throughput (req/s)': 0.8,
+    'Avg Latency (s)': 6.8,
+    'KV Cache Hit Rate (%)': 88.5,
+}
+(base / 'benchmark_summary.json').write_text(json.dumps(summary))
+conn = sqlite3.connect(base / 'benchmark_data.db')
+conn.execute(
+    'CREATE TABLE result (success INTEGER, latency REAL, first_chunk_latency REAL, '
+    'time_per_output_token REAL, prompt_tokens INTEGER, completion_tokens INTEGER, '
+    'start_time REAL, completed_time REAL, inter_token_latencies TEXT)'
+)
+# glm-5.4 le_128k baseline: tps_p50=94.7, tps_p5=59.4, ttft_p50=2.34s, ttft_p95=5.99s
+# With 500 completion tokens in (latency - ttft) = 5.0s => 100.0 t/s (> 94.7*0.65)
+# TTFT = 1.5s..2.0s => well under 2.34/0.65 and 5.99/0.65
+rows = [
+    (1, 6.5, 1.5, 0.01, 32000, 500, 0.0, 6.5, '[]'),
+    (1, 6.6, 1.6, 0.01, 32000, 500, 0.1, 6.7, '[]'),
+    (1, 6.8, 1.8, 0.01, 32000, 500, 0.2, 7.0, '[]'),
+    (1, 7.0, 2.0, 0.01, 32000, 500, 0.3, 7.3, '[]'),
+]
+conn.executemany('INSERT INTO result VALUES (?,?,?,?,?,?,?,?,?)', rows)
+conn.commit()
+conn.close()
+group = pathlib.Path('perf/results/_group_20261206-1200')
+group.mkdir(parents=True)
+os.symlink((pathlib.Path('perf/results/perf-32k-20261206-1200')).resolve(), group / 'perf-32k-20261206-1200')
+"""
+        return [sys.executable, '-c', script], {}
+
+    monkeypatch.setattr(engine, 'prepare_run', fake_perf_run)
+    app = create_app(tmp_path, run_jobs=True)
+    with TestClient(app, headers=HEADERS) as c:
+        obj = add_object(c)
+        task_resp = c.post('/api/tasks', json={
+            'object_id': obj['id'],
+            'model': 'ep-glm-5.4-prod',
+            'mode': 'perf',
+            'protocol': 'openai',
+            'options': {
+                'perf-command': 'bench',
+                'bucket': '32k',
+                'admission-model': 'glm-5.4',
+                'admission-ratio': '65%',
+            },
+        })
+        assert task_resp.status_code == 201, task_resp.text
+        task_id = task_resp.json()['id']
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            detail = c.get('/api/tasks/' + task_id).json()
+            if detail['status'] not in ('queued', 'running'):
+                break
+            time.sleep(.05)
+        assert detail['status'] == 'succeeded', detail
+        # Symlink inside _group_* must be deduplicated
+        assert len(detail['perf_results']) == 1
+        r = detail['perf_results'][0]
+        assert r['bucket'] == '32k'
+        assert r['stream_percentiles']['P50 Rate (t/s)'] == 100.0
+        assert r['stream_percentiles']['P5 Rate (t/s)'] == 100.0
+        assert r['stream_percentiles']['P50 TTFT (s)'] == 1.7
+        assert r['stream_percentiles']['P95 TTFT (s)'] == 1.97
+        adm = r['admission']
+        assert adm['matched'] is True
+        assert adm['has_db'] is True
+        assert adm['model_key'] == 'glm-5.4'
+        assert adm['band'] == 'le_128k'
+        assert adm['band_label'] == '≤128K'
+        assert adm['ratio_min'] == 0.65
+        assert adm['success_pass'] is True
+        assert adm['pass'] is True
+        assert len(adm['metrics']) == 4 and all(m['pass'] for m in adm['metrics'])
+
+        imp = c.post('/api/baselines/import', json={'task_id': task_id})
+        assert imp.status_code == 200, imp.text
+        body = imp.json()
+        # 7 benchmark_summary.json metrics + 4 stream_percentiles metrics = 11
+        assert body['perf_imported'] == 11
+        perf_bl = c.get('/api/perf-baselines').json()
+        imported_metrics = {row['metric']: row['value'] for row in perf_bl['rows'] if row['scenario'] == '32k·并发8'}
+        assert imported_metrics['P50 Rate (t/s)'] == 100.0
+        assert imported_metrics['P5 Rate (t/s)'] == 100.0
+        assert imported_metrics['P50 TTFT (s)'] == 1.7
+        assert imported_metrics['P95 TTFT (s)'] == 1.97
+        assert imported_metrics['TTFT (ms)'] == 1800.0
+
+        # Verify failing admission evaluation (200k band -> 128K–200K, low rate + slow TTFT + failed request)
+        from web.app import _enrich_perf_result
+        bad_dir = tmp_path / 'bad_artifacts' / 'perf' / 'perf-200k-20261206-1300' / 'glm-5.4' / 'parallel_16_number_80'
+        bad_dir.mkdir(parents=True)
+        bad_summary_path = bad_dir / 'benchmark_summary.json'
+        bad_summary = {'Concurrency': 16, 'Total Requests': 10, 'Success Requests': 9, 'Failed Requests': 1}
+        bad_summary_path.write_text(json.dumps(bad_summary))
+        (bad_dir / 'benchmark_stream_stats.json').write_text(json.dumps({
+            'total': 10, 'success': 9, 'failed': 1, 'success_rate': 0.9,
+            'rate_p50': 40.0, 'rate_p5': 25.0, 'ttft_p50': 8.0, 'ttft_p95': 20.0,
+        }))
+        bad_enriched = _enrich_perf_result(bad_summary_path, tmp_path / 'bad_artifacts', bad_summary, {
+            'spec': {'model': 'glm-5.4', 'options': {'perf-command': 'bench-all'}},
+        })
+        assert bad_enriched['bucket'] == '200k'
+        assert bad_enriched['admission']['matched'] is True
+        assert bad_enriched['admission']['band'] == '128_200k'
+        assert bad_enriched['admission']['band_label'] == '128K–200K'
+        assert bad_enriched['admission']['success_pass'] is False
+        assert bad_enriched['admission']['pass'] is False
+        assert all(not m['pass'] for m in bad_enriched['admission']['metrics'])

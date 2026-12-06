@@ -35,7 +35,199 @@ from .progress import task_progress
 
 
 PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)',
-                'Total Throughput (tok/s)', 'Req Throughput (req/s)', 'Avg Latency (s)']
+                'Total Throughput (tok/s)', 'Req Throughput (req/s)', 'Avg Latency (s)',
+                'P50 Rate (t/s)', 'P5 Rate (t/s)', 'P50 TTFT (s)', 'P95 TTFT (s)']
+
+_BUCKET_DIR_RE = re.compile(r'^perf-([0-9a-zA-Z]+)-\d{8}-\d{4}$')
+
+
+def _iter_perf_summaries(root: Path) -> list[Path]:
+    if not root.exists():
+        return []
+    candidates = sorted(
+        root.glob('**/benchmark_summary.json'),
+        key=lambda p: (any(part.startswith('_group_') for part in p.parts), str(p)),
+    )
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for p in candidates:
+        try:
+            resolved = p.resolve()
+        except OSError:
+            resolved = p
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        unique.append(p)
+    return unique
+
+
+def _perf_bucket(summary_path: Path, root: Path, task: dict) -> str:
+    try:
+        parts = summary_path.relative_to(root).parts
+    except ValueError:
+        parts = summary_path.parts
+    for part in parts:
+        m = _BUCKET_DIR_RE.match(part)
+        if m:
+            return m.group(1).lower()
+    for part in parts:
+        if part.startswith('perf-') and not part.startswith('perf-report'):
+            seg = part.split('-')
+            if len(seg) > 1 and seg[1]:
+                return seg[1].lower()
+    return (task.get('spec', {}).get('options', {}).get('bucket') or '').strip().lower()
+
+
+def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) -> dict:
+    item = dict(perf)
+    bucket = _perf_bucket(summary_path, root, task)
+    if bucket:
+        item['bucket'] = bucket
+
+    stats = None
+    stats_path = summary_path.parent / 'benchmark_stream_stats.json'
+    if stats_path.is_file():
+        try:
+            loaded = json.loads(stats_path.read_text(encoding='utf-8'), parse_constant=lambda _: None)
+            if isinstance(loaded, dict) and loaded.get('total', 0) > 0:
+                stats = loaded
+        except (ValueError, OSError):
+            stats = None
+    if stats is None:
+        db_path = summary_path.parent / 'benchmark_data.db'
+        if db_path.is_file():
+            try:
+                from thvv.perf.scripts import gen_perf_dashboard
+                rows = gen_perf_dashboard.load_rows(str(db_path))
+                if rows:
+                    stats = gen_perf_dashboard.compute_stats(rows)
+            except Exception:
+                stats = None
+
+    has_db = stats is not None
+    if stats:
+        sp = {}
+        if stats.get('rate_p50') is not None:
+            sp['P50 Rate (t/s)'] = round(float(stats['rate_p50']), 2)
+        if stats.get('rate_p5') is not None:
+            sp['P5 Rate (t/s)'] = round(float(stats['rate_p5']), 2)
+        if stats.get('ttft_p50') is not None:
+            sp['P50 TTFT (s)'] = round(float(stats['ttft_p50']), 4)
+        if stats.get('ttft_p95') is not None:
+            sp['P95 TTFT (s)'] = round(float(stats['ttft_p95']), 4)
+        if sp:
+            item['stream_percentiles'] = sp
+
+    try:
+        from thvv.perf.scripts import sla_eval
+    except Exception:
+        return item
+
+    opts = task.get('spec', {}).get('options', {})
+    adm_model = (opts.get('admission-model') or task.get('spec', {}).get('model') or '').strip()
+    ratio_min = sla_eval.parse_admission_ratio(opts.get('admission-ratio')) or sla_eval.DEFAULT_ADMISSION_RATIO
+    band = sla_eval.admission_band(bucket) if bucket else None
+    band_label = sla_eval._band_label(band) if band else ''
+    kv_design = sla_eval.kv_design_pct(bucket) if bucket else None
+
+    total_req = item.get('Total Requests')
+    ok_req = item.get('Success Requests')
+    if isinstance(total_req, (int, float)) and total_req > 0 and isinstance(ok_req, (int, float)):
+        success_rate = float(ok_req) / float(total_req)
+    elif stats and stats.get('success_rate') is not None:
+        success_rate = float(stats['success_rate'])
+    else:
+        success_rate = None
+    success_pass = True if success_rate is None else (success_rate + 1e-12 >= 1.0)
+
+    base = sla_eval.admission_baseline(adm_model, bucket) if (adm_model and bucket) else None
+    if base is None:
+        item['admission'] = {
+            'matched': False,
+            'has_db': has_db,
+            'model': adm_model,
+            'model_key': sla_eval.admission_model_key(adm_model) if adm_model else None,
+            'bucket': bucket,
+            'band': band,
+            'band_label': band_label,
+            'ratio_min': ratio_min,
+            'success_rate': round(success_rate, 6) if success_rate is not None else None,
+            'success_pass': success_pass,
+            'pass': None,
+            'metrics': [],
+            'kv_design_pct': kv_design,
+        }
+        return item
+
+    def _eval_high(name: str, measured: float | None, baseline: float, unit: str) -> dict:
+        if measured is None or baseline <= 0:
+            return {'name': name, 'measured': None, 'baseline': baseline, 'ratio': None, 'unit': unit, 'direction': 'high', 'pass': False}
+        ratio = measured / baseline
+        return {
+            'name': name,
+            'measured': round(measured, 2),
+            'baseline': baseline,
+            'ratio': round(ratio, 4),
+            'unit': unit,
+            'direction': 'high',
+            'pass': ratio + 1e-12 >= ratio_min,
+        }
+
+    def _eval_low(name: str, measured: float | None, baseline: float, unit: str) -> dict:
+        if measured is None:
+            return {'name': name, 'measured': None, 'baseline': baseline, 'ratio': None, 'unit': unit, 'direction': 'low', 'pass': False}
+        if measured <= 0:
+            return {'name': name, 'measured': round(measured, 4), 'baseline': baseline, 'ratio': 1.0, 'unit': unit, 'direction': 'low', 'pass': True}
+        ratio = baseline / measured
+        return {
+            'name': name,
+            'measured': round(measured, 4),
+            'baseline': baseline,
+            'ratio': round(ratio, 4),
+            'unit': unit,
+            'direction': 'low',
+            'pass': ratio + 1e-12 >= ratio_min,
+        }
+
+    metrics = []
+    overall_pass = None
+    if stats is not None:
+        metrics = [
+            _eval_high('P50 Rate (t/s)', stats.get('rate_p50'), base['tps_p50'], 't/s'),
+            _eval_high('P5 Rate (t/s)', stats.get('rate_p5'), base['tps_p5'], 't/s'),
+            _eval_low('P50 TTFT (s)', stats.get('ttft_p50'), base['ttft_p50'], 's'),
+            _eval_low('P95 TTFT (s)', stats.get('ttft_p95'), base['ttft_p95'], 's'),
+        ]
+        overall_pass = bool(success_pass and all(m['pass'] for m in metrics))
+
+    item['admission'] = {
+        'matched': True,
+        'has_db': has_db,
+        'model': adm_model,
+        'model_key': base['model_key'],
+        'bucket': bucket,
+        'band': base['band'],
+        'band_label': base['band_label'],
+        'ratio_min': ratio_min,
+        'success_rate': round(success_rate, 6) if success_rate is not None else None,
+        'success_pass': success_pass,
+        'pass': overall_pass,
+        'metrics': metrics,
+        'kv_design_pct': base.get('kv_pct'),
+    }
+    return item
+
+
+def _perf_sort_key(item: dict) -> tuple[int, int]:
+    bucket = (item.get('bucket') or '').strip().lower()
+    m = re.fullmatch(r'(\d+)([km])', bucket)
+    b_tok = int(m.group(1)) * (1024 if m.group(2) == 'k' else 1024 * 1024) if m else (1 << 60)
+    try:
+        conc = int(float(item.get('Concurrency') or 0))
+    except (TypeError, ValueError):
+        conc = 0
+    return (b_tok, conc)
 
 
 def now():
@@ -279,6 +471,18 @@ def publish_artifacts(workspace, target, secrets):
             if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(source.resolve()):
                 continue
             suffix = path.suffix.lower()
+            if mode == 'perf' and path.name == 'benchmark_data.db':
+                try:
+                    from thvv.perf.scripts import gen_perf_dashboard
+                    rows = gen_perf_dashboard.load_rows(str(path))
+                    if rows:
+                        stats = gen_perf_dashboard.compute_stats(rows)
+                        dest = (target / mode / path.relative_to(source)).with_name('benchmark_stream_stats.json')
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding='utf-8')
+                except Exception:
+                    pass
+                continue
             if suffix not in {'.html', '.json', '.jsonl', '.csv', '.log', '.yaml', '.yml', '.txt', '.xlsx'}:
                 continue
             dest = target / mode / path.relative_to(source)
@@ -883,7 +1087,15 @@ def create_app(data_dir=None, run_jobs=True):
         for p in root.glob('**/all_eval_summary.json'):
             summaries.extend(json.loads(p.read_text(), parse_constant=lambda _: None).get('results', []))
         task['eval_results'] = summaries
-        task['perf_results'] = [json.loads(p.read_text(), parse_constant=lambda _: None) for p in root.glob('**/benchmark_summary.json')]
+        perf_results = []
+        for p in _iter_perf_summaries(root):
+            try:
+                perf = json.loads(p.read_text(), parse_constant=lambda _: None)
+            except (ValueError, OSError):
+                continue
+            perf_results.append(_enrich_perf_result(p, root, perf, task))
+        perf_results.sort(key=_perf_sort_key)
+        task['perf_results'] = perf_results
         if task['spec']['mode'] == 'consistency':
             task['interface_results'] = interface.summary(store, task_id)
         return task
@@ -1028,23 +1240,23 @@ def create_app(data_dir=None, run_jobs=True):
                     score = score * 100
                 eval_entries.append((model_name, r['dataset'], round(score, 2), source, now))
         perf_entries = []
-        for p in (folder / 'artifacts').glob('**/benchmark_summary.json'):
+        artifacts_root = folder / 'artifacts'
+        for p in _iter_perf_summaries(artifacts_root):
             try:
                 perf = json.loads(p.read_text(), parse_constant=lambda _: None)
             except (ValueError, OSError):
                 continue
-            concurrency = perf.get('Concurrency', '?')
-            bucket = task['spec']['options'].get('bucket', '?')
-            if task['spec']['options'].get('perf-command') == 'bench-all':
-                parts = p.relative_to(folder / 'artifacts').parts
-                for part in parts:
-                    if part.startswith('perf-') and not part.startswith('perf-report'):
-                        bucket = part.split('-')[1] if len(part.split('-')) > 1 else '?'
-                        break
+            enriched = _enrich_perf_result(p, artifacts_root, perf, task)
+            concurrency = enriched.get('Concurrency', '?')
+            bucket = enriched.get('bucket') or '?'
             scenario = f"{bucket}\u00b7\u5e76\u53d1{concurrency}"
+            sp = enriched.get('stream_percentiles') or {}
             for metric in PERF_METRICS:
-                if metric in perf and perf[metric] is not None:
-                    perf_entries.append((model_name, scenario, metric, round(float(perf[metric]), 4), source, now))
+                val = enriched.get(metric)
+                if val is None:
+                    val = sp.get(metric)
+                if val is not None:
+                    perf_entries.append((model_name, scenario, metric, round(float(val), 4), source, now))
         if not eval_entries and not perf_entries:
             raise HTTPException(409, '该任务无可导入的结果')
         with store.baseline_change(f'任务导入: {data.task_id[:8]}') as db:
