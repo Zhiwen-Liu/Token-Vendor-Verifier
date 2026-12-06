@@ -211,8 +211,11 @@
           <details class="th-advanced"><summary>按输入长度覆盖请求数（可选）</summary><div class="th-fields" id="th-bucket-numbers"></div><p class="th-note">留空沿用框架规则：并发 1 / 4 / 8 / 16 / 32 / 64 / 128，分别运行 20 / 40 / 60 / 80 / 120 / 200 / 400 次请求；其他并发为 100 次。</p></details>
         </div>
         <details class="th-advanced"><summary>高级设置</summary><div class="th-fields">
-          <label class="th-field">预热请求数<input id="th-warmup" data-native="WARMUP_NUM" type="number" min="0" step="1" placeholder="框架默认：4"></label>
-          <label class="th-field">Tokenizer 名称或路径<input id="th-tokenizer" data-native="TOKENIZER" type="text" placeholder="留空按框架规则选择"></label>
+          <label class="th-field">预热请求数<input id="th-warmup" data-native="WARMUP_NUM" type="number" min="0" step="1" placeholder="框架默认：8"></label>
+          <label class="th-field">预热 max_tokens<input id="th-warmup-max-tokens" data-native="WARMUP_MAX_TOKENS" type="number" min="0" step="1" placeholder="框架默认：1（只 prefill 不 decode）"></label>
+          <label class="th-field">准入判定标准模型名<input id="th-admission-model" data-native="ADMISSION_MODEL" type="text" placeholder="留空沿用模型名（如 glm-5.4 / deepseek-v4.1-flash）"></label>
+          <label class="th-field">分桶准入比例<input id="th-admission-ratio" data-native="ADMISSION_RATIO" type="text" placeholder="框架默认：0.6（60%）"></label>
+          <label class="th-field th-wide">Tokenizer 名称或路径<input id="th-tokenizer" data-native="TOKENIZER" type="text" placeholder="留空按框架规则选择"></label>
         </div><div class="th-rules"><p id="th-tokenizer-rule"></p><p>512k / 1m 档的默认 Tokenizer 为 zai-org/GLM-4.6；已有 DATASET_TOKENIZER 优先，其次为显式指定的 TOKENIZER。</p></div><details class="th-advanced"><summary>查看模型名与默认 Tokenizer 的对应规则</summary><div class="th-rules" id="th-tokenizer-rules"></div></details></details>
       </section>
       <section class="th-panel" aria-label="开始测试">

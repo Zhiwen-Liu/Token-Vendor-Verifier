@@ -15,7 +15,17 @@ from thvv.prepare_linux import runtime_env
 
 ROOT = Path(__file__).resolve().parents[1]
 BUCKETS = ['1k', '9k', '16k', '32k', '64k', '128k', '200k', '512k', '1m']
-PERF_ENV = {'buckets': 'BUCKETS', 'ladder': 'CONCURRENCY_LADDER', 'cooldown': 'BUCKET_COOLDOWN', 'success': 'SUCCESS_RATE_MIN', 'warmup': 'WARMUP_NUM', 'tokenizer': 'TOKENIZER'}
+PERF_ENV = {
+    'buckets': 'BUCKETS',
+    'ladder': 'CONCURRENCY_LADDER',
+    'cooldown': 'BUCKET_COOLDOWN',
+    'success': 'SUCCESS_RATE_MIN',
+    'warmup': 'WARMUP_NUM',
+    'warmup-max-tokens': 'WARMUP_MAX_TOKENS',
+    'tokenizer': 'TOKENIZER',
+    'admission-model': 'ADMISSION_MODEL',
+    'admission-ratio': 'ADMISSION_RATIO',
+}
 EVAL_FLAGS = {'limit': '--limit', 'repeats': '--repeats', 'batch': '--eval_batch_size', 'judge-model': '--judge_model', 'judge-url': '--judge_base_url', 'sandbox': '--sandbox', 'timeout': '--request_timeout'}
 
 
@@ -109,7 +119,7 @@ def engine_env(data_dir=None):
     env.pop('DATASET_DIR', None)
     env.pop('PYTHONPATH', None)
     env.pop('PYTHONHOME', None)
-    for key in ['API_URL', 'API_KEY', 'MODEL_NAME', 'TOKENHUB_URL', 'TOKENHUB_KEY', 'TOKENHUB_MODEL', 'PROVIDER', 'PROTOCOL', 'TOKENIZER', 'TEMPERATURE', 'DATASET_TOKENIZER', 'TPM_BUDGET', 'EVAL_DATASET_DIR', 'JUDGE_API_KEY', 'JUDGE_MODEL', 'JUDGE_BASE_URL', 'PROVIDER_OVERRIDE', 'datasets', *PERF_ENV.values(), *('N_' + b for b in BUCKETS)]:
+    for key in ['API_URL', 'API_KEY', 'MODEL_NAME', 'TOKENHUB_URL', 'TOKENHUB_KEY', 'TOKENHUB_MODEL', 'PROVIDER', 'PROTOCOL', 'TOKENIZER', 'TEMPERATURE', 'DATASET_TOKENIZER', 'TPM_BUDGET', 'WARMUP_TOKEN_BUDGET', 'TARGET_MODEL', 'CLIENT', 'EVAL_DATASET_DIR', 'JUDGE_API_KEY', 'JUDGE_MODEL', 'JUDGE_BASE_URL', 'PROVIDER_OVERRIDE', 'datasets', *PERF_ENV.values(), *('N_' + b for b in BUCKETS)]:
         env.pop(key, None)
     env['PATH'] = str(engine_python().parent) + os.pathsep + env.get('PATH', '')
     env['PYTHONUNBUFFERED'] = '1'
@@ -137,12 +147,18 @@ def normalize_spec(data):
     allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', *PERF_ENV, *EVAL_FLAGS, *('n-' + b for b in BUCKETS)}
     if options.keys() - allowed:
         raise ValueError('包含未支持的测试参数')
-    for key in ['number', 'parallel', 'limit', 'repeats', 'batch', 'timeout', 'warmup', 'cooldown', *('n-' + b for b in BUCKETS)]:
+    for key in ['number', 'parallel', 'limit', 'repeats', 'batch', 'timeout', 'warmup', 'warmup-max-tokens', 'cooldown', *('n-' + b for b in BUCKETS)]:
         if key in options:
-            if not options[key].isdigit() or int(options[key]) < (0 if key in ('warmup', 'cooldown') else 1):
+            if not options[key].isdigit() or int(options[key]) < (0 if key in ('warmup', 'warmup-max-tokens', 'cooldown') else 1):
                 raise ValueError(f'{key} 的数值无效')
     if 'success' in options and not 0 <= float(options['success']) <= 100:
         raise ValueError('成功率阈值须在 0–100 之间')
+    if 'admission-ratio' in options:
+        from thvv.perf.scripts.sla_eval import parse_admission_ratio
+        if parse_admission_ratio(options['admission-ratio']) is None:
+            raise ValueError('分桶准入比例无效，请填写 (0,1] 小数或 (0,100]% 百分数（如 0.6 或 60%）')
+    if 'admission-model' in options and any(ord(c) < 32 for c in options['admission-model']):
+        raise ValueError('准入判定模型名包含无效字符')
     if 'provider-name' in options and not re.fullmatch(r'[\w.-]+', options['provider-name']):
         raise ValueError('供应商名称仅支持文字、数字、点、连字符和下划线')
     if 'judge-url' in options:
@@ -233,6 +249,8 @@ def prepare_run(task, workspace, secrets):
         for key, name in PERF_ENV.items():
             if key in opts:
                 env[name] = opts[key]
+        if 'provider-name' in opts:
+            env['PROVIDER'] = opts['provider-name']
         for b in BUCKETS:
             if 'n-' + b in opts:
                 env['N_' + b] = opts['n-' + b]

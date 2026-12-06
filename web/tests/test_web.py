@@ -213,3 +213,28 @@ print('fixture completed sensitive-fixture-key',flush=True)
         assert c.get('/api/tasks/' + task['id'] + '/artifacts/%2e%2e/%2e%2e/state.sqlite').status_code == 404
         assert c.delete('/api/tasks/' + task['id']).status_code == 200
         assert not (tmp_path / 'tasks' / task['id']).exists()
+
+
+def test_upstream_perf_admission_options_and_baselines_api(client, tmp_path):
+    c, _ = client
+    perf_spec = engine.normalize_spec({
+        'object_id': 'obj1', 'model': 'ep-glm-5.4-prod', 'mode': 'perf', 'protocol': 'openai',
+        'options': {'bucket': '1k', 'admission-model': 'glm-5.4', 'admission-ratio': '65%', 'warmup-max-tokens': '1'},
+    })
+    cmd, env = engine.prepare_run({'object': {'url': 'http://localhost:9900/v1'}, 'spec': perf_spec}, tmp_path / 'work', {'api_key': ''})
+    assert env['ADMISSION_MODEL'] == 'glm-5.4'
+    assert env['ADMISSION_RATIO'] == '65%'
+    assert env['WARMUP_MAX_TOKENS'] == '1'
+    assert (tmp_path / 'work/perf/scripts/warmup_short.py').is_file()
+    with pytest.raises(ValueError, match='分桶准入比例'):
+        engine.normalize_spec({'object_id': 'obj1', 'model': 'm', 'mode': 'perf', 'protocol': 'openai', 'options': {'bucket': '1k', 'admission-ratio': '150%'}})
+
+    resp = c.get('/api/perf-baselines')
+    assert resp.status_code == 200
+    adm = resp.json()['admission_table']
+    assert adm['default_ratio'] == 0.6
+    model_names = [m['model'] for m in adm['models']]
+    assert 'glm-5.4' in model_names and 'deepseek-v4.1-flash' in model_names and len(model_names) == 7
+
+    eval_bl = c.get('/api/baselines').json()
+    assert 'glm-5.4' in eval_bl['models']

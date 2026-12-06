@@ -569,7 +569,7 @@ def create_app(data_dir=None, run_jobs=True):
     @app.get('/api/meta')
     def meta():
         datasets, excluded = engine.registry()
-        return {'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '6e7a150', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
+        return {'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '1e12ea1', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
 
     @app.get('/api/interface/catalog')
     def interface_catalog():
@@ -1064,13 +1064,30 @@ def create_app(data_dir=None, run_jobs=True):
             db.execute('DELETE FROM baselines WHERE dataset=?', (dataset,))
         return {'ok': True}
 
+    def _perf_admission_table():
+        try:
+            from thvv.perf.scripts import sla_eval
+        except Exception:
+            return None
+        bands = [{'key': k, 'label': lbl} for k, lbl in sla_eval._ADMISSION_BANDS]
+        models = []
+        for key in sla_eval._ADMISSION_KEYS:
+            table = sla_eval._ADMISSION_TABLES.get(key) or {}
+            entries = {}
+            for bk, _ in sla_eval._ADMISSION_BANDS:
+                vals = table.get(bk)
+                if vals:
+                    entries[bk] = {'tps_p50': vals[0], 'tps_p5': vals[1], 'ttft_p50_s': vals[2], 'ttft_p95_s': vals[3]}
+            models.append({'model': key, 'bands': entries})
+        return {'default_ratio': sla_eval.DEFAULT_ADMISSION_RATIO, 'bands': bands, 'models': models}
+
     @app.get('/api/perf-baselines')
     def list_perf_baselines():
         rows = store.rows('SELECT model,scenario,metric,value,source,updated FROM perf_baselines ORDER BY scenario,model,metric')
         scenarios = sorted(set(r['scenario'] for r in rows))
         models = sorted(set(r['model'] for r in rows))
         metrics = sorted(set(r['metric'] for r in rows))
-        return {'rows': rows, 'scenarios': scenarios, 'models': models, 'metrics': metrics}
+        return {'rows': rows, 'scenarios': scenarios, 'models': models, 'metrics': metrics, 'admission_table': _perf_admission_table()}
 
     @app.post('/api/perf-baselines', status_code=201)
     def upsert_perf_baseline(data: PerfBaselineEntry):
