@@ -772,6 +772,7 @@
     const b=e.target.closest('button');if(!b||b.disabled)return;q('#web-error').hidden=true;
     try{
       if(b.id==='web-logout'){await withButton(b,'正在退出…',async()=>{await api('/auth/logout','POST');leaveSession();});return;}
+      if(b.id==='web-back-to-top'){window.scrollTo({top:0,behavior:'smooth'});return;}
       if(b.id==='th-save-connection'){await withButton(b,'保存中…',saveConnection);return;}
       if(b.id==='th-new-object'){returnToTest=true;editConnection('');state.stage=1;render();return;}
       if(b.dataset.editObject){returnToTest=false;editConnection(b.dataset.editObject);q('#th-connection-name').focus();return;}
@@ -1135,5 +1136,7 @@
   setInterval(()=>{if(document.hidden||leavingSession)return;refreshSystemStats(state.stage===5);},1000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!leavingSession)loadTasks().catch(showError);});
   window.addEventListener('pageshow',event=>{if(event.persisted)window.location.reload();});
+  const backTopBtn=q('#web-back-to-top');
+  if(backTopBtn){const toggleBackTop=()=>{backTopBtn.hidden=window.scrollY<=300;};window.addEventListener('scroll',toggleBackTop,{passive:true});toggleBackTop();}
   init();
 })();

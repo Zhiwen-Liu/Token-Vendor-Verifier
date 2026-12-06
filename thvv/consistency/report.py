@@ -557,5 +557,5 @@ def render(directory, task):
             parts.append('<p class="scope">基础规则检查：平台 A '+badge(a.get('verdict','unknown'))+' · 平台 B '+badge(b.get('verdict','unknown'))+'</p>')
         parts.append(checks_table(a,b,comparison,paired)+'</details>')
         parts.append('<details class="evidence"><summary>查看原始请求与响应</summary><div class="evidence-grid">'+evidence(a,'平台 A')+(evidence(b,'平台 B') if paired else '')+'</div></details></div></article>')
-    parts.append('</section><p id="empty" hidden class="empty">没有匹配的用例。</p><footer>仅说明本次用例覆盖的行为；单次测试不代表全部能力或长期稳定性。报告根据已保存的检查和证据生成，查看不会调用模型，也不会修改历史结果。</footer></main><script>'+Path(__file__).with_name('report.js').read_text()+'</script></body></html>')
+    parts.append('</section><p id="empty" hidden class="empty">没有匹配的用例。</p><footer>仅说明本次用例覆盖的行为；单次测试不代表全部能力或长期稳定性。报告根据已保存的检查和证据生成，查看不会调用模型，也不会修改历史结果。</footer></main><button type="button" id="back-to-top" class="back-top" hidden aria-label="返回顶部">↑ 返回顶部</button><script>'+Path(__file__).with_name('report.js').read_text()+'</script></body></html>')
     return ''.join(parts)
