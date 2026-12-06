@@ -359,7 +359,10 @@ def capability(c,a):
     req=((a.get('evidence') or [{}])[0].get('request') or {})
     ids=[d['id'] for d in c.get('comparison',{}).get('differences',[])]
     if any('.error' in i for i in ids): return '错误响应'
-    for key,label in (('thinking','关闭思考（thinking）'),('stream_options','流式用量（stream_options）'),('logprobs','logprobs 输出'),('tools','工具调用')):
+    if 'thinking' in req:
+        t=req.get('thinking')
+        return '关闭思考（thinking）' if isinstance(t,dict) and t.get('type')=='disabled' else '开启思考（thinking）'
+    for key,label in (('stream_options','流式用量（stream_options）'),('logprobs','logprobs 输出'),('tools','工具调用')):
         if key in req: return label
     if 'usage' in name: return 'usage 字段结构'
     if 'choices' in name: return '响应结构字段'
@@ -374,14 +377,22 @@ def root_causes(rows):
         findings=finding_rows(a,b,comparison,True)
         if not findings: continue
         cap=capability(c,a)
-        group=groups.setdefault(cap,dict(label=cap,fields='',numbers=[],a=findings[0]['a'],b=findings[0]['b'],_fields=[],summaries=[]))
+        case_sev=comparison.get('severity')
+        if case_sev not in SEVERITY_RANK:
+            case_sev=next((f['severity'] for f in findings if f.get('severity') in SEVERITY_RANK), 'A')
+        group=groups.setdefault(cap,dict(label=cap,fields='',numbers=[],case_sevs=[],sev_counts={'A':0,'B':0,'C':0},severity=case_sev,a=findings[0]['a'],b=findings[0]['b'],_fields=[],summaries=[]))
         group['numbers'].append(number)
+        group['case_sevs'].append((number, case_sev))
+        group['sev_counts'][case_sev]=group['sev_counts'].get(case_sev,0)+1
+        if SEVERITY_RANK.get(case_sev,9) < SEVERITY_RANK.get(group['severity'],9):
+            group['severity']=case_sev
+            group['a'],group['b']=findings[0]['a'],findings[0]['b']
         group['_fields'].extend(i.split('.',1)[-1] for f in findings for i in f['ids'])
         group['summaries'].extend(f['summary'] for f in findings[:2])
     for g in groups.values():
         g['fields']='、'.join(dict.fromkeys(g.pop('_fields')))
         g['overview']=' '.join(dict.fromkeys(s for s in g.pop('summaries') if s))[:220]
-    return sorted(groups.values(),key=lambda g:-len(g['numbers']))
+    return sorted(groups.values(),key=lambda g:(SEVERITY_RANK.get(g['severity'],9),-len(g['numbers']),g['label']))
 
 
 def render(directory, task):
@@ -419,53 +430,81 @@ def render(directory, task):
     summary=('以 A 的实际行为为基准，比较 '+str(selected)+' 个用例：B 有 '+str(counts['consistent'])+' 个一致，'+str(counts['different'])+' 个不一致，'+str(counts['inconclusive']+counts['not_run'])+' 个无法判定或未执行。') if paired else '本次测试 '+str(selected)+' 个用例，'+str(counts['pass'])+' 个通过，'+str(counts['fail'])+' 个未通过。'
     if has_severity:
         summary+=' 其中不一致用例按最高等级分布：A 级严重 '+str(sev_counts['A'])+' 个，B 级建议对齐 '+str(sev_counts['B'])+' 个，C 级可忽略 '+str(sev_counts['C'])+' 个。'
-    parts=['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Vendor Verifier · '+title+'</title><style>',Path(__file__).with_name('report.css').read_text(),'</style></head><body><main id="report">']
-    parts.append('<header class="hero"><div class="eyebrow">TOKEN VENDOR VERIFIER</div><h1>'+title+'</h1><p>'+('以平台 A 的实际返回为基准，判断平台 B 的行为是否一致。' if paired else '查看每项测试的内容、实际表现和未通过原因。')+'</p><div class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time></div></header>')
-    parts.append('<div class="targets">')
-    for side,label in [('a','平台 A · 行为基准'),('b','平台 B · 与 A 比较')] if paired else [('a','测试平台')]:
-        t=targets.get(side,{})
-        parts.append('<section class="target"><div class="target-label"><span class="letter '+side+'">'+side.upper()+'</span>'+label+'</div><h2>'+esc(t.get('provider_name') or 'unknown')+'</h2><p>'+esc(t.get('model',''))+'</p><small>'+esc(t.get('name') or t.get('object_name') or '')+'</small><p class="endpoint">'+esc(t.get('url',''))+'</p>')
-        if not paired: parts.append('<div class="platform-total">功能检查通过 <strong>'+str(passes[side])+' / '+str(selected)+'</strong> 个用例</div>')
-        parts.append('</section>')
-    parts.append('</div><section class="report-summary"><h2>本次结果</h2><p>'+esc(summary)+'</p><div class="stats">')
-    for label,n,kind in stats: parts.append('<div class="stat '+kind+'"><strong>'+str(n)+'</strong><span>'+label+'</span></div>')
-    parts.append('</div>')
-    if has_severity:
-        parts.append('<div class="severity-strip" aria-label="不一致差异等级分布">'
-                     '<div class="sev-card sev-a"><strong>'+str(sev_counts['A'])+'</strong><span>A 级 · 严重（影响使用）</span><small>会阻断 SDK/Agent、功能异常、静默截断或严重计费偏差，须优先修复</small></div>'
-                     '<div class="sev-card sev-b"><strong>'+str(sev_counts['B'])+'</strong><span>B 级 · 建议对齐</span><small>不阻断主流程，但协议细节/错误码/统计字段有偏差，建议与基准对齐</small></div>'
-                     '<div class="sev-card sev-c"><strong>'+str(sev_counts['C'])+'</strong><span>C 级 · 可忽略</span><small>不影响正常使用，属元信息或等价表现形式差异，可忽略</small></div>'
-                     '</div>')
-    parts.append('</section>')
     causes=root_causes(rows) if paired else []
+    undecided=counts['inconclusive']+counts['not_run'] if paired else counts['unknown']+counts['not_run']
+    verdict=''; verdict_kind='pass'; headline=''
     if paired:
-        undecided=counts['inconclusive']+counts['not_run']
         if has_severity:
             if sev_counts['A']>0:
-                verdict='不准入'
-                reason='存在 '+str(sev_counts['A'])+' 个 A 级严重不一致用例（共 '+str(counts['different'])+' 个不一致，涉及 '+str(len(causes))+' 项能力：'+'、'.join(g['label'] for g in causes)+'），影响正常使用，须修复后再准入。'
+                verdict='不准入'; verdict_kind='fail'
+                headline=f"存在 {sev_counts['A']} 个必须修复的 A 级差异" + (f"、{sev_counts['B']} 个建议对齐的 B 级差异" if sev_counts['B'] else '') + (f"、{sev_counts['C']} 个可忽略的 C 级差异" if sev_counts['C'] else '') + '，须修复 A 级问题后再准入。'
             elif sev_counts['B']>0:
-                verdict='有条件准入（建议对齐）'
-                reason='无 A 级严重阻断项，但存在 '+str(sev_counts['B'])+' 个 B 级建议对齐差异（涉及 '+'、'.join(g['label'] for g in causes)+'），建议与基准口径对齐。'
+                verdict='有条件准入'; verdict_kind='warn'
+                headline=f"无 A 级阻断项；存在 {sev_counts['B']} 个建议对齐的 B 级差异" + (f"及 {sev_counts['C']} 个可忽略的 C 级差异" if sev_counts['C'] else '') + '。'
             else:
-                verdict='准入（含可忽略差异）'
-                reason='无 A/B 级差异，仅存在 '+str(sev_counts['C'])+' 个不影响正常使用的 C 级细节差异，可忽略。'
+                verdict='准入'; verdict_kind='pass'
+                headline=f"无 A/B 级问题，仅存在 {sev_counts['C']} 个不影响使用的 C 级细节差异，可直接忽略。"
         else:
             blocked=counts['different']>0
             verdict='不准入' if blocked else '待定' if undecided else '准入'
-            reason=('存在 '+str(counts['different'])+' 个与 A 不一致的用例，涉及 '+str(len(causes))+' 项能力：'+'、'.join(g['label'] for g in causes)+'。任何不一致均视为阻断项。') if blocked else ('没有不一致用例，但仍有 '+str(undecided)+' 个用例无法判定或未执行，需补测后再给结论。') if undecided else '全部 '+str(selected)+' 个用例与 A 一致。'
-        parts.append('<section class="report-summary"><h2>准入结论：'+esc(verdict)+'</h2><p>'+esc(reason)+'</p></section>')
+            verdict_kind='fail' if blocked else 'warn' if undecided else 'pass'
+            headline=(f"存在 {counts['different']} 个不一致用例（涉及 {len(causes)} 项能力），需确认修复。") if blocked else (f"尚有 {undecided} 个用例无法判定或未执行，需补测后给结论。") if undecided else f"全部 {selected} 个用例与平台 A 行为一致。"
+    else:
+        verdict=f"通过 {counts['pass']} / {selected}"
+        verdict_kind='pass' if counts['fail']==0 and undecided==0 else 'fail'
+        headline=f"共测试 {selected} 个用例：{counts['pass']} 通过、{counts['fail']} 未通过" + (f"、{undecided} 无法判定/未执行" if undecided else '') + '。'
+
+    parts=['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Vendor Verifier · '+title+'</title><style>',Path(__file__).with_name('report.css').read_text(),'</style></head><body><main id="report">']
+    verdict_badge=('<span class="verdict-pill '+verdict_kind+'">准入结论：'+esc(verdict)+'</span>') if paired else ('<span class="verdict-pill '+verdict_kind+'">'+esc(verdict)+'</span>')
+    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time></span></div>'+verdict_badge+'</div>')
+    parts.append('<div class="targets-compact">')
+    for side,label in [('a','基准'),('b','对比')] if paired else [('a','平台')]:
+        t=targets.get(side,{})
+        obj_name=t.get('name') or t.get('object_name') or ''
+        parts.append('<div class="target-compact"><span class="letter '+side+'">'+side.upper()+'</span><div class="target-info"><div class="target-main"><strong>'+esc(t.get('provider_name') or 'unknown')+'</strong><span class="target-model">'+esc(t.get('model',''))+'</span><span class="target-role">'+label+'</span></div><div class="target-sub">'+(esc(obj_name)+' · ' if obj_name else '')+'<span class="endpoint">'+esc(t.get('url',''))+'</span></div></div></div>')
+    parts.append('</div>')
+    parts.append('<div class="hero-metrics"><div class="kpi-bar">')
+    for label,n,kind in stats:
+        if kind=='inconclusive' and n==0: continue
+        parts.append('<span class="kpi '+kind+'"><span>'+label+'</span><strong>'+str(n)+'</strong></span>')
+    parts.append('</div>')
+    if has_severity:
+        parts.append('<div class="severity-strip" aria-label="不一致差异等级分布">'
+                     '<button type="button" class="sev-card sev-a" data-filter-sev="A"><strong>'+str(sev_counts['A'])+'</strong><span>A 级 · 严重（影响使用）</span><em>必须修复</em></button>'
+                     '<button type="button" class="sev-card sev-b" data-filter-sev="B"><strong>'+str(sev_counts['B'])+'</strong><span>B 级 · 建议对齐</span><em>建议对齐</em></button>'
+                     '<button type="button" class="sev-card sev-c" data-filter-sev="C"><strong>'+str(sev_counts['C'])+'</strong><span>C 级 · 可忽略</span><em>可忽略</em></button>'
+                     '</div>')
+    parts.append('</div><p class="hero-verdict">'+esc(headline)+'</p></header>')
     if causes:
-        parts.append('<section class="report-summary" id="blockers"><h2>差异归并（按能力）</h2><p class="scope">共 '+str(counts['different'])+' 个不一致用例，归并为 '+str(len(causes))+' 项能力。点击跳转到对应用例。</p><div class="blocker-list">')
-        for gi,g in enumerate(causes):
-            case_links=' '.join('<a class="blocker-case" href="#case-'+str(n).zfill(3)+'">#'+str(n).zfill(2)+'</a>' for n in g['numbers'])
-            parts.append('<div class="blocker-card" data-blocker="'+str(gi)+'">'
-                +'<div class="blocker-heading"><strong>'+esc(g['label'])+'</strong><span class="blocker-count">'+str(len(g['numbers']))+' 个用例</span></div>'
-                +'<p class="blocker-overview">'+esc(g['overview'])+'</p>'
-                +'<div class="blocker-ab"><div><span class="letter a">A</span> '+esc(short(g['a'],120))+'</div><div><span class="letter b">B</span> '+esc(short(g['b'],120))+'</div></div>'
-                +'<div class="blocker-cases">'+case_links+'</div>'
-                +'</div>')
-        parts.append('</div></section>')
+        tier_meta=[
+            ('A', '必须修复（A 级 · 阻断准入）', 'A 级 · 必须修复', '影响正常使用、阻断 SDK/Agent 或严重偏差，准入前须修复', False),
+            ('B', '建议对齐（B 级 · 非阻断）', 'B 级 · 建议对齐', '不阻断主流程，建议与基准平台对齐细节口径', False),
+            ('C', '可忽略（C 级 · 不影响使用）', 'C 级 · 可忽略', '属元信息或等价表现形式差异，可放心忽略', True),
+        ]
+        by_tier={'A':[],'B':[],'C':[]}
+        for g in causes:
+            by_tier.setdefault(g.get('severity','A'),[]).append(g)
+        parts.append('<section class="report-summary" id="blockers"><div class="blockers-head"><h2>差异归并（按能力与处置优先级）</h2><span class="scope">共 '+str(counts['different'])+' 个不一致用例 · '+str(len(causes))+' 项能力 · 点击编号跳转用例</span></div>')
+        card_idx=0
+        for lvl,tier_title,badge_text,tier_desc,collapsed in tier_meta:
+            items=by_tier.get(lvl) or []
+            if not items: continue
+            tier_cases=sum(len(g['numbers']) for g in items)
+            cards_html=[]
+            for g in items:
+                case_links=' '.join('<a class="blocker-case sev-'+csev.lower()+'" href="#case-'+str(n).zfill(3)+'">#'+str(n).zfill(2)+'</a>' for n,csev in g['case_sevs'])
+                cards_html.append('<div class="blocker-card sev-'+lvl.lower()+'" data-blocker="'+str(card_idx)+'" data-severity="'+lvl+'">'
+                    +'<div class="blocker-heading"><div class="blocker-title"><strong>'+esc(g['label'])+'</strong><span class="badge sev-'+lvl.lower()+'">'+badge_text+'</span></div><span class="blocker-count">'+str(len(g['numbers']))+' 个用例</span></div>'
+                    +'<p class="blocker-overview">'+esc(g['overview'])+'</p>'
+                    +'<div class="blocker-ab"><div><span class="letter a">A</span> '+esc(short(g['a'],120))+'</div><div><span class="letter b">B</span> '+esc(short(g['b'],120))+'</div></div>'
+                    +'<div class="blocker-cases">'+case_links+'</div>'
+                    +'</div>')
+                card_idx+=1
+            if collapsed:
+                parts.append('<details class="blocker-tier tier-c"><summary class="tier-head sev-c"><strong>'+tier_title+'</strong><span class="tier-count">'+str(len(items))+' 项能力 · '+str(tier_cases)+' 个用例</span><span class="tier-desc">'+tier_desc+'（点击展开）</span></summary><div class="blocker-list">'+''.join(cards_html)+'</div></details>')
+            else:
+                parts.append('<div class="blocker-tier tier-'+lvl.lower()+'"><div class="tier-head sev-'+lvl.lower()+'"><strong>'+tier_title+'</strong><span class="tier-count">'+str(len(items))+' 项能力 · '+str(tier_cases)+' 个用例</span><span class="tier-desc">'+tier_desc+'</span></div><div class="blocker-list">'+''.join(cards_html)+'</div></div>')
+        parts.append('</section>')
     if operation!='direct':
         parts.append('<p class="notice">这是历史任务，保留当时的判断，不重新判分。“一致”只表示原记录中的对照结果；基础规则检查保留在展开明细中。</p>')
     parts.append('<section class="toolbar"><input id="search" type="search" placeholder="搜索测试内容、差异或等级（如 A 级）" aria-label="搜索用例"><select id="status" aria-label="按结果筛选"><option value="">全部结果</option><option value="issues">只看差异与问题</option>')

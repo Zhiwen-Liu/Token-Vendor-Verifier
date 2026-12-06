@@ -124,3 +124,10 @@ def test_severity_levels_a_b_c_classification_and_report_rendering(tmp_path):
     assert 'A 级 · 严重（影响使用）' in html
     assert 'B 级 · 建议对齐' in html
     assert 'C 级 · 可忽略' in html
+    # Blockers are stratified by action priority: A (must fix) -> B (align) -> C (ignorable, collapsed)
+    pos_a = html.index('必须修复（A 级 · 阻断准入）')
+    pos_b = html.index('建议对齐（B 级 · 非阻断）')
+    pos_c = html.index('可忽略（C 级 · 不影响使用）')
+    assert pos_a < pos_b < pos_c
+    assert '<details class="blocker-tier tier-c">' in html
+    assert 'verdict-pill fail' in html and '准入结论：不准入' in html
