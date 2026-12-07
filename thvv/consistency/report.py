@@ -458,7 +458,7 @@ def render(directory, task):
                 headline=f"无 A 级阻断项；存在 {sev_counts['B']} 个建议对齐的 B 级差异" + (f"及 {sev_counts['C']} 个可忽略的 C 级差异" if sev_counts['C'] else '') + '。'
             else:
                 verdict='准入'; verdict_kind='pass'
-                headline=f"无 A/B 级问题，仅存在 {sev_counts['C']} 个不影响使用的 C 级细节差异，可直接忽略。"
+                headline=f"无 A/B 级问题，仅存在 {sev_counts['C']} 个不影响使用的 C 级差异（含元信息或平台 B 正向支持），可直接忽略。"
         else:
             blocked=counts['different']>0
             verdict='不准入' if blocked else '待定' if undecided else '准入'
@@ -498,7 +498,7 @@ def render(directory, task):
         tier_meta=[
             ('A', '必须修复（A 级 · 阻断准入）', 'A 级 · 必须修复', '影响正常使用、阻断 SDK/Agent 或严重偏差，准入前须修复', False),
             ('B', '建议对齐（B 级 · 非阻断）', 'B 级 · 建议对齐', '不阻断主流程，建议与基准平台对齐细节口径', False),
-            ('C', '可忽略（C 级 · 不影响使用）', 'C 级 · 可忽略', '属元信息或等价表现形式差异，可放心忽略', True),
+            ('C', '可忽略（C 级 · 不影响使用）', 'C 级 · 可忽略', '属元信息、等价表现形式或平台 B 正向支持的差异，不影响使用，可放心忽略', True),
         ]
         by_tier={'A':[],'B':[],'C':[]}
         for g in causes:

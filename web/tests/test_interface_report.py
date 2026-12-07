@@ -132,3 +132,73 @@ def test_severity_levels_a_b_c_classification_and_report_rendering(tmp_path):
     assert '<details class="blocker-tier tier-c">' in html
     assert 'verdict-pill fail' in html and '准入结论：不准入' in html
     assert 'id="export-html"' in html and '导出 HTML' in html
+
+
+def test_positive_superset_downgraded_to_c_and_negative_violation_stays_a(tmp_path):
+    """When official A fails/unsupported while third-party B passes, classify as C (not A); negative violations stay A."""
+    import httpx
+    from web.tests.test_interface import response
+    from thvv.consistency.catalog import normalize
+
+    # 1. A rejects responses__param_json_object with 400 (unsupported), B accepts 200 and returns valid JSON -> C-level (准入).
+    #    A strips </think> on responses__think_tag_literal, B preserves A<think>B</think>C -> C-level (准入).
+    s_superset = normalize(dict(
+        mode='consistency', object_id='a', model='kimi-k3.1-pro',
+        target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
+        case_ids=['responses__param_json_object', 'responses__think_tag_literal'],
+        options={'profile': 'kimi'},
+    ))
+    def a_limited(req):
+        body = json.loads(req.content)
+        fmt = ((body.get('text') or {}).get('format') or {}).get('type')
+        if fmt == 'json_object':
+            return httpx.Response(400, json={'error': {'type': 'invalid_request_error', 'message': 'unsupported type "json_object"'}})
+        return httpx.Response(200, json=response('responses', 'A<think>BC'))
+    def b_capable(req):
+        body = json.loads(req.content)
+        fmt = ((body.get('text') or {}).get('format') or {}).get('type')
+        if fmt == 'json_object':
+            return httpx.Response(200, json=response('responses', '{"ok":true}'))
+        return httpx.Response(200, json=response('responses', 'A<think>B</think>C'))
+
+    rep_c = asyncio.run(execute_pair(
+        s_superset, A, B, ('', ''), tmp_path / 'superset_ok',
+        (httpx.MockTransport(a_limited), httpx.MockTransport(b_capable)),
+    ))
+    by_id = {c['id']: c['comparison'] for c in rep_c['cases']}
+    assert by_id['responses__param_json_object']['severity'] == 'C'
+    assert by_id['responses__think_tag_literal']['severity'] == 'C'
+    assert rep_c['severity_counts'] == {'A': 0, 'B': 0, 'C': 2}
+    assert any('正向兼容' in (d.get('diagnosis') or '') for d in by_id['responses__param_json_object']['differences'])
+    html_c = render(tmp_path / 'superset_ok', {'id': 'superset-ok', 'object': A, 'target_b': B})
+    assert 'verdict-pill pass' in html_c and '准入结论：准入' in html_c
+
+    # 2. If A rejects with 400 and B silently accepts 200 BUT fails the JSON check -> B-level (建议对齐, neither A nor C).
+    def b_silent_fail(req):
+        return httpx.Response(200, json=response('responses', 'not-valid-json'))
+    s_json = normalize(dict(
+        mode='consistency', object_id='a', model='kimi-k3.1-pro',
+        target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
+        case_ids=['responses__param_json_object'],
+        options={'profile': 'kimi'},
+    ))
+    rep_b = asyncio.run(execute_pair(
+        s_json, A, B, ('', ''), tmp_path / 'superset_silent_fail',
+        (httpx.MockTransport(a_limited), httpx.MockTransport(b_silent_fail)),
+    ))
+    assert rep_b['cases'][0]['comparison']['severity'] == 'B'
+
+    # 3. Negative test (malformed tool_calls): A properly rejects 400 (valid=True), B wrongly accepts 200 (valid=False) -> stays A!
+    s_neg = normalize(dict(
+        mode='consistency', object_id='a', model='kimi-k3.1-pro',
+        target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
+        case_ids=['openai__kimi_toolcall_reject_malformed'],
+        options={'profile': 'kimi'},
+    ))
+    def b_accepts_malformed(req):
+        return httpx.Response(200, json=response('openai', 'OK'))
+    rep_neg = asyncio.run(execute_pair(
+        s_neg, A, B, ('', ''), tmp_path / 'neg_violation',
+        (transport('openai'), httpx.MockTransport(b_accepts_malformed)),
+    ))
+    assert rep_neg['cases'][0]['comparison']['severity'] == 'A'

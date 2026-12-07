@@ -557,7 +557,7 @@ def _responses_suite(extras=(), *, doc_prefix='Response API'):
             '通过 Responses API 传入 tools=[{"type":"web_search"}] 发起实时新闻检索，检查调用/引用证据与带来源链接的非空回答（不比较实时新闻措辞）。',
             'web_search', category='内置工具', group='advanced', protocol='responses',
             doc_ref=f'{doc_prefix} · tools=[{{"type":"web_search"}}]',
-            overrides={'max_output_tokens': 4000, 'tools': [{'type': 'web_search'}]},
+            overrides={'max_output_tokens': 8192, 'tools': [{'type': 'web_search'}]},
         ),
         case(
             'vlm_image_basic', '原生图片输入（input_image）',

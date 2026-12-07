@@ -21,7 +21,54 @@ _B_FIELDS = {
 _C_FIELDS = {'object', 'created', 'error.param'}
 
 
-def classify_difference(key, left, right, *, result_facts=None):
+def _step_positive_superset(key, reference_facts, result_facts):
+    """Return True if Platform A rejected a positive request (valid=False) while Platform B accepted it (valid=True)."""
+    if not (key.startswith('step') and '.' in key):
+        return False
+    step_prefix = key.split('.', 1)[0] + '.'
+    ref_h = (reference_facts or {}).get(step_prefix + 'handling')
+    res_h = (result_facts or {}).get(step_prefix + 'handling')
+    return (
+        isinstance(ref_h, dict) and isinstance(res_h, dict)
+        and ref_h.get('observed') == 'rejected' and not ref_h.get('valid')
+        and res_h.get('observed') == 'accepted' and bool(res_h.get('valid'))
+    )
+
+
+def _step_b_all_valid(key, result_facts):
+    """Return True if all checks recorded for Platform B on this step passed."""
+    if not (key.startswith('step') and '.' in key) or not result_facts:
+        return True
+    step_prefix = key.split('.', 1)[0] + '.'
+    step_facts = [f for k, f in result_facts.items() if k.startswith(step_prefix) and isinstance(f, dict)]
+    return bool(step_facts) and all(bool(f.get('valid')) for f in step_facts)
+
+
+def _positive_superset_diagnosis(key, left, right, *, reference_facts=None, result_facts=None):
+    field = key.split('.', 1)[1] if key.startswith('step') and '.' in key else key
+    left_valid = bool((left or {}).get('valid'))
+    right_valid = bool((right or {}).get('valid'))
+    if _step_positive_superset(key, reference_facts, result_facts):
+        b_step_ok = _step_b_all_valid(key, result_facts)
+        if field == 'handling':
+            if b_step_ok:
+                return '正向兼容：平台 A（基准）不支持并拒绝了本项请求，平台 B 正常接受并通过检查，不阻断准入'
+            return '平台 A 显式拒绝了本项请求，平台 B 虽接受请求但未通过本步功能检查，建议对齐拒绝行为或补齐功能支持'
+        if field in {'http', 'error', 'error.type', 'error.code', 'error.param'}:
+            if b_step_ok:
+                return '正向兼容：因平台 A 不支持而平台 B 正常支持产生的状态码/错误体伴随差异，不阻断准入'
+            return '平台 A 拒绝而平台 B 接受但未通过本步功能检查，产生状态码/错误体差异'
+    if not left_valid and right_valid:
+        if field == 'steps':
+            b_all_ok = bool(result_facts) and all(bool(f.get('valid')) for f in result_facts.values() if isinstance(f, dict))
+            if b_all_ok:
+                return '正向兼容：平台 A 未能走完全部步骤，平台 B 正常完成并通过所有检查，不阻断准入'
+            return '平台 A 未能走完全部步骤，平台 B 虽完成步骤但存在未通过检查项'
+        return '正向兼容：平台 A 未通过本项检查，平台 B 正常通过，不阻断准入'
+    return None
+
+
+def classify_difference(key, left, right, *, reference_facts=None, result_facts=None):
     """Classify a measured difference into A (severe/breaking), B (recommended to align), or C (ignorable)."""
     field = key.split('.', 1)[1] if key.startswith('step') and '.' in key else key
     left_valid = bool((left or {}).get('valid'))
@@ -30,6 +77,15 @@ def classify_difference(key, left, right, *, result_facts=None):
     right_obs = (right or {}).get('observed')
 
     if field in _C_FIELDS:
+        return 'C'
+    if _step_positive_superset(key, reference_facts, result_facts):
+        b_step_ok = _step_b_all_valid(key, result_facts)
+        if field in {'handling', 'http', 'error', 'error.type', 'error.code', 'error.param'}:
+            return 'C' if b_step_ok else 'B'
+    if not left_valid and right_valid:
+        if field == 'steps':
+            b_all_ok = bool(result_facts) and all(bool(f.get('valid')) for f in result_facts.values() if isinstance(f, dict))
+            return 'C' if b_all_ok else 'B'
         return 'C'
     if field in {'content_type', 'finish'}:
         return 'C' if (left_valid and right_valid) else 'A'
@@ -366,7 +422,15 @@ def evaluate(protocol, item, evidence):
                 elif isinstance(v, list):
                     for x in v:
                         yield from find_search(x)
-            traces = sorted(set(find_search(native)))
+            # Only inspect response output items (or exclude echoed request `tools`) so echoing
+            # `tools: [{"type": "web_search"}]` is not mistaken for an actual search trace.
+            if isinstance(native, dict) and isinstance(native.get('output'), list):
+                search_target = native['output']
+            elif isinstance(native, dict):
+                search_target = {k: v for k, v in native.items() if k != 'tools'}
+            else:
+                search_target = native
+            traces = sorted(set(find_search(search_target)))
             check(prefix + 'web_search_trace', '内置搜索调用 / 引用证据', '存在搜索调用或引用字段',
                   traces if traces else '未见结构化搜索调用或引用字段', bool(traces),
                   fact={'has_trace': bool(traces), 'trace_types': traces},
@@ -688,7 +752,17 @@ def compare(result, reference):
         else:
             same, diagnosis = _compare_fact(left['observed'], right['observed'])
         if not same:
-            severity = classify_difference(key, left, right, result_facts=result.get('facts'))
+            severity = classify_difference(
+                key, left, right,
+                reference_facts=reference.get('facts'),
+                result_facts=result.get('facts'),
+            )
+            if not diagnosis:
+                diagnosis = _positive_superset_diagnosis(
+                    key, left, right,
+                    reference_facts=reference.get('facts'),
+                    result_facts=result.get('facts'),
+                )
             diff_entry = dict(id=key, name=labels.get(key, key), severity=severity,
                               severity_label=SEVERITY_LABELS[severity], reference=left, candidate=right)
             if diagnosis:

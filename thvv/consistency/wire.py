@@ -494,7 +494,13 @@ def stream_result(protocol, raw):
             for key in ('id', 'model', 'created', 'object'):
                 if key in d: native[key] = d[key]
             choices = d.get('choices') or []
-            has_usage = isinstance(d.get('usage'), dict) and bool(d['usage'])
+            top_usage = d.get('usage') if isinstance(d.get('usage'), dict) else None
+            choice_usage = next(
+                (c.get('usage') for c in choices if isinstance(c, dict) and isinstance(c.get('usage'), dict)),
+                None,
+            )
+            chunk_usage = top_usage if top_usage else (choice_usage if choice_usage else top_usage)
+            has_usage = isinstance(chunk_usage, dict) and bool(chunk_usage)
             for choice in choices:
                 if choice.get('index', 0) != 0: continue
                 delta = choice.get('delta') or {}
@@ -531,8 +537,8 @@ def stream_result(protocol, raw):
                     f = c.get('function') or {}
                     entry['name'] += f.get('name') or ''
                     entry['arguments'] += f.get('arguments') or ''
-            if isinstance(d.get('usage'), dict):
-                usage = d['usage']
+            if isinstance(chunk_usage, dict):
+                usage = chunk_usage
                 if not choices or any(c.get('finish_reason') for c in choices): final_usage = True
         elif protocol == 'anthropic':
             terminal |= event == 'message_stop'

@@ -339,7 +339,7 @@ def test_responses_web_search_sends_exact_payload_and_ignores_live_wording(tmp_p
     item = next(c for c in catalog('deepseek', 'responses') if c['id'] == 'responses__web_search')
     body = request_body({'model': 'deepseek-v4.1-flash'}, item)
     assert body['tools'] == [{'type': 'web_search'}]
-    assert body['max_output_tokens'] == 4000
+    assert body['max_output_tokens'] == 8192
     assert body['input'][0]['content'][0]['type'] == 'input_text'
     assert 'DeepSeek' in body['input'][0]['content'][0]['text']
 
@@ -356,9 +356,20 @@ def test_responses_web_search_sends_exact_payload_and_ignores_live_wording(tmp_p
         ]
         return httpx.MockTransport(lambda r: httpx.Response(200, json=data))
     # Different live news wording between A and B still compares consistent when both execute web_search + return links.
-    rep = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path,
+    rep = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'both_ok',
                                    (make_search('新闻A https://a.example.com'), make_search('新闻B https://b.example.com'))))
     assert rep['counts'] == {'consistent': 1}
+
+    # Echoed request `tools: [{"type": "web_search"}]` without a search item in `output` must NOT count as a trace.
+    def make_echoed_tools_no_search():
+        data = response('responses', '没有搜索 https://fake.example.com')
+        data['tools'] = [{'type': 'web_search'}]
+        return httpx.MockTransport(lambda r: httpx.Response(200, json=data))
+    rep_echo = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'echo',
+                                        (make_search('新闻A https://a.example.com'), make_echoed_tools_no_search())))
+    assert rep_echo['counts'] == {'different': 1}
+    assert rep_echo['cases'][0]['platform_b']['facts']['step1.web_search_trace']['observed']['has_trace'] is False
+    assert rep_echo['cases'][0]['comparison']['severity'] == 'A'
 
 
 def test_vlm_multi_image_order_and_previous_response_id_binding(tmp_path):
@@ -1022,3 +1033,40 @@ def test_anthropic_url_normalization_404_fallback_and_explicit_override(tmp_path
                                           (transport('anthropic'), httpx.MockTransport(c_handler))))
     assert rep_custom['counts'] == {'consistent': 1}
     assert c_paths == ['/api/anthropic/v1/messages']
+
+
+def test_openai_stream_choices_nested_usage_matches_top_level_usage(tmp_path):
+    """Kimi official SSE emits usage under choices[0].usage; it must parse identically to top-level chunk.usage."""
+    from thvv.consistency.wire import MARKER
+    s = normalize(dict(mode='consistency', object_id='a', model='kimi-k3.1-pro',
+                       target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
+                       case_ids=['openai__stream_basic', 'openai__stream_include_usage'],
+                       options={'profile': 'kimi'}))
+    def make_sse(nested_usage: bool):
+        def handle(req):
+            chunks = [
+                {'id': 'cmpl-1', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'kimi-k3.1-pro',
+                 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': MARKER}, 'finish_reason': None}]},
+            ]
+            usage = {'prompt_tokens': 12, 'completion_tokens': 5, 'total_tokens': 17}
+            if nested_usage:
+                chunks.append({
+                    'id': 'cmpl-1', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'kimi-k3.1-pro',
+                    'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop', 'usage': usage}],
+                })
+            else:
+                chunks.append({
+                    'id': 'cmpl-1', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'kimi-k3.1-pro',
+                    'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}],
+                })
+                chunks.append({
+                    'id': 'cmpl-1', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'kimi-k3.1-pro',
+                    'choices': [], 'usage': usage,
+                })
+            body = ''.join(f'data: {json.dumps(c, ensure_ascii=False)}\n\n' for c in chunks) + 'data: [DONE]\n\n'
+            return httpx.Response(200, content=body.encode(), headers={'content-type': 'text/event-stream'})
+        return httpx.MockTransport(handle)
+
+    rep = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path, (make_sse(True), make_sse(False))))
+    assert rep['counts'] == {'consistent': 2}
+    assert all(c['platform_a']['verdict'] == 'pass' and c['platform_b']['verdict'] == 'pass' for c in rep['cases'])
