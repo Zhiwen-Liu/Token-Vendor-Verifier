@@ -44,10 +44,35 @@ def _step_b_all_valid(key, result_facts):
     return bool(step_facts) and all(bool(f.get('valid')) for f in step_facts)
 
 
+def _is_telemetry_superset(field, left_obs, right_obs):
+    """Return True if Platform B returns strictly richer telemetry than Platform A on a both-valid field."""
+    if not (isinstance(left_obs, dict) and isinstance(right_obs, dict)):
+        return False
+    if field == 'thinking_signature':
+        a_t, b_t = bool(left_obs.get('has_thinking')), bool(right_obs.get('has_thinking'))
+        a_s, b_s = bool(left_obs.get('has_signature')), bool(right_obs.get('has_signature'))
+        return b_t >= a_t and b_s >= a_s and (b_t > a_t or b_s > a_s)
+    if field == 'reasoning_item':
+        a_r, b_r = bool(left_obs.get('has_reasoning_item')), bool(right_obs.get('has_reasoning_item'))
+        a_v, b_v = bool(left_obs.get('reasoning_visible')), bool(right_obs.get('reasoning_visible'))
+        return b_r >= a_r and b_v >= a_v and (b_r > a_r or b_v > a_v)
+    if field == 'cache_fields':
+        keys = set(left_obs) | set(right_obs)
+        if not keys:
+            return False
+        present = lambda v: v in ('integer', 'number')
+        ge_all = all(present(right_obs.get(k)) >= present(left_obs.get(k)) for k in keys)
+        gt_any = any(present(right_obs.get(k)) and not present(left_obs.get(k)) for k in keys)
+        return ge_all and gt_any
+    return False
+
+
 def _positive_superset_diagnosis(key, left, right, *, reference_facts=None, result_facts=None):
     field = key.split('.', 1)[1] if key.startswith('step') and '.' in key else key
     left_valid = bool((left or {}).get('valid'))
     right_valid = bool((right or {}).get('valid'))
+    left_obs = (left or {}).get('observed')
+    right_obs = (right or {}).get('observed')
     if _step_positive_superset(key, reference_facts, result_facts):
         b_step_ok = _step_b_all_valid(key, result_facts)
         if field == 'handling':
@@ -65,6 +90,20 @@ def _positive_superset_diagnosis(key, left, right, *, reference_facts=None, resu
                 return '正向兼容：平台 A 未能走完全部步骤，平台 B 正常完成并通过所有检查，不阻断准入'
             return '平台 A 未能走完全部步骤，平台 B 虽完成步骤但存在未通过检查项'
         return '正向兼容：平台 A 未通过本项检查，平台 B 正常通过，不阻断准入'
+    if left_valid and right_valid:
+        if field == 'web_search_trace':
+            return '双方均返回了结构化搜索调用/引用证据，仅子类型字段命名不同，不影响使用'
+        if field == 'tool_name_128' or (field == 'tools' and isinstance(left_obs, dict) and 'called' in left_obs):
+            return '双方均满足工具调用要求，仅调用次数存在差异，不影响使用'
+        if _is_telemetry_superset(field, left_obs, right_obs):
+            labels = {
+                'thinking_signature': 'thinking/signature 字段',
+                'reasoning_item': '思考输出项与可见摘要',
+                'cache_fields': '缓存用量观测字段',
+            }
+            return f'正向兼容：平台 B 返回了更完整的{labels.get(field, "观测字段")}，不阻断准入'
+    if field.startswith('usage.') and isinstance(left_obs, dict) and left_obs.get('optional_in_stream'):
+        return 'OpenAI 规范下未传 stream_options.include_usage=true 时流式 usage 属可选字段；平台 A 默认返回而平台 B 未返回，建议对齐'
     return None
 
 
@@ -87,8 +126,17 @@ def classify_difference(key, left, right, *, reference_facts=None, result_facts=
             b_all_ok = bool(result_facts) and all(bool(f.get('valid')) for f in result_facts.values() if isinstance(f, dict))
             return 'C' if b_all_ok else 'B'
         return 'C'
+    if left_valid and right_valid:
+        if field in {'content_type', 'finish', 'web_search_trace', 'tool_name_128'}:
+            return 'C'
+        if field == 'tools' and isinstance(left_obs, dict) and 'called' in left_obs:
+            return 'C'
+        if _is_telemetry_superset(field, left_obs, right_obs):
+            return 'C'
     if field in {'content_type', 'finish'}:
-        return 'C' if (left_valid and right_valid) else 'A'
+        return 'A'
+    if field.startswith('usage.') and isinstance(left_obs, dict) and left_obs.get('optional_in_stream'):
+        return 'B'
     if field == 'input_token_stability':
         a_stable = isinstance(left_obs, dict) and bool(left_obs.get('stable'))
         b_stable = isinstance(right_obs, dict) and bool(right_obs.get('stable'))
@@ -336,11 +384,20 @@ def evaluate(protocol, item, evidence):
               fact={'valid': finish_ok} if kind in INPUT_TOKEN_PROBES else None,
               scope='输入 Token 探测用例仅校验是否正常完成，不因思考长度导致的 stop/length 差异误报' if kind in INPUT_TOKEN_PROBES else None)
         usage_keys = ('prompt_tokens', 'completion_tokens', 'total_tokens') if protocol == 'openai' else ('input_tokens', 'output_tokens')
+        optional_stream_usage = (
+            protocol == 'openai'
+            and bool(ev.get('stream'))
+            and not bool(((ev.get('request') or {}).get('stream_options') or {}).get('include_usage'))
+            and not bool(rules.get('usage_mode'))
+        )
         for key in usage_keys:
             value = at(observed['usage'], [key])
+            usage_fact = {'type': typename(value), 'non_negative': type(value) in (int, float) and value >= 0}
+            if optional_stream_usage:
+                usage_fact['optional_in_stream'] = True
             check(prefix + 'usage.' + key, '用量 ' + key, '非负整数', '（字段缺失）' if value is MISSING else value,
                   type(value) is int and value >= 0,
-                  fact={'type': typename(value), 'non_negative': type(value) in (int, float) and value >= 0})
+                  fact=usage_fact)
         eff_in = effective_input_tokens(protocol, observed['usage'])
         input_tokens_series.append(eff_in)
 
@@ -640,7 +697,11 @@ def evaluate(protocol, item, evidence):
                   fact={'preserved': exact_match, 'behavior': behavior, 'text': text},
                   scope='检验正文中的字面量 A<think>B</think>C 是否原样保留，不被网关/推理引擎的 <think> 解析器误劫持或剥离')
         elif kind == 'anthropic_system_cache':
-            check(prefix + 'text', '正文标记', 'OK', text, text == 'OK')
+            norm_ok = _norm_text(text)
+            ok_matched = norm_ok == 'ok'
+            check(prefix + 'text', '正文标记', 'OK', text, ok_matched,
+                  fact=norm_ok,
+                  scope='检查返回正文为 OK，忽略大小写及末尾标点差异')
             c_create = at(observed['usage'], ['cache_creation_input_tokens'])
             c_read = at(observed['usage'], ['cache_read_input_tokens'])
             cache_obs = {
@@ -650,9 +711,20 @@ def evaluate(protocol, item, evidence):
             check(prefix + 'cache_fields', '缓存用量字段（观测）', '记录缓存字段类型（不强制命中）',
                   cache_obs, True, fact=cache_obs,
                   scope='观测 usage 中 cache_creation_input_tokens / cache_read_input_tokens 字段存在性与类型，不比较具体数值')
+        elif kind == 'stream':
+            check(prefix + 'text', '正文标记', MARKER, text, text == MARKER)
+        elif kind == 'history':
+            i1, i2 = text.find('AX739516'), text.find('BY624810')
+            hist_ok = i1 != -1 and i2 != -1 and i1 < i2
+            check(prefix + 'text', '正文标记', 'AX739516|BY624810', text, hist_ok,
+                  fact='AX739516|BY624810' if hist_ok else _norm_text(text),
+                  scope='检查多轮记忆标记 AX739516 与 BY624810 按序出现，忽略分隔空格或标点差异')
         else:
-            expected = MARKER if kind == 'stream' else 'AX739516|BY624810' if kind == 'history' else 'OK'
-            check(prefix + 'text', '正文标记', expected, text, text == expected)
+            norm_ok = _norm_text(text)
+            ok_matched = norm_ok == 'ok'
+            check(prefix + 'text', '正文标记', 'OK', text, ok_matched,
+                  fact=norm_ok,
+                  scope='检查返回正文为 OK，忽略大小写及末尾标点差异')
 
         if kind == 'request_id':
             expected_req_id = rules.get('request_id', ev['request'].get('request_id'))

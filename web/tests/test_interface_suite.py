@@ -1070,3 +1070,58 @@ def test_openai_stream_choices_nested_usage_matches_top_level_usage(tmp_path):
     rep = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path, (make_sse(True), make_sse(False))))
     assert rep['counts'] == {'consistent': 2}
     assert all(c['platform_a']['verdict'] == 'pass' and c['platform_b']['verdict'] == 'pass' for c in rep['cases'])
+
+
+def test_tolerant_ok_history_anthropic_null_delta_usage_and_openai_reasoning_alias(tmp_path):
+    """Verify OK/history punctuation tolerance, Anthropic null delta usage merge, and OpenAI reasoning alias."""
+    from thvv.consistency.wire import normalize as wire_normalize, stream_result
+
+    # 1. OK. vs OK and spaced history markers compare consistent & pass; wrong text still fails as A.
+    s_txt = normalize(dict(
+        mode='consistency', object_id='a', model='kimi-k3.1-pro',
+        target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
+        case_ids=['openai__basic_chat', 'openai__basic_multi_turn'],
+        options={'profile': 'kimi'},
+    ))
+    def b_punct(req):
+        body = json.loads(req.content)
+        serialized = json.dumps(body, ensure_ascii=False)
+        text = 'AX739516 | BY624810.' if 'AX739516' in serialized else 'OK.'
+        return httpx.Response(200, json=response('openai', text))
+    rep_txt = asyncio.run(execute_pair(
+        s_txt, A, B, ('', ''), tmp_path / 'tolerant_txt',
+        (transport('openai'), httpx.MockTransport(b_punct)),
+    ))
+    assert rep_txt['counts'] == {'consistent': 2}
+    assert all(c['platform_b']['verdict'] == 'pass' for c in rep_txt['cases'])
+
+    # 2. Anthropic message_delta with input_tokens=null must NOT clobber message_start input_tokens.
+    anth_sse = (
+        'event: message_start\n'
+        'data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":25,"output_tokens":1}}}\n\n'
+        'event: content_block_delta\n'
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK"}}\n\n'
+        'event: message_delta\n'
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":null,"output_tokens":12}}\n\n'
+        'event: message_stop\n'
+        'data: {"type":"message_stop"}\n\n'
+    )
+    obs_anth = stream_result('anthropic', anth_sse)
+    assert obs_anth['usage']['input_tokens'] == 25
+    assert obs_anth['usage']['output_tokens'] == 12
+
+    # 3. OpenAI reasoning alias works in both non-stream normalize() and stream_result().
+    obs_nonstream = wire_normalize('openai', {
+        'id': 'c1', 'object': 'chat.completion', 'created': 1, 'model': 'm',
+        'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': '80', 'reasoning': 'step by step'}, 'finish_reason': 'stop'}],
+        'usage': {'prompt_tokens': 5, 'completion_tokens': 3, 'total_tokens': 8},
+    })
+    assert obs_nonstream['reasoning_visible'] is True and obs_nonstream['reasoning_text'] == 'step by step'
+
+    oai_sse = (
+        'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning":"thinking..."},"finish_reason":null}]}\n\n'
+        'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"80"},"finish_reason":"stop"}]}\n\n'
+        'data: [DONE]\n\n'
+    )
+    obs_stream = stream_result('openai', oai_sse)
+    assert obs_stream['reasoning_visible'] is True and obs_stream['reasoning_text'] == 'thinking...'

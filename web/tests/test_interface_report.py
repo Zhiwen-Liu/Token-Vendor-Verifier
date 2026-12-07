@@ -202,3 +202,91 @@ def test_positive_superset_downgraded_to_c_and_negative_violation_stays_a(tmp_pa
         (transport('openai'), httpx.MockTransport(b_accepts_malformed)),
     ))
     assert rep_neg['cases'][0]['comparison']['severity'] == 'A'
+
+
+def test_both_valid_variants_telemetry_supersets_and_optional_stream_usage(tmp_path):
+    """Audit fixes: both-valid variants -> C, richer B telemetry -> C (poorer -> B), optional stream usage -> B."""
+    from thvv.consistency.checks import classify_difference
+
+    # 1. Both-valid web_search_trace / tool_choice_required / tool_name_128 -> C-level (never A).
+    assert classify_difference(
+        'step1.web_search_trace',
+        {'observed': {'has_trace': True, 'trace_types': ['search', 'web_search_call']}, 'valid': True},
+        {'observed': {'has_trace': True, 'trace_types': ['annotations', 'web_search_call']}, 'valid': True},
+    ) == 'C'
+    assert classify_difference(
+        'step1.web_search_trace',
+        {'observed': {'has_trace': True, 'trace_types': ['web_search_call']}, 'valid': True},
+        {'observed': {'has_trace': False, 'trace_types': []}, 'valid': False},
+    ) == 'A'
+    assert classify_difference(
+        'step1.tools',
+        {'observed': {'called': True, 'count': 1}, 'valid': True},
+        {'observed': {'called': True, 'count': 2}, 'valid': True},
+    ) == 'C'
+    assert classify_difference(
+        'step1.tool_name_128',
+        {'observed': {'matched': True, 'lengths': [128]}, 'valid': True},
+        {'observed': {'matched': True, 'lengths': [128, 128]}, 'valid': True},
+    ) == 'C'
+
+    # 2. Both-valid telemetry superset: richer B -> C, poorer B -> B.
+    assert classify_difference(
+        'step1.thinking_signature',
+        {'observed': {'has_thinking': True, 'has_signature': False}, 'valid': True},
+        {'observed': {'has_thinking': True, 'has_signature': True}, 'valid': True},
+    ) == 'C'
+    assert classify_difference(
+        'step1.thinking_signature',
+        {'observed': {'has_thinking': True, 'has_signature': True}, 'valid': True},
+        {'observed': {'has_thinking': True, 'has_signature': False}, 'valid': True},
+    ) == 'B'
+    assert classify_difference(
+        'step1.reasoning_item',
+        {'observed': {'has_reasoning_item': True, 'reasoning_visible': False}, 'valid': True},
+        {'observed': {'has_reasoning_item': True, 'reasoning_visible': True}, 'valid': True},
+    ) == 'C'
+    assert classify_difference(
+        'step1.cache_fields',
+        {'observed': {'cache_creation_input_tokens': 'missing', 'cache_read_input_tokens': 'missing'}, 'valid': True},
+        {'observed': {'cache_creation_input_tokens': 'integer', 'cache_read_input_tokens': 'integer'}, 'valid': True},
+    ) == 'C'
+    assert classify_difference(
+        'step1.cache_fields',
+        {'observed': {'cache_creation_input_tokens': 'integer', 'cache_read_input_tokens': 'integer'}, 'valid': True},
+        {'observed': {'cache_creation_input_tokens': 'missing', 'cache_read_input_tokens': 'integer'}, 'valid': True},
+    ) == 'B'
+
+    # 3. OpenAI plain stream (no include_usage) missing usage on B -> B-level, while stream_include_usage stays A-level.
+    import httpx
+    from thvv.consistency.catalog import normalize
+    from thvv.consistency.wire import MARKER
+    s_stream = normalize(dict(
+        mode='consistency', object_id='a', model='kimi-k3.1-pro',
+        target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
+        case_ids=['openai__stream_basic', 'openai__stream_include_usage'],
+        options={'profile': 'kimi'},
+    ))
+    def make_sse(with_usage: bool):
+        def handle(req):
+            body = json.loads(req.content)
+            text = '1,2,3' if (body.get('stream_options') or {}).get('include_usage') else MARKER
+            chunks = [
+                {'id': 'c1', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'kimi-k3.1-pro',
+                 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': text}, 'finish_reason': None}]},
+                {'id': 'c1', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'kimi-k3.1-pro',
+                 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]},
+            ]
+            if with_usage:
+                chunks.append({'id': 'c1', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'kimi-k3.1-pro',
+                               'choices': [], 'usage': {'prompt_tokens': 10, 'completion_tokens': 4, 'total_tokens': 14}})
+            raw = ''.join(f'data: {json.dumps(c, ensure_ascii=False)}\n\n' for c in chunks) + 'data: [DONE]\n\n'
+            return httpx.Response(200, content=raw.encode(), headers={'content-type': 'text/event-stream'})
+        return httpx.MockTransport(handle)
+    rep_stream = asyncio.run(execute_pair(
+        s_stream, A, B, ('', ''), tmp_path / 'opt_stream_usage',
+        (make_sse(True), make_sse(False)),
+    ))
+    by_id = {c['id']: c['comparison'] for c in rep_stream['cases']}
+    assert by_id['openai__stream_basic']['severity'] == 'B'
+    assert by_id['openai__stream_include_usage']['severity'] == 'A'

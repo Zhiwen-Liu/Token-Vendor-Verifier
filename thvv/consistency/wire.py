@@ -327,6 +327,8 @@ def _clean_assistant_message(native):
     msg = {'role': raw.get('role') or 'assistant', 'content': raw.get('content')}
     if raw.get('reasoning_content') is not None:
         msg['reasoning_content'] = raw['reasoning_content']
+    elif isinstance(raw.get('reasoning'), str) and raw.get('reasoning'):
+        msg['reasoning'] = raw['reasoning']
     if raw.get('tool_calls'):
         msg['tool_calls'] = raw['tool_calls']
     return msg
@@ -453,7 +455,9 @@ def normalize(protocol, native):
     if protocol == 'openai':
         choice = (native.get('choices') or [{}])[0]
         message = choice.get('message') or {}
-        text, reasoning = message.get('content') or '', message.get('reasoning_content') or ''
+        text = message.get('content') or ''
+        raw_rc = message.get('reasoning_content')
+        reasoning = raw_rc if raw_rc is not None else (message.get('reasoning') if isinstance(message.get('reasoning'), str) else '')
         finish = choice.get('finish_reason')
         for c in message.get('tool_calls') or []:
             f = c.get('function') or {}
@@ -505,7 +509,8 @@ def stream_result(protocol, raw):
                 if choice.get('index', 0) != 0: continue
                 delta = choice.get('delta') or {}
                 chunk = delta.get('content') or ''
-                rchunk = delta.get('reasoning_content') or ''
+                raw_rc = delta.get('reasoning_content')
+                rchunk = raw_rc if isinstance(raw_rc, str) and raw_rc else (delta.get('reasoning') if isinstance(delta.get('reasoning'), str) else '')
                 text += chunk
                 reasoning += rchunk
                 fr = choice.get('finish_reason')
@@ -561,7 +566,8 @@ def stream_result(protocol, raw):
             if event == 'message_delta':
                 finish = (d.get('delta') or {}).get('stop_reason') or finish
                 if isinstance(d.get('usage'), dict):
-                    usage = {**(usage or {}), **d['usage']}; final_usage = True
+                    delta_usage = {k: v for k, v in d['usage'].items() if v is not None}
+                    usage = {**(usage or {}), **delta_usage}; final_usage = True
         else:
             if event in {'response.created', 'response.completed', 'response.incomplete', 'response.failed'}:
                 native = d.get('response') or {}
