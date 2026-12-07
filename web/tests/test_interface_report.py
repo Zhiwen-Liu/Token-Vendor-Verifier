@@ -131,3 +131,4 @@ def test_severity_levels_a_b_c_classification_and_report_rendering(tmp_path):
     assert pos_a < pos_b < pos_c
     assert '<details class="blocker-tier tier-c">' in html
     assert 'verdict-pill fail' in html and '准入结论：不准入' in html
+    assert 'id="export-pdf"' in html and '@media print' in html

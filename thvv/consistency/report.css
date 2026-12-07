@@ -30,3 +30,18 @@
 .back-top{position:fixed;right:22px;bottom:22px;z-index:80;width:40px;height:40px;padding:0;display:grid;place-items:center;border:1px solid #cbd7ea;border-radius:50%;background:#fffffff2;color:var(--blue);font:700 18px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 4px 16px #17233b1f;cursor:pointer;backdrop-filter:blur(6px)}
 .back-top:hover{background:#edf2ff;border-color:var(--blue)}
 .back-top:active{transform:translateY(1px)}
+.hero-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.export-pdf-btn{padding:6px 12px;border:1px solid #cbd7ea;border-radius:8px;background:#fff;color:var(--blue);font:600 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;cursor:pointer}
+.export-pdf-btn:hover{background:#edf2ff;border-color:var(--blue)}
+@media print{
+ @page{size:A4;margin:12mm 10mm}
+ *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}
+ body{background:#fff!important}
+ main{max-width:none;padding:0}
+ .toolbar,.back-top,.export-pdf-btn,.all-checks:not([open]),.evidence:not([open]){display:none!important}
+ .hero,.blocker-card,.case,.finding-row,.side-result{break-inside:avoid;page-break-inside:avoid;box-shadow:none!important}
+ .tier-head{break-after:avoid;page-break-after:avoid}
+ .blocker-list{grid-template-columns:1fr 1fr}
+ .case-list{gap:12px}
+ pre{max-height:none;overflow:visible}
+}

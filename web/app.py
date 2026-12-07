@@ -1119,7 +1119,7 @@ def create_app(data_dir=None, run_jobs=True):
             html = render(task_folder(task_id)/'artifacts/consistency', task)
         except (ValueError, KeyError, OSError, TypeError):
             raise HTTPException(409, '报告数据损坏或不完整，无法生成页面')
-        return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
+        return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
 
     @app.get('/api/tasks/{task_id}/artifacts/{name:path}')
     def artifact(task_id: str, name: str):
@@ -1128,7 +1128,7 @@ def create_app(data_dir=None, run_jobs=True):
         if not path.is_relative_to(root) or not path.is_file():
             raise HTTPException(404, '文件不存在')
         if path.suffix == '.html':
-            return Response(path.read_bytes(), media_type='text/html', headers={'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'"})
+            return Response(path.read_bytes(), media_type='text/html', headers={'Content-Security-Policy': "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'"})
         return FileResponse(path, filename=path.name)
 
     @app.delete('/api/tasks/{task_id}')
