@@ -106,8 +106,37 @@ def base_url(value):
     return urlunsplit((u.scheme, u.netloc, path, '', ''))
 
 
+def protocol_base_url(target, protocol):
+    if isinstance(target, dict):
+        if protocol == 'anthropic' and (target.get('anthropic_url') or '').strip():
+            return base_url(target['anthropic_url'])
+        return base_url(target['url'])
+    return base_url(target)
+
+
 def endpoint(url, protocol):
-    return base_url(url) + {'anthropic': '/messages', 'openai': '/chat/completions', 'responses': '/responses'}[protocol]
+    base = base_url(url)
+    if protocol == 'anthropic':
+        u = urlsplit(base)
+        if re.search(r'/anthropic$', u.path.rstrip('/'), flags=re.I):
+            return base + '/v1/messages'
+        return base + '/messages'
+    return base + {'openai': '/chat/completions', 'responses': '/responses'}[protocol]
+
+
+def anthropic_fallback_url(address):
+    """Derive .../anthropic/v1/messages fallback when .../v1/messages or .../messages returns 404."""
+    u = urlsplit(address)
+    path = u.path.rstrip('/')
+    if re.search(r'/anthropic(/|$)', path, flags=re.I):
+        return None
+    if re.search(r'/v1/messages$', path, flags=re.I):
+        alt = re.sub(r'/v1/messages$', '/anthropic/v1/messages', path, flags=re.I)
+    elif re.search(r'/messages$', path, flags=re.I):
+        alt = re.sub(r'/messages$', '/anthropic/v1/messages', path, flags=re.I)
+    else:
+        return None
+    return urlunsplit((u.scheme, u.netloc, alt, u.query, u.fragment))
 
 
 def engine_python():
@@ -231,7 +260,7 @@ def prepare_run(task, workspace, secrets):
     # No .env is copied: the selected endpoint must not be overridden by a global .env.
     env = engine_env()
     spec, obj = task['spec'], task['object']
-    env.update(API_URL=endpoint(obj['url'], spec['protocol']), MODEL_NAME=spec['model'], API_KEY=secrets.get('api_key', ''), PROTOCOL=spec['protocol'])
+    env.update(API_URL=endpoint(protocol_base_url(obj, spec['protocol']), spec['protocol']), MODEL_NAME=spec['model'], API_KEY=secrets.get('api_key', ''), PROTOCOL=spec['protocol'])
     opts = spec['options']
     if spec['mode'] == 'eval':
         env['API_URL'] = obj['url']

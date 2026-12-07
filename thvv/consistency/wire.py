@@ -3,8 +3,10 @@ import asyncio
 import base64
 from copy import deepcopy
 import json
+import re
 import struct
 import time
+from urllib.parse import urlsplit, urlunsplit
 import zlib
 
 import httpx
@@ -578,34 +580,73 @@ def stream_result(protocol, raw):
                 final_usage=final_usage, tool_finish_chunk=tool_finish_chunk)
 
 
-async def capture(url, key, protocol, body, timeout, transport=None):
-    started = time.monotonic()
+def endpoint_url(url, protocol):
+    base = url.rstrip('/')
+    if protocol == 'anthropic':
+        u = urlsplit(base)
+        path = re.sub(r'/messages$', '', u.path.rstrip('/'), flags=re.I)
+        if re.search(r'/anthropic$', path, flags=re.I):
+            path = path + '/v1/messages'
+        else:
+            path = path + '/messages'
+        return urlunsplit((u.scheme, u.netloc, path, u.query, u.fragment))
+    return base + PATHS[protocol]
+
+
+def anthropic_fallback_url(address):
+    u = urlsplit(address)
+    path = u.path.rstrip('/')
+    if re.search(r'/anthropic(/|$)', path, flags=re.I):
+        return None
+    if re.search(r'/v1/messages$', path, flags=re.I):
+        alt = re.sub(r'/v1/messages$', '/anthropic/v1/messages', path, flags=re.I)
+    elif re.search(r'/messages$', path, flags=re.I):
+        alt = re.sub(r'/messages$', '/anthropic/v1/messages', path, flags=re.I)
+    else:
+        return None
+    return urlunsplit((u.scheme, u.netloc, alt, u.query, u.fragment))
+
+
+async def capture(url, key, protocol, body, timeout, transport=None, *, allow_anthropic_fallback=True):
     headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream' if body.get('stream') is True else 'application/json'}
     if protocol == 'anthropic': headers['anthropic-version'] = '2023-06-01'
     if key: headers['x-api-key' if protocol == 'anthropic' else 'Authorization'] = key if protocol == 'anthropic' else 'Bearer ' + key
-    result = dict(request=body, url=url.rstrip('/') + PATHS[protocol], status=None, complete=False,
-                  wire_complete=False, stream=False, raw='', observed=None, error='')
-    raw = bytearray()
-    try:
-        async with asyncio.timeout(timeout):
-            async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False, transport=transport) as client:
-                async with client.stream('POST', result['url'], headers=headers, json=body) as response:
-                    result['status'] = response.status_code
-                    result['stream'] = response.headers.get('content-type', '').split(';')[0].strip().lower() == 'text/event-stream'
-                    async for chunk in response.aiter_bytes():
-                        if len(raw) + len(chunk) > 4 * 1024 * 1024:
-                            raise ValueError('响应超过 4 MiB，本次记录不完整')
-                        raw.extend(chunk)
-                    result['wire_complete'] = True
-        result['raw'] = raw.decode('utf-8')
-        observed = stream_result(protocol, result['raw']) if result['stream'] else normalize(protocol, json_value(result['raw']))
-        result['observed'] = observed
-        result['complete'] = not result['stream'] or observed['terminal']
-        if not result['complete']: result['error'] = '流式响应缺少终止事件'
-    except (TimeoutError, httpx.TimeoutException):
-        result['error'] = '请求超过总超时，记录不完整'
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
-        result['error'] = str(exc) or type(exc).__name__
-    if not result['raw']: result['raw'] = bytes(raw).decode('utf-8', errors='replace')
-    result['elapsed_ms'] = round((time.monotonic() - started) * 1000)
-    return result
+
+    async def _send(target_url):
+        started = time.monotonic()
+        result = dict(request=body, url=target_url, status=None, complete=False,
+                      wire_complete=False, stream=False, raw='', observed=None, error='')
+        raw = bytearray()
+        try:
+            async with asyncio.timeout(timeout):
+                async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False, transport=transport) as client:
+                    async with client.stream('POST', result['url'], headers=headers, json=body) as response:
+                        result['status'] = response.status_code
+                        result['stream'] = response.headers.get('content-type', '').split(';')[0].strip().lower() == 'text/event-stream'
+                        async for chunk in response.aiter_bytes():
+                            if len(raw) + len(chunk) > 4 * 1024 * 1024:
+                                raise ValueError('响应超过 4 MiB，本次记录不完整')
+                            raw.extend(chunk)
+                        result['wire_complete'] = True
+            result['raw'] = raw.decode('utf-8')
+            observed = stream_result(protocol, result['raw']) if result['stream'] else normalize(protocol, json_value(result['raw']))
+            result['observed'] = observed
+            result['complete'] = not result['stream'] or observed['terminal']
+            if not result['complete']: result['error'] = '流式响应缺少终止事件'
+        except (TimeoutError, httpx.TimeoutException):
+            result['error'] = '请求超过总超时，记录不完整'
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            result['error'] = str(exc) or type(exc).__name__
+        if not result['raw']: result['raw'] = bytes(raw).decode('utf-8', errors='replace')
+        result['elapsed_ms'] = round((time.monotonic() - started) * 1000)
+        return result
+
+    primary = endpoint_url(url, protocol)
+    first = await _send(primary)
+    if protocol == 'anthropic' and allow_anthropic_fallback and first['status'] == 404:
+        fallback = anthropic_fallback_url(primary)
+        if fallback:
+            alt = await _send(fallback)
+            if alt['status'] is not None and alt['status'] != 404:
+                return alt
+    return first

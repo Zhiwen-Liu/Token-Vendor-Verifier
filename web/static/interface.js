@@ -34,7 +34,7 @@ window.TVVInterface = function({root, api, esc, legacyProtocol, objects, objects
     }
     q('#interface-target-b').disabled=!!pinned;setDropdown('interface-target-b',targetId);
     const selected=rows.find(o=>o.id===targetId);
-    q('#interface-target-b-note').textContent=selected?selected.url+(pinned?' · 重放沿用原任务端点和密钥':''):'没有可选对象时，先到“测试对象”页新增。';
+    q('#interface-target-b-note').textContent=selected?selected.url+(selected.anthropic_url?' · Anthropic：'+selected.anthropic_url:'')+(pinned?' · 重放沿用原任务端点和密钥':''):'没有可选对象时，先到“测试对象”页新增。';
   }
   function paramsSummary(c){
     const params=c.summary_params||{};

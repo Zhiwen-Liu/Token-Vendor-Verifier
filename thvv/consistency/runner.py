@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sys
 
@@ -39,6 +40,7 @@ async def execute(spec, url, key, output, reference=None, transport=None):
                   status='running', reference=reference.get('identity') if reference else None)
     references = {c['id']: c for c in (reference or {}).get('cases', [])}
     cache = {}
+    resolved_anthropic = {'url': None}
     def persist():
         report['counts'] = dict(Counter(c.get('comparison', {}).get('status', c['verdict']) for c in report['cases']))
         if spec['options']['operation'] == 'compare':
@@ -61,7 +63,10 @@ async def execute(spec, url, key, output, reference=None, transport=None):
             for step in range(0 if cached else item['steps']):
                 report['requests_sent'] += 1
                 persist()
-                ev = await capture(url, key, protocol, body, int(spec['options']['timeout']), transport)
+                req_url = (resolved_anthropic['url'] or url) if protocol == 'anthropic' else url
+                ev = await capture(req_url, key, protocol, body, int(spec['options']['timeout']), transport)
+                if protocol == 'anthropic' and resolved_anthropic['url'] is None and ev.get('status') not in (None, 404) and ev.get('url'):
+                    resolved_anthropic['url'] = re.sub(r'/messages$', '', ev['url'], flags=re.I)
                 row['evidence'].append(ev)
                 save(output / (item['id']+'.json'), row, key)
                 if step + 1 < item['steps']:
@@ -101,6 +106,8 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
                   created=datetime.now(timezone.utc).isoformat(), operation='direct', profile=selected['profile'],
                   targets=targets, cases=[], requests_sent=0, planned_requests=selected['requests_max'], status='running')
     cache = {'a':{},'b':{}}
+    resolved_anthropic = {'a': (target_a.get('anthropic_url') or '').strip() or None,
+                          'b': (target_b.get('anthropic_url') or '').strip() or None}
     def compact(row):
         return {**row, **{side: {k: v for k, v in row[side].items() if k != 'evidence'} for side in ('platform_a', 'platform_b')}}
     def persist():
@@ -121,7 +128,10 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
         try:
             for step in range(item['steps']):
                 report['requests_sent'] += 1; persist()
-                ev = await capture(target['url'], key, item['protocol'], body, int(spec['options']['timeout']), transport)
+                req_url = (resolved_anthropic[side] or target['url']) if item['protocol'] == 'anthropic' else target['url']
+                ev = await capture(req_url, key, item['protocol'], body, int(spec['options']['timeout']), transport)
+                if item['protocol'] == 'anthropic' and resolved_anthropic[side] is None and ev.get('status') not in (None, 404) and ev.get('url'):
+                    resolved_anthropic[side] = re.sub(r'/messages$', '', ev['url'], flags=re.I)
                 row['evidence'].append(ev)
                 save(output/(item['id']+'.'+side+'.json'), row, keys)
                 if step + 1 < item['steps']:

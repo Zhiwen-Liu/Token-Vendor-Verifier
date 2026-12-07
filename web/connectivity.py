@@ -4,11 +4,10 @@ import time
 
 import httpx
 
-from .engine import endpoint
+from .engine import anthropic_fallback_url, endpoint
 
 
-def check(url, model, protocol, key=''):
-    address = endpoint(url, protocol)
+def _probe(address, model, protocol, key=''):
     headers = {'Content-Type': 'application/json'}
     if protocol == 'anthropic':
         headers['anthropic-version'] = '2023-06-01'
@@ -58,4 +57,18 @@ def check(url, model, protocol, key=''):
     if key:
         result['message'] = result['message'].replace(key, '[REDACTED]').replace(json.dumps(key)[1:-1], '[REDACTED]')
     result['elapsed_ms'] = round((time.monotonic() - started) * 1000)
+    return result
+
+
+def check(url, model, protocol, key=''):
+    address = endpoint(url, protocol)
+    result = _probe(address, model, protocol, key)
+    if protocol == 'anthropic' and result.get('http_status') == 404:
+        fallback = anthropic_fallback_url(address)
+        if fallback:
+            alt = _probe(fallback, model, protocol, key)
+            if alt.get('http_status') is not None and alt.get('http_status') != 404:
+                if alt.get('ready'):
+                    alt['message'] = alt['message'] + '（已自动兼容 /anthropic/v1/messages）'
+                return alt
     return result

@@ -975,3 +975,50 @@ def test_kimi_k3_preflight_cases_verify_stop_isolation_dynamic_tools_and_128_nam
                                       (transport('openai'), transport('openai'))))
     assert rep_rf['counts'] == {'consistent': 3}
     assert all(c['platform_a']['verdict'] == 'pass' and c['platform_b']['verdict'] == 'pass' for c in rep_rf['cases'])
+
+
+def test_anthropic_url_normalization_404_fallback_and_explicit_override(tmp_path):
+    from web import engine
+
+    assert engine.endpoint('https://api.example.com/anthropic', 'anthropic') == 'https://api.example.com/anthropic/v1/messages'
+    assert engine.endpoint('https://api.example.com/anthropic/v1', 'anthropic') == 'https://api.example.com/anthropic/v1/messages'
+    assert engine.endpoint('https://api.example.com/anthropic/v1/messages', 'anthropic') == 'https://api.example.com/anthropic/v1/messages'
+    assert engine.anthropic_fallback_url('https://api.example.com/v1/messages') == 'https://api.example.com/anthropic/v1/messages'
+    assert engine.anthropic_fallback_url('https://api.example.com/messages') == 'https://api.example.com/anthropic/v1/messages'
+    assert engine.anthropic_fallback_url('https://api.example.com/anthropic/v1/messages') is None
+
+    # 1. Auto-fallback from /v1/messages (404) -> /anthropic/v1/messages (200), cached for subsequent cases.
+    b_paths = []
+    def b_handler(req):
+        b_paths.append(req.url.path)
+        if req.url.path == '/v1/messages':
+            return httpx.Response(404, json={'error': {'type': 'not_found', 'message': 'use /anthropic/v1/messages'}})
+        assert req.url.path == '/anthropic/v1/messages'
+        body = json.loads(req.content)
+        serialized = json.dumps(body, ensure_ascii=False)
+        text = 'AX739516|BY624810' if 'AX739516' in serialized else 'OK'
+        return httpx.Response(200, json=response('anthropic', text))
+
+    s = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
+                       target_b=dict(object_id='b', model='glm-5.4'),
+                       case_ids=['anthropic__basic_chat', 'anthropic__basic_multi_turn'],
+                       options={'profile': 'zhipu'}))
+    rep = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'anth_fb',
+                                   (transport('anthropic'), httpx.MockTransport(b_handler))))
+    assert rep['counts'] == {'consistent': 2}
+    # Case 1 probes /v1/messages -> 404 -> falls back to /anthropic/v1/messages; Case 2 hits /anthropic/v1/messages directly.
+    assert b_paths == ['/v1/messages', '/anthropic/v1/messages', '/anthropic/v1/messages']
+
+    # 2. Explicit anthropic_url on target bypasses /v1/messages completely (e.g. Zhipu /api/paas/v4 vs /api/anthropic/v1).
+    c_paths = []
+    def c_handler(req):
+        c_paths.append(req.url.path)
+        return httpx.Response(200, json=response('anthropic', 'OK'))
+    target_custom = {**B, 'url': 'https://vendor.example/api/paas/v4', 'anthropic_url': 'https://vendor.example/api/anthropic'}
+    s_one = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
+                           target_b=dict(object_id='b', model='glm-5.4'),
+                           case_ids=['anthropic__basic_chat'], options={'profile': 'zhipu'}))
+    rep_custom = asyncio.run(execute_pair(s_one, A, target_custom, ('', ''), tmp_path / 'anth_custom',
+                                          (transport('anthropic'), httpx.MockTransport(c_handler))))
+    assert rep_custom['counts'] == {'consistent': 1}
+    assert c_paths == ['/api/anthropic/v1/messages']

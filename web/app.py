@@ -244,6 +244,7 @@ class ObjectInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     name: str = Field(min_length=1, max_length=200)
     url: str = Field(min_length=1, max_length=2000)
+    anthropic_url: str = Field(default='', max_length=2000)
     api_key: str | None = Field(default=None, max_length=8192)
 
 
@@ -356,12 +357,16 @@ class Store:
         self.db.executescript('''
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS console_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,url TEXT NOT NULL,secret TEXT NOT NULL,updated TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,url TEXT NOT NULL,secret TEXT NOT NULL,updated TEXT NOT NULL,anthropic_url TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,payload TEXT NOT NULL,secrets TEXT NOT NULL,status TEXT NOT NULL,created TEXT NOT NULL,started TEXT,finished TEXT,error TEXT,exit_code INTEGER);
         CREATE TABLE IF NOT EXISTS baselines(model TEXT NOT NULL,dataset TEXT NOT NULL,score REAL NOT NULL,source TEXT NOT NULL DEFAULT 'manual',updated TEXT NOT NULL,PRIMARY KEY(model,dataset));
         CREATE TABLE IF NOT EXISTS perf_baselines(model TEXT NOT NULL,scenario TEXT NOT NULL,metric TEXT NOT NULL,value REAL NOT NULL,source TEXT NOT NULL DEFAULT 'manual',updated TEXT NOT NULL,PRIMARY KEY(model,scenario,metric));
         CREATE TABLE IF NOT EXISTS baseline_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,label TEXT NOT NULL,eval_data TEXT NOT NULL DEFAULT '[]',perf_data TEXT NOT NULL DEFAULT '[]');
         ''')
+        obj_cols = {r['name'] for r in self.db.execute('PRAGMA table_info(objects)').fetchall()}
+        if 'anthropic_url' not in obj_cols:
+            self.db.execute("ALTER TABLE objects ADD COLUMN anthropic_url TEXT NOT NULL DEFAULT ''")
+            self.db.commit()
         os.chmod(self.directory / 'state.sqlite', 0o600)
 
     def execute(self, sql, params=()):
@@ -802,13 +807,14 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.get('/api/objects')
     def objects():
-        return [{**{k: row[k] for k in ('id', 'name', 'url', 'updated')}, 'has_api_key': bool(store.decrypt(row['secret']).get('api_key'))} for row in store.rows('SELECT * FROM objects ORDER BY updated DESC')]
+        return [{**{k: row[k] for k in ('id', 'name', 'url', 'anthropic_url', 'updated')}, 'has_api_key': bool(store.decrypt(row['secret']).get('api_key'))} for row in store.rows('SELECT * FROM objects ORDER BY updated DESC')]
 
     def put_object(data, object_id=None):
         name = data.name.strip()
         if not name:
             raise ValueError('请填写对象名称')
         url = engine.base_url(data.url)
+        anthropic_url = engine.base_url(data.anthropic_url) if data.anthropic_url and data.anthropic_url.strip() else ''
         old = store.rows('SELECT * FROM objects WHERE id=?', (object_id,)) if object_id else []
         if object_id and not old:
             raise HTTPException(404, '测试对象不存在')
@@ -817,7 +823,7 @@ def create_app(data_dir=None, run_jobs=True):
             raise ValueError('密钥不能包含换行或控制字符')
         object_id = object_id or uuid.uuid4().hex
         try:
-            store.execute('INSERT INTO objects VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,secret=excluded.secret,updated=excluded.updated', (object_id, name, url, store.encrypt({'api_key': key}), now()))
+            store.execute('INSERT INTO objects(id,name,url,secret,updated,anthropic_url) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,secret=excluded.secret,updated=excluded.updated,anthropic_url=excluded.anthropic_url', (object_id, name, url, store.encrypt({'api_key': key}), now(), anthropic_url))
         except sqlite3.IntegrityError:
             raise HTTPException(409, '对象名称已存在') from None
         return next(o for o in objects() if o['id'] == object_id)
@@ -845,7 +851,11 @@ def create_app(data_dir=None, run_jobs=True):
         rows = store.rows('SELECT * FROM objects WHERE id=?', (object_id,))
         if not rows:
             raise ValueError('请选择已保存的测试对象')
-        return {k: rows[0][k] for k in ('id', 'name', 'url')}, store.decrypt(rows[0]['secret'])
+        row = rows[0]
+        obj = {'id': row['id'], 'name': row['name'], 'url': row['url']}
+        if row['anthropic_url']:
+            obj['anthropic_url'] = row['anthropic_url']
+        return obj, store.decrypt(row['secret'])
 
     @app.post('/api/connectivity')
     def check_connection(data: ConnectionCheckInput):
@@ -853,7 +863,7 @@ def create_app(data_dir=None, run_jobs=True):
         if not model or any(ord(c) < 32 for c in model):
             raise ValueError('请填写有效模型名称')
         obj, secrets = resolve_object(data.object_id, data.replay_id, data.side)
-        return connectivity.check(obj['url'], model, data.protocol, secrets.get('api_key', ''))
+        return connectivity.check(engine.protocol_base_url(obj, data.protocol), model, data.protocol, secrets.get('api_key', ''))
 
     def judge_check(options, key):
         if not key or not key.strip():
@@ -957,7 +967,7 @@ def create_app(data_dir=None, run_jobs=True):
                 targets.append(('平台 B', target_b, spec['target_b']['model'], secrets.get('api_key_b', '')))
             for label, target, model, key in targets:
                 for protocol in interface.plan(spec)['protocols']:
-                    connection = connectivity.check(target['url'], model, protocol, key)
+                    connection = connectivity.check(engine.protocol_base_url(target, protocol), model, protocol, key)
                     if not connection['ready']:
                         raise HTTPException(409, '开始前连通性检查失败（' + label + ' · ' + interface.PROTOCOLS[protocol] + '）：' + connection['message'])
             return
@@ -971,7 +981,7 @@ def create_app(data_dir=None, run_jobs=True):
             raise HTTPException(409, '压测数据尚未下载：' + '、'.join(missing) + '。请按 WEB_README.md 下载对应 Git LFS 数据')
         if environment.busy() or not environment.validated(spec):
             raise HTTPException(409, '请先完成运行环境和当前数据的检查；依赖变更后重查环境，数据检查超过 5 分钟后重查数据')
-        connection = connectivity.check(obj['url'], spec['model'], spec['protocol'], secrets.get('api_key', ''))
+        connection = connectivity.check(engine.protocol_base_url(obj, spec['protocol']), spec['model'], spec['protocol'], secrets.get('api_key', ''))
         if not connection['ready']:
             raise HTTPException(409, '开始前连通性检查失败：' + connection['message'])
         if needs_judge:

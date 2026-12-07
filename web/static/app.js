@@ -81,8 +81,14 @@
     return url.toString();
   }
   function requestAddress(value,protocol){
-    const url=new URL(baseAddress(value));
-    url.pathname=url.pathname.replace(/\/+$/,'')+({anthropic:'/messages',responses:'/responses',openai:'/chat/completions'}[protocol]);
+    const raw=typeof value==='object'&&value!==null?(protocol==='anthropic'&&value.anthropic_url?value.anthropic_url:value.url):value;
+    const url=new URL(baseAddress(raw));
+    const clean=url.pathname.replace(/\/+$/,'');
+    if(protocol==='anthropic'){
+      url.pathname=/\/anthropic$/i.test(clean)?clean+'/v1/messages':clean+'/messages';
+    }else{
+      url.pathname=clean+({responses:'/responses',openai:'/chat/completions'}[protocol]);
+    }
     return url.toString();
   }
   function renderDatasets(){
@@ -111,7 +117,7 @@
       q('#th-protocol-note').textContent='协议由勾选的用例决定，无需额外选择；可在同一任务中测试不同协议。';
       const current=state.replay?.object||state.connections.find(c=>c.id===state.connectionId);
       const second=state.replay?.target_b||state.connections.find(c=>c.id===interfaceUI.targetB().object_id);
-      let address='';try{address=[['A',current],['B',second]].filter(([,o])=>o).map(([side,o])=>'平台 '+side+' · '+protocols.map(p=>protocolNames[p]+'：'+requestAddress(o.url,p)).join('；')).join(' ｜ ');}catch{}
+      let address='';try{address=[['A',current],['B',second]].filter(([,o])=>o).map(([side,o])=>'平台 '+side+' · '+protocols.map(p=>protocolNames[p]+'：'+requestAddress(o,p)).join('；')).join(' ｜ ');}catch{}
       q('#th-resolved-url').hidden=!address;q('#th-resolved-url').textContent=address?'用例请求地址：'+address:'';
       return;
     }
@@ -121,7 +127,7 @@
     const current=state.replay?.object||state.connections.find(c=>c.id===state.connectionId);
     const supported=protocol!=='responses'&&(perf||protocol!=='anthropic');
     q('#th-protocol-note').textContent=!supported?'当前框架的效果评测使用 OpenAI 兼容接口，请选择 OpenAI 兼容协议。':protocol==='anthropic'?'网页按 Anthropic 协议追加 /messages。':'网页按 OpenAI 兼容协议追加 /chat/completions。';
-    let resolved='';try{if(current&&supported)resolved=requestAddress(current.url,protocol);}catch{}
+    let resolved='';try{if(current&&supported)resolved=requestAddress(current,protocol);}catch{}
     q('#th-resolved-url').hidden=!resolved;q('#th-resolved-url').textContent=resolved?'最终请求地址：'+resolved:'';
     const model=q('#th-model').value.trim().toLowerCase();
     const detected=tokenizerRules.find(([pattern])=>pattern.test(model));
@@ -231,7 +237,7 @@
     items.unshift({value:'',label:emptyLabel,sub:''});
     const current=state.replay?'replay':state.connectionId;
     renderDropdown('th-test-object',items,current);
-    q('#th-object-rows').innerHTML=state.connections.length?state.connections.map(c=>'<tr><td>'+esc(c.name)+(c.has_api_key?'<small class="th-note"> · 已保存密钥</small>':'')+'</td><td>'+esc(c.url)+'</td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-edit-object="'+esc(c.id)+'">编辑</button><button type="button" class="th-task-action th-task-delete" data-delete-object="'+esc(c.id)+'">删除</button></div></td></tr>').join(''):'<tr><td colspan="3">暂无测试对象，填写上方信息后保存。</td></tr>';
+    q('#th-object-rows').innerHTML=state.connections.length?state.connections.map(c=>'<tr><td>'+esc(c.name)+(c.has_api_key?'<small class="th-note"> · 已保存密钥</small>':'')+'</td><td>'+esc(c.url)+(c.anthropic_url?'<small class="th-default" style="display:block">Anthropic：'+esc(c.anthropic_url)+'</small>':'')+'</td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-edit-object="'+esc(c.id)+'">编辑</button><button type="button" class="th-task-action th-task-delete" data-delete-object="'+esc(c.id)+'">删除</button></div></td></tr>').join(''):'<tr><td colspan="3">暂无测试对象，填写上方信息后保存。</td></tr>';
     q('#th-connection-heading').textContent=editingId?'编辑测试对象':'新增测试对象';
     buttonText(q('#th-save-connection'),returnToTest?'保存并返回测试配置':editingId?'保存修改':'保存测试对象');
     q('#th-cancel-edit').hidden=!editingId;
@@ -338,13 +344,13 @@
   async function loadObjects(){state.connections=await api('/objects');state.connectionsLoaded=true;if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';connectionSelection='';q('#web-connection-result').textContent='尚未检查';renderConnections();renderStages();update();}
   function editConnection(id){
     const c=state.connections.find(c=>c.id===id);editingId=c?.id||'';
-    q('#th-connection-name').value=c?.name||'';q('#th-api-url').value=c?.url||'';q('#web-api-key').value='';q('#web-clear-key').checked=false;
+    q('#th-connection-name').value=c?.name||'';q('#th-api-url').value=c?.url||'';q('#th-anthropic-url').value=c?.anthropic_url||'';q('#web-api-key').value='';q('#web-clear-key').checked=false;
     q('#web-api-key').placeholder=c?.has_api_key?'已保存；留空保持原密钥':'可留空';renderConnections();
   }
   async function saveConnection(){
     const b=q('#th-save-connection');b.disabled=true;
     try{
-      const body={name:q('#th-connection-name').value.trim(),url:q('#th-api-url').value.trim()};
+      const body={name:q('#th-connection-name').value.trim(),url:q('#th-api-url').value.trim(),anthropic_url:q('#th-anthropic-url').value.trim()};
       const key=q('#web-api-key').value;
       if(q('#web-clear-key').checked)body.api_key='';else if(key||!editingId)body.api_key=key;
       const obj=await api('/objects'+(editingId?'/'+editingId:''),editingId?'PATCH':'POST',body);
@@ -746,7 +752,7 @@
     else if(t.spec.mode!=='consistency') results='<h3>测试结果</h3><p class="th-note">'+(['queued','running'].includes(t.status)?'任务尚未结束，结果生成后自动显示。':'尚无结果摘要，请查看运行日志。')+'</p>';
     q('#web-task-results').innerHTML=results;
     const protocols=t.spec.mode==='consistency'?(t.spec.protocols||[t.spec.protocol]):[t.spec.protocol];
-    const view={测试对象:t.object.name,接口基础地址:t.object.url,最终请求地址:protocols.map(p=>requestAddress(t.object.url,p)).join('；'),模型名称:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),测试类型:t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测'};
+    const view={测试对象:t.object.name,接口基础地址:t.object.url+(t.object.anthropic_url?'（Anthropic：'+t.object.anthropic_url+'）':''),最终请求地址:protocols.map(p=>requestAddress(t.object,p)).join('；'),模型名称:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),测试类型:t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测'};
     if(t.spec.mode==='consistency')view.接口用例=t.spec.case_ids.join('、');
     if(t.target_b){view['平台 B · 测试对象']=t.target_b.name;view['平台 B · 接口地址']=t.target_b.url;view['平台 B · 模型名称']=t.spec.target_b.model;view['平台 B · 供应商名称']=t.spec.target_b.provider_name;}
     if(t.spec.mode==='eval')view.数据集=t.spec.datasets.map(id=>datasets.find(d=>d.id===id)?.name||id).join('、');
