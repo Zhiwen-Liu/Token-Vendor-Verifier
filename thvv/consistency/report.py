@@ -132,16 +132,21 @@ SCENARIOS = {
     'error_missing_input': '故意省略必填字段 input，检查接口是否返回 4xx 拒绝及错误结构。',
     'deepseek_cache_usage': '检查 DeepSeek 响应 usage 中的 prompt_cache_hit_tokens 与 prompt_cache_miss_tokens 字段是否存在且为非负整数。',
     'deepseek_thinking_off': '显式传 thinking={"type":"disabled"}，检查接口接受情况与可见 reasoning_content 是否关闭。',
-    'kimi_temperature': '按 Kimi 官方推荐传入 temperature=1.0，验证参数接受与基础响应正常。',
-    'kimi_reasoning_effort': '传入 reasoning_effort="low"，验证参数接受与基础响应正常。',
-    'kimi_reasoning_effort_max': '按 Kimi K3 评测默认传 reasoning_effort="max"，检查返回可见思考内容、reasoning_tokens 与正确结论 80。',
-    'kimi_reasoning_effort_none': '按 K3 新协议传 reasoning_effort="none"，验证关闭思考且不返回可见思考内容。',
+    'kimi_temperature': '按 Kimi K3.1 Pro 官方推荐传入 temperature=1.0 与 top_p=0.95，验证参数接受与基础响应正常。',
+    'kimi_reasoning_effort': '传入 reasoning_effort="low"，验证 K3.1 Pro 低强度思考参数接受与基础响应正常。',
+    'kimi_reasoning_effort_max': '按 Kimi K3.1 Pro 评测默认传 reasoning_effort="max"，检查返回可见思考内容、reasoning_tokens 与正确结论 80。',
+    'kimi_reasoning_effort_none': '按 K3.1 Pro 协议传 reasoning_effort="none"，验证关闭思考且不返回可见思考内容。',
     'kimi_stop_not_in_reasoning': '源自 KVV test_stop.py：要求输出 <block>no</block> 并设 stop=["</block>"]，验证停止词仅截断正文为 <block>no，不在思考阶段提前截断。',
     'kimi_tool_choice_required': '源自 KVV test_tool_choice.py：声明 tools 并设 tool_choice="required"，验证强制触发工具调用。',
     'kimi_tool_choice_required_no_tools': '源自 KVV test_tool_choice.py：仅传 tool_choice="required" 而不传 tools，验证返回 HTTP 4xx 拒绝。',
     'kimi_tool_name_128': '源自 KVV test_params.py：传入恰好 128 字符工具名并强制调用，验证网关接受且完整回传工具名。',
     'kimi_dynamic_tools_system': '源自 KVV test_dynamic_tools.py：在 system 消息内通过 messages[].tools 动态声明工具并触发调用。',
+    'kimi_tool_schema_nested': '源自 KVV tool_call_json_schema：非流式传入含嵌套对象、枚举与数组的严格工具 Schema，校验 function.arguments 完全合规。',
+    'kimi_tool_schema_nested_stream': '源自 KVV tool_call_json_schema：流式 SSE 传入嵌套工具 Schema，校验分片重组后的 function.arguments 严格合规。',
+    'kimi_tool_schema_recursive_reject': '源自 KVV go_validator_cases：传入无有限实例的递归 $ref 工具 Schema，验证返回 HTTP 4xx 拒绝。',
     'kimi_toolcall_reject_malformed': '源自 KVV toolcall_reject_cases：历史 assistant.tool_calls 缺失必填 function.name，验证返回 HTTP 4xx 拒绝。',
+    'kimi_response_format_nonstrict': '源自 KVV test_response_format.py：传入 response_format.json_schema（strict=false），验证返回合法 JSON 对象。',
+    'kimi_response_format_invalid_reject': '源自 KVV test_response_format.py：传入非法 response_format={"type":"invalid_format"}，验证返回 HTTP 4xx 拒绝。',
     'minimax_reasoning_split': '传入 MiniMax OpenAI 兼容参数 reasoning_split=true，验证参数接受与正文输出。',
     'minimax_output_effort': '按 MiniMax Anthropic 兼容文档传入 output_config={"effort":"low"}，验证参数接受与基础响应。',
     # 历史版本兼容说明（仅用于只读展示历史报告）
@@ -315,7 +320,7 @@ def side_summary(side):
 
 def observation(side):
     checks=side.get('checks',[])
-    primary=[c for c in checks if field_id(c['id']) in {'think_tag_literal','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','result','json','schema','text','tools','tool_name_128','tool_finish_chunk','thinking_signature','reasoning_item','final_usage','cache_fields','web_search_trace','web_search_links','no_tool_calls','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','image_order','request_id','usage_position'}]
+    primary=[c for c in checks if field_id(c['id']) in {'think_tag_literal','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','result','json','schema','tool_schema','text','tools','tool_name_128','tool_finish_chunk','thinking_signature','reasoning_item','final_usage','cache_fields','web_search_trace','web_search_links','no_tool_calls','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','image_order','request_id','usage_position'}]
     if primary:
         c=primary[-1]
         return check_name(c)+'：'+short(actual_text(c))
@@ -351,7 +356,7 @@ def expectation(a, b):
     for side in (a,b):
         for check in side.get('checks',[]):
             field=field_id(check['id'])
-            if field in {'think_tag_literal','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','text','result','json','schema','tools','tool_name_128','final_usage','thinking_signature','reasoning_item','usage_position','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','request_id'} and check['id'] not in [c['id'] for c in selected]: selected.append(check)
+            if field in {'think_tag_literal','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','text','result','json','schema','tool_schema','tools','tool_name_128','final_usage','thinking_signature','reasoning_item','usage_position','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','request_id'} and check['id'] not in [c['id'] for c in selected]: selected.append(check)
     values=[]
     for check in selected:
         expected=check.get('expected')

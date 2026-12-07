@@ -28,7 +28,7 @@ def test_all_four_vendor_suites_pass_across_all_protocols(tmp_path):
         ('deepseek', 'openai', 32, 40),
         ('deepseek', 'anthropic', 21, 29),
         ('deepseek', 'responses', 21, 28),
-        ('kimi', 'openai', 40, 48),
+        ('kimi', 'openai', 45, 53),
         ('kimi', 'anthropic', 21, 29),
         ('kimi', 'responses', 21, 28),
         ('minimax', 'openai', 31, 39),
@@ -944,3 +944,34 @@ def test_kimi_k3_preflight_cases_verify_stop_isolation_dynamic_tools_and_128_nam
                                        (transport('openai'), transport('openai'))))
     assert rep_neg['counts'] == {'consistent': 2}
     assert all(c['platform_a']['verdict'] == 'pass' and c['platform_b']['verdict'] == 'pass' for c in rep_neg['cases'])
+
+    # 5. K3.1 Pro uses reasoning_effort="high" instead of legacy thinking object on openai__thinking_enabled.
+    kimi_thinking = next(c for c in catalog('kimi', 'openai') if c['id'] == 'openai__thinking_enabled')
+    assert kimi_thinking['overrides'].get('reasoning_effort') == 'high'
+    assert 'thinking' not in kimi_thinking['overrides']
+
+    # 6. Nested Tool Call JSON Schema (non-stream + stream) detects invalid enum / missing required field.
+    s_schema = normalize(dict(mode='consistency', object_id='a', model='kimi-k3.1-pro',
+                              target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
+                              case_ids=['openai__kimi_tool_schema_nested'], options={'profile': 'kimi'}))
+    def break_schema(data):
+        for tc in data['choices'][0]['message'].get('tool_calls', []):
+            tc['function']['arguments'] = json.dumps({'customer': {'name': 'Alice', 'tier': 'gold'}, 'items': []})
+    rep_schema = asyncio.run(execute_pair(s_schema, A, B, ('', ''), tmp_path / 'k31_schema',
+                                          (transport('openai'), transport('openai', mutate=break_schema))))
+    assert rep_schema['counts'] == {'different': 1}
+    assert rep_schema['cases'][0]['platform_a']['verdict'] == 'pass'
+    assert rep_schema['cases'][0]['platform_b']['verdict'] == 'fail'
+    assert rep_schema['cases'][0]['comparison']['severity'] == 'A'
+
+    # 7. Recursive schema + invalid response_format rejected with 4xx; non-strict json_schema accepted.
+    s_rf = normalize(dict(mode='consistency', object_id='a', model='kimi-k3.1-pro',
+                          target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
+                          case_ids=['openai__kimi_tool_schema_recursive_reject',
+                                    'openai__kimi_response_format_nonstrict',
+                                    'openai__kimi_response_format_invalid_reject'],
+                          options={'profile': 'kimi'}))
+    rep_rf = asyncio.run(execute_pair(s_rf, A, B, ('', ''), tmp_path / 'k31_rf',
+                                      (transport('openai'), transport('openai'))))
+    assert rep_rf['counts'] == {'consistent': 3}
+    assert all(c['platform_a']['verdict'] == 'pass' and c['platform_b']['verdict'] == 'pass' for c in rep_rf['cases'])

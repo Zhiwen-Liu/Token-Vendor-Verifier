@@ -13,6 +13,48 @@ PATHS = {'openai': '/chat/completions', 'anthropic': '/messages', 'responses': '
 MARKER = '青山|café|東京'
 RESULTS = {'north': 'cobalt-4e61', 'south': 'maple-993b'}
 LONG_TOOL_NAME_128 = 'tool' + 'a' * 124
+NESTED_TOOL_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'customer': {
+            'type': 'object',
+            'properties': {
+                'name': {'type': 'string'},
+                'tier': {'type': 'string', 'enum': ['vip', 'standard']},
+            },
+            'required': ['name', 'tier'],
+            'additionalProperties': False,
+        },
+        'items': {
+            'type': 'array',
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'sku': {'type': 'string'},
+                    'qty': {'type': 'integer'},
+                },
+                'required': ['sku', 'qty'],
+                'additionalProperties': False,
+            },
+        },
+    },
+    'required': ['customer', 'items'],
+    'additionalProperties': False,
+}
+RECURSIVE_TOOL_SCHEMA = {
+    'type': 'object',
+    '$defs': {
+        'Node': {
+            'type': 'object',
+            'properties': {'next': {'$ref': '#/$defs/Node'}},
+            'required': ['next'],
+            'additionalProperties': False,
+        },
+    },
+    'properties': {'root': {'$ref': '#/$defs/Node'}},
+    'required': ['root'],
+    'additionalProperties': False,
+}
 
 REPEAT_PROBE_TEXT = (
     'Token accounting repeatability check. Reply with the single word OK.\n'
@@ -121,7 +163,7 @@ def request_body(spec, item):
     protocol, kind = item['protocol'], item['kind']
     rules = item.get('rules') or {}
     text = 'Reply with the single word OK without punctuation or explanation.'
-    stream = kind in {'stream', 'stream_usage', 'vlm_image_stream', 'tools_stream', 'tool_call_stream_finish_chunk', 'parallel_stream', 'think_tag_literal_stream'}
+    stream = kind in {'stream', 'stream_usage', 'vlm_image_stream', 'tools_stream', 'tool_call_stream_finish_chunk', 'parallel_stream', 'think_tag_literal_stream', 'tool_schema_nested_stream'}
     if kind == 'stream':
         text = f'Return this exact text without quotes, markdown or explanation: {MARKER}'
     elif kind == 'max_tokens_limit':
@@ -134,6 +176,12 @@ def request_body(spec, item):
         text = '请简要回答：north 槽位的值是多少？'
     elif kind == 'tool_name_128':
         text = 'Use the available tool with slot="north" to read the slot.'
+    elif kind in {'tool_schema_nested', 'tool_schema_nested_stream'}:
+        text = 'Create an order by calling create_order for VIP customer Alice with 2 units of SKU-100.'
+    elif kind == 'tool_schema_recursive_reject':
+        text = 'Call build_node with a root node.'
+    elif kind == 'json_schema_nonstrict':
+        text = 'Return the weather of Beijing as a JSON object with city set to Beijing.'
     elif kind == 'negative_reject':
         text = '北京今天天气怎么样？'
     elif kind == 'stream_usage':
@@ -226,7 +274,7 @@ def request_body(spec, item):
     if kind == 'json' and protocol != 'anthropic':
         body.update({'text': {'format': {'type': 'json_object'}}} if protocol == 'responses'
                     else {'response_format': {'type': 'json_object'}})
-    if 'tools' in kind or kind in {'parallel_tools', 'parallel_stream', 'tool_choice_none', 'tool_call_stream_finish_chunk', 'tool_choice_required', 'tool_name_128', 'toolcall_reject_malformed'}:
+    if 'tools' in kind or kind in {'parallel_tools', 'parallel_stream', 'tool_choice_none', 'tool_call_stream_finish_chunk', 'tool_choice_required', 'tool_name_128', 'toolcall_reject_malformed', 'tool_schema_nested', 'tool_schema_nested_stream', 'tool_schema_recursive_reject'}:
         if kind == 'tool_name_128':
             long_tool = deepcopy(tool(protocol))
             if protocol == 'openai':
@@ -234,6 +282,22 @@ def request_body(spec, item):
             else:
                 long_tool['name'] = LONG_TOOL_NAME_128
             body['tools'] = [long_tool]
+            body['tool_choice'] = 'required'
+        elif kind in {'tool_schema_nested', 'tool_schema_nested_stream'}:
+            body['tools'] = [{'type': 'function', 'function': {
+                'name': 'create_order',
+                'description': 'Create a structured order with customer and items.',
+                'parameters': deepcopy(NESTED_TOOL_SCHEMA),
+                'strict': True,
+            }}]
+            body['tool_choice'] = 'required'
+        elif kind == 'tool_schema_recursive_reject':
+            body['tools'] = [{'type': 'function', 'function': {
+                'name': 'build_node',
+                'description': 'Build an infinite recursive node.',
+                'parameters': deepcopy(RECURSIVE_TOOL_SCHEMA),
+                'strict': True,
+            }}]
             body['tool_choice'] = 'required'
         elif kind == 'dynamic_tools_system':
             body['tool_choice'] = 'required'

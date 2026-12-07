@@ -1,7 +1,7 @@
 """Small fixed assertions; functional outcomes and A-baseline comparison stay separate."""
 import json
 
-from .wire import MARKER, RESULTS, json_value
+from .wire import MARKER, NESTED_TOOL_SCHEMA, RESULTS, json_value
 
 MISSING = object()
 INPUT_TOKEN_PROBES = {'input_token_repeat', 'input_token_baseline_slope', 'input_token_tool_overhead', 'input_token_image_cost'}
@@ -216,7 +216,7 @@ def evaluate(protocol, item, evidence):
                         reference_usable=False, reason=ev['error'] or '记录不完整')
         observed = ev['observed']
         accepted = bool(status is not None and 200 <= status < 300 and not observed.get('error'))
-        negative = kind in {'invalid_limit', 'missing_input', 'negative_reject', 'toolcall_reject_malformed'}
+        negative = kind in {'invalid_limit', 'missing_input', 'negative_reject', 'toolcall_reject_malformed', 'tool_schema_recursive_reject'}
         check(prefix + 'handling', '请求处理', '拒绝异常参数' if negative else '接受请求',
               'accepted' if accepted else 'rejected', (not accepted and status is not None and 400 <= status < 500) if negative else accepted)
         # HTTP 501 (Not Implemented) is a deterministic feature-rejection response, not a transient outage.
@@ -258,14 +258,14 @@ def evaluate(protocol, item, evidence):
                 index_value = at(native, ['choices', 0, 'index'])
                 check(prefix + 'index', '首个结果索引', 0, index_value, type(index_value) is int and index_value == 0)
                 content = at(native, ['choices', 0, 'message', 'content'])
-                allow_empty_content = bool(observed['calls']) or kind in ({'max_tokens_limit', 'stop_sequence', 'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream', 'tool_choice_required', 'tool_name_128', 'dynamic_tools_system'} | INPUT_TOKEN_PROBES)
+                allow_empty_content = bool(observed['calls']) or kind in ({'max_tokens_limit', 'stop_sequence', 'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream', 'tool_choice_required', 'tool_name_128', 'dynamic_tools_system', 'tool_schema_nested', 'tool_schema_nested_stream'} | INPUT_TOKEN_PROBES)
                 allowed = ('string', 'missing', 'null') if allow_empty_content else ('string',)
                 content_type = typename(content)
                 content_fact = ('valid_or_empty' if content_type in allowed else content_type) if allow_empty_content else content_type
                 check(prefix + 'content_type', '正文类型', '/'.join(allowed), content_type, content_type in allowed,
                       fact=content_fact,
                       scope='无正文/工具调用场景下空字符串 ""、null、缺失与合法字符串视为等价' if allow_empty_content else None)
-        wants_tools = index == 0 and kind in {'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream', 'tool_choice_required', 'tool_name_128', 'dynamic_tools_system'}
+        wants_tools = index == 0 and kind in {'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream', 'tool_choice_required', 'tool_name_128', 'dynamic_tools_system', 'tool_schema_nested', 'tool_schema_nested_stream'}
         if kind in INPUT_TOKEN_PROBES:
             allowed_finish = (['stop', 'length', 'tool_calls'] if protocol == 'openai'
                               else ['end_turn', 'stop_sequence', 'max_tokens', 'tool_use'] if protocol == 'anthropic'
@@ -489,6 +489,31 @@ def evaluate(protocol, item, evidence):
                   actual_names if actual_names else '未调用工具', matched,
                   fact={'matched': matched, 'lengths': [len(n) for n in actual_names if isinstance(n, str)]},
                   scope='校验 128 字符极限工具名是否被网关接受且完整回传，不截断不报错')
+        elif kind in {'tool_schema_nested', 'tool_schema_nested_stream'}:
+            calls = observed['calls']
+            order_calls = [c for c in calls if c.get('name') == 'create_order']
+            if not order_calls:
+                errors = ['未调用 create_order 工具']
+                args_val = calls or '未调用工具'
+            else:
+                args_val = order_calls[0].get('arguments')
+                errors = schema_errors(args_val, NESTED_TOOL_SCHEMA) if isinstance(args_val, dict) else ['工具参数不是合法 JSON 对象']
+            check(prefix + 'tool_schema', '嵌套工具参数 JSON Schema 合规', '调用 create_order 且参数无 Schema 违例',
+                  args_val if not errors else {'arguments': args_val, 'errors': errors}, not errors,
+                  fact={'valid': not errors, 'errors': errors},
+                  scope='校验 tool_calls[].function.arguments 是否严格符合嵌套对象、枚举、数组及 additionalProperties=false 约束')
+        elif kind == 'json_schema_nonstrict':
+            try:
+                value = json_value(text)
+                parsed = True
+            except (ValueError, TypeError):
+                value = None
+                parsed = False
+            valid_obj = parsed and isinstance(value, dict)
+            check(prefix + 'json', '非严格 JSON Schema 合法对象', '合法 JSON 对象',
+                  value if parsed else text, valid_obj,
+                  fact={'parsed': parsed, 'is_object': valid_obj},
+                  scope='response_format.json_schema 在 strict=false 时仅保证输出为合法 JSON 对象')
         elif kind == 'dynamic_tools_system':
             calls = observed['calls']
             normalized = sorted([{'name': c.get('name'), 'arguments': c.get('arguments')} for c in calls], key=lambda c: json.dumps(c, sort_keys=True))

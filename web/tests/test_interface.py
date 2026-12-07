@@ -65,9 +65,16 @@ def transport(protocol='openai', *, mutate=None, seen=None):
             isinstance(m, dict) and any(isinstance(tc, dict) and isinstance(tc.get('function'), dict) and not tc['function'].get('name') for tc in (m.get('tool_calls') or []))
             for m in (body.get('messages') or [])
         )
+        has_recursive_schema = any(
+            isinstance(t, dict) and isinstance(t.get('function'), dict) and '$defs' in (t['function'].get('parameters') or {})
+            for t in (body.get('tools') or [])
+        )
+        bad_resp_fmt = isinstance(body.get('response_format'), dict) and body['response_format'].get('type') == 'invalid_format'
         if (limit == 'invalid-integer'
                 or not ('input' in body or 'messages' in body)
                 or has_malformed_tc
+                or has_recursive_schema
+                or bad_resp_fmt
                 or (body.get('tool_choice') == 'required' and not body.get('tools') and not has_dynamic_tools)):
             return httpx.Response(400, json={'error': {'type': 'invalid_request', 'code': '1214', 'message': 'bad input'}})
         serialized = json.dumps(body, ensure_ascii=False)
@@ -122,6 +129,15 @@ def transport(protocol='openai', *, mutate=None, seen=None):
                         ('', {'id': 'chat-id', 'model': body['model'], 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}], 'usage': usage}),
                         ('', '[DONE]'),
                     ])
+                elif body['tools'][0].get('function', {}).get('name') == 'create_order':
+                    order_args = json.dumps({'customer': {'name': 'Alice', 'tier': 'vip'}, 'items': [{'sku': 'SKU-100', 'qty': 2}]})
+                    mid = len(order_args) // 2
+                    raw = sse([
+                        ('', {'id': 'chat-id', 'model': body['model'], 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'tool_calls': [{'index': 0, 'id': 'call-order', 'type': 'function', 'function': {'name': 'create_order', 'arguments': order_args[:mid]}}]}}]}),
+                        ('', {'id': 'chat-id', 'model': body['model'], 'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': 0, 'function': {'arguments': order_args[mid:]}}]}}]}),
+                        ('', {'id': 'chat-id', 'model': body['model'], 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}], 'usage': usage}),
+                        ('', '[DONE]'),
+                    ])
                 else:
                     raw = sse([
                         ('', {'id': 'chat-id', 'model': body['model'], 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'tool_calls': [{'index': 0, 'id': 'call-north', 'type': 'function', 'function': {'name': 'read_slot', 'arguments': '{"slot":'}}]}}]}),
@@ -160,7 +176,11 @@ def transport(protocol='openai', *, mutate=None, seen=None):
             data = response(protocol, '', calls=slots)
             if protocol == 'openai' and body.get('tools') and isinstance(body['tools'][0], dict):
                 fn_name = (body['tools'][0].get('function') or {}).get('name')
-                if fn_name and fn_name != 'read_slot':
+                if fn_name == 'create_order':
+                    for tc in data['choices'][0]['message'].get('tool_calls', []):
+                        tc['function']['name'] = 'create_order'
+                        tc['function']['arguments'] = json.dumps({'customer': {'name': 'Alice', 'tier': 'vip'}, 'items': [{'sku': 'SKU-100', 'qty': 2}]})
+                elif fn_name and fn_name != 'read_slot':
                     for tc in data['choices'][0]['message'].get('tool_calls', []):
                         tc['function']['name'] = fn_name
             if protocol == 'anthropic' and (body.get('thinking') or {}).get('type') == 'enabled':
@@ -188,7 +208,7 @@ def transport(protocol='openai', *, mutate=None, seen=None):
             data = response(protocol, 'OK')
             if protocol == 'openai':
                 data['choices'][0]['message']['reasoning_content'] = 'Remembering MK9421.'
-        elif (body.get('thinking') or {}).get('type') == 'enabled' or body.get('reasoning_effort') == 'max':
+        elif (body.get('thinking') or {}).get('type') == 'enabled' or body.get('reasoning_effort') in ('high', 'max'):
             data = response(protocol, '80')
             if protocol == 'openai':
                 data['choices'][0]['message']['reasoning_content'] = '120 / 1.5 = 80'
@@ -201,7 +221,8 @@ def transport(protocol='openai', *, mutate=None, seen=None):
         elif (body.get('response_format') or {}).get('type') == 'json_object' or ((body.get('text') or {}).get('format') or {}).get('type') == 'json_object':
             data = response(protocol, '{"ok":true}')
         elif (body.get('response_format') or {}).get('type') == 'json_schema' or ((body.get('text') or {}).get('format') or {}).get('type') == 'json_schema':
-            data = response(protocol, '{"name":"Tom","age":30,"status":"active"}')
+            js = (body.get('response_format') or {}).get('json_schema') or {}
+            data = response(protocol, '{"city":"Beijing"}' if js.get('strict') is False else '{"name":"Tom","age":30,"status":"active"}')
         elif 'ANCHOR-HEAD-719' in serialized:
             data = response(protocol, 'ANCHOR-HEAD-719|ANCHOR-MID-482|ANCHOR-TAIL-905')
         elif 'A<think>B</think>C' in serialized:
@@ -327,7 +348,7 @@ def test_vendor_catalogs_are_grouped_by_protocol_and_preserve_signatures():
     assert len(catalog('deepseek', 'openai')) == 32
     assert len(catalog('deepseek', 'anthropic')) == 21
     assert len(catalog('deepseek', 'responses')) == 21
-    assert len(catalog('kimi', 'openai')) == 40
+    assert len(catalog('kimi', 'openai')) == 45
     assert len(catalog('kimi', 'anthropic')) == 21
     assert len(catalog('kimi', 'responses')) == 21
     assert len(catalog('minimax', 'openai')) == 31
