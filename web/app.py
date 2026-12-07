@@ -1111,15 +1111,25 @@ def create_app(data_dir=None, run_jobs=True):
         return {'text': text}
 
     @app.get('/api/tasks/{task_id}/interface-report')
-    def interface_report(task_id: str):
+    def interface_report(task_id: str, download: int = 0):
         task = store.task(task_id)
         if task['spec']['mode'] != 'consistency': raise HTTPException(404, '此任务没有接口一致性报告')
+        from urllib.parse import quote
         from thvv.consistency.report import render
         try:
             html = render(task_folder(task_id)/'artifacts/consistency', task)
         except (ValueError, KeyError, OSError, TypeError):
             raise HTTPException(409, '报告数据损坏或不完整，无法生成页面')
-        return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
+        if download:
+            model_tag = re.sub(r'[^0-9A-Za-z._-]+', '-', str(task.get('spec', {}).get('model') or 'report')).strip('-') or 'report'
+            ascii_name = f'interface-report-{model_tag}-{task_id[:8]}.html'
+            utf8_name = quote(f'接口一致性报告_{model_tag}_{task_id[:8]}.html')
+            return Response(
+                html.encode('utf-8'),
+                media_type='text/html; charset=utf-8',
+                headers={'Content-Disposition': f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}'},
+            )
+        return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
 
     @app.get('/api/tasks/{task_id}/artifacts/{name:path}')
     def artifact(task_id: str, name: str):

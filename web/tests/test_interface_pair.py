@@ -157,6 +157,9 @@ def test_pair_web_connectivity_replay_and_report(tmp_path, monkeypatch):
         app.state.store.execute("UPDATE tasks SET status='succeeded' WHERE id=?", (task['id'],))
         page = client.get('/api/tasks/' + task['id'] + '/interface-report')
         assert page.status_code == 200 and 'sandbox allow-scripts' in page.headers['content-security-policy']
+        dl = client.get('/api/tasks/' + task['id'] + '/interface-report?download=1')
+        assert dl.status_code == 200 and 'attachment;' in dl.headers['content-disposition'] and '.html' in dl.headers['content-disposition']
+        assert '<!doctype html>' in dl.text and 'secret-' not in dl.text
         assert page.headers['x-frame-options'] == 'SAMEORIGIN'
         assert client.get('/').headers['x-frame-options'] == 'DENY'
         assert '平台 B 实际' in page.text and '官方依据' in page.text and 'secret-' not in page.text

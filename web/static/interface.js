@@ -188,12 +188,14 @@ window.TVVInterface = function({root, api, esc, legacyProtocol, objects, objects
   q('#interface-check').addEventListener('click',()=>withButton(q('#interface-check'),'正在检查…',async()=>{const r=await api('/interface/readiness');q('#interface-ready').textContent=(r.ready?'已就绪':'未就绪')+' · Python '+r.python+' · httpx '+r.httpx+'（要求 '+r.expected_httpx+'） · '+r.message;}).catch(showError));
   window.addEventListener('message',e=>{
     const frame=q('#interface-report-frame');
-    if(frame&&e.source===frame.contentWindow&&e.data?.type==='tvv-report-height'&&Number.isFinite(e.data.height))frame.style.height=Math.max(600,Math.min(40000,e.data.height))+'px';
+    if(!frame||e.source!==frame.contentWindow)return;
+    if(e.data?.type==='tvv-report-height'&&Number.isFinite(e.data.height))frame.style.height=Math.max(600,Math.min(40000,e.data.height))+'px';
+    if(e.data?.type==='tvv-report-download'){const a=document.createElement('a');a.href=frame.getAttribute('src')+'?download=1';a.download='';document.body.appendChild(a);a.click();a.remove();}
   });
   function results(task){
     if(!task.interface_results)return '<p class="th-note">正在采集测试证据，任务结束后在这里显示报告。</p>';
     const url='/api/tasks/'+encodeURIComponent(task.id)+'/interface-report';
-    return '<p class="th-note" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><a href="'+url+'" target="_blank" rel="noopener">在新窗口查看完整报告</a><a href="'+url+'?print=1" target="_blank" rel="noopener">导出 PDF</a></p><iframe id="interface-report-frame" title="接口一致性报告" src="'+url+'" style="width:100%;height:1000px;border:0;border-radius:12px;background:#f6f8fb"></iframe>';
+    return '<p class="th-note" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><a href="'+url+'" target="_blank" rel="noopener">在新窗口查看完整报告</a><a href="'+url+'?download=1" download>导出 HTML</a></p><iframe id="interface-report-frame" title="接口一致性报告" src="'+url+'" style="width:100%;height:1000px;border:0;border-radius:12px;background:#f6f8fb"></iframe>';
   }
   return {
     async load(saved){meta=await api('/interface/catalog');q('#interface-timeout').value=meta.defaults.timeout;q('#interface-profile').value=defaultProfile();if(saved?.timeout_default===undefined&&String(saved?.options?.timeout)==='60')saved={...saved,options:{...saved.options,timeout:String(meta.defaults.timeout)}};renderDropdown('interface-profile',Object.entries(meta.profiles).map(([value,p])=>({value,label:p.name})),activeProfile());restore(saved);update();},

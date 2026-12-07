@@ -475,7 +475,7 @@ def render(directory, task):
     doc_title='_'.join(p for p in [title, model_tag, (a_name+'_vs_'+b_name) if paired and a_name and b_name else a_name, task['id'][:8]] if p).replace('/', '-').replace(' ', '')
     parts=['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(doc_title)+'</title><style>',Path(__file__).with_name('report.css').read_text(),'</style></head><body><main id="report">']
     verdict_badge=('<span class="verdict-pill '+verdict_kind+'">准入结论：'+esc(verdict)+'</span>') if paired else ('<span class="verdict-pill '+verdict_kind+'">'+esc(verdict)+'</span>')
-    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time></span></div><div class="hero-actions">'+verdict_badge+'<button type="button" id="export-pdf" class="export-pdf-btn">导出 PDF</button></div></div>')
+    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time></span></div><div class="hero-actions">'+verdict_badge+'<button type="button" id="export-html" class="export-html-btn">导出 HTML</button></div></div>')
     parts.append('<div class="targets-compact">')
     for side,label in [('a','基准'),('b','对比')] if paired else [('a','平台')]:
         t=targets.get(side,{})
