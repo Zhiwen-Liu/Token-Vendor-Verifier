@@ -12,6 +12,7 @@ import httpx
 PATHS = {'openai': '/chat/completions', 'anthropic': '/messages', 'responses': '/responses'}
 MARKER = '青山|café|東京'
 RESULTS = {'north': 'cobalt-4e61', 'south': 'maple-993b'}
+LONG_TOOL_NAME_128 = 'tool' + 'a' * 124
 
 REPEAT_PROBE_TEXT = (
     'Token accounting repeatability check. Reply with the single word OK.\n'
@@ -127,6 +128,14 @@ def request_body(spec, item):
         text = '请用中文详细介绍太阳系八大行星的轨道特点、质量、大气成分与主要卫星，至少写 500 字。'
     elif kind == 'stop_sequence':
         text = 'List the integers from 1 to 20 in ascending order, separated by commas on a single line. Output only the list.'
+    elif kind == 'stop_not_in_reasoning':
+        text = 'Reply with exactly <block>no</block>.'
+    elif kind == 'tool_choice_required':
+        text = '请简要回答：north 槽位的值是多少？'
+    elif kind == 'tool_name_128':
+        text = 'Use the available tool with slot="north" to read the slot.'
+    elif kind == 'negative_reject':
+        text = '北京今天天气怎么样？'
     elif kind == 'stream_usage':
         text = 'List the integers from 1 to 15 in ascending order, separated by commas on a single line. Output only the list.'
     elif kind == 'json':
@@ -186,6 +195,17 @@ def request_body(spec, item):
         colors = rules.get('expected_colors', ['red', 'blue'])
         prompt = 'There are two images in order. Reply with their two primary colors in order separated by | only (e.g. red|blue).'
         messages = [{'role': 'user', 'content': [_text_part(protocol, prompt), *(_image_part(protocol, c) for c in colors)]}]
+    elif kind == 'dynamic_tools_system':
+        messages = [
+            {'role': 'system', 'content': '', 'tools': [tool(protocol)]},
+            {'role': 'user', 'content': 'Call read_slot with slot="north" to read the secret value.'},
+        ]
+    elif kind == 'toolcall_reject_malformed':
+        messages = [
+            {'role': 'user', 'content': 'Read slot north.'},
+            {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'call_malformed_01', 'type': 'function', 'function': {'arguments': '{"slot":"north"}'}}]},
+            {'role': 'tool', 'tool_call_id': 'call_malformed_01', 'content': RESULTS['north']},
+        ]
     elif kind == 'input_token_image_cost':
         messages = [{'role': 'user', 'content': [_text_part(protocol, 'Reply with the single word OK.')]}]
     else:
@@ -206,12 +226,26 @@ def request_body(spec, item):
     if kind == 'json' and protocol != 'anthropic':
         body.update({'text': {'format': {'type': 'json_object'}}} if protocol == 'responses'
                     else {'response_format': {'type': 'json_object'}})
-    if 'tools' in kind or kind in {'parallel_tools', 'parallel_stream', 'tool_choice_none', 'tool_call_stream_finish_chunk'}:
-        body['tools'] = [tool(protocol)]
-        if kind == 'tool_choice_none':
-            body['tool_choice'] = {'type': 'none'} if protocol == 'anthropic' else 'none'
+    if 'tools' in kind or kind in {'parallel_tools', 'parallel_stream', 'tool_choice_none', 'tool_call_stream_finish_chunk', 'tool_choice_required', 'tool_name_128', 'toolcall_reject_malformed'}:
+        if kind == 'tool_name_128':
+            long_tool = deepcopy(tool(protocol))
+            if protocol == 'openai':
+                long_tool['function']['name'] = LONG_TOOL_NAME_128
+            else:
+                long_tool['name'] = LONG_TOOL_NAME_128
+            body['tools'] = [long_tool]
+            body['tool_choice'] = 'required'
+        elif kind == 'dynamic_tools_system':
+            body['tool_choice'] = 'required'
+        elif kind == 'tool_choice_required':
+            body['tools'] = [tool(protocol)]
+            body['tool_choice'] = 'required'
         else:
-            body['tool_choice'] = {'type': 'auto'} if protocol == 'anthropic' else 'auto'
+            body['tools'] = [tool(protocol)]
+            if kind == 'tool_choice_none':
+                body['tool_choice'] = {'type': 'none'} if protocol == 'anthropic' else 'none'
+            else:
+                body['tool_choice'] = {'type': 'auto'} if protocol == 'anthropic' else 'auto'
     if kind == 'invalid_limit':
         body[limit] = 'invalid-integer'
     if kind == 'missing_input':

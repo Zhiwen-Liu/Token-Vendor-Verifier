@@ -216,7 +216,7 @@ def evaluate(protocol, item, evidence):
                         reference_usable=False, reason=ev['error'] or '记录不完整')
         observed = ev['observed']
         accepted = bool(status is not None and 200 <= status < 300 and not observed.get('error'))
-        negative = kind in {'invalid_limit', 'missing_input'}
+        negative = kind in {'invalid_limit', 'missing_input', 'negative_reject', 'toolcall_reject_malformed'}
         check(prefix + 'handling', '请求处理', '拒绝异常参数' if negative else '接受请求',
               'accepted' if accepted else 'rejected', (not accepted and status is not None and 400 <= status < 500) if negative else accepted)
         # HTTP 501 (Not Implemented) is a deterministic feature-rejection response, not a transient outage.
@@ -258,14 +258,14 @@ def evaluate(protocol, item, evidence):
                 index_value = at(native, ['choices', 0, 'index'])
                 check(prefix + 'index', '首个结果索引', 0, index_value, type(index_value) is int and index_value == 0)
                 content = at(native, ['choices', 0, 'message', 'content'])
-                allow_empty_content = bool(observed['calls']) or kind in ({'max_tokens_limit', 'stop_sequence', 'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream'} | INPUT_TOKEN_PROBES)
+                allow_empty_content = bool(observed['calls']) or kind in ({'max_tokens_limit', 'stop_sequence', 'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream', 'tool_choice_required', 'tool_name_128', 'dynamic_tools_system'} | INPUT_TOKEN_PROBES)
                 allowed = ('string', 'missing', 'null') if allow_empty_content else ('string',)
                 content_type = typename(content)
                 content_fact = ('valid_or_empty' if content_type in allowed else content_type) if allow_empty_content else content_type
                 check(prefix + 'content_type', '正文类型', '/'.join(allowed), content_type, content_type in allowed,
                       fact=content_fact,
                       scope='无正文/工具调用场景下空字符串 ""、null、缺失与合法字符串视为等价' if allow_empty_content else None)
-        wants_tools = index == 0 and kind in {'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream'}
+        wants_tools = index == 0 and kind in {'tools', 'tools_stream', 'tool_call_stream_finish_chunk', 'tools_roundtrip', 'thinking_tools_roundtrip', 'parallel_tools', 'parallel_stream', 'tool_choice_required', 'tool_name_128', 'dynamic_tools_system'}
         if kind in INPUT_TOKEN_PROBES:
             allowed_finish = (['stop', 'length', 'tool_calls'] if protocol == 'openai'
                               else ['end_turn', 'stop_sequence', 'max_tokens', 'tool_use'] if protocol == 'anthropic'
@@ -461,6 +461,40 @@ def evaluate(protocol, item, evidence):
                   '（字段缺失）' if comp is MISSING else comp, within,
                   fact={'within_limit': within, 'limit': cap},
                   scope='检查输出 Token 是否不超过 max_tokens 上限，不要求精确等于上限值')
+        elif kind == 'stop_not_in_reasoning':
+            expected_content = rules.get('expected_content', '<block>no')
+            stop_token = rules.get('stop_token', '</block>')
+            rtext = (observed.get('reasoning_text') or '').strip()
+            content_ok = text == expected_content
+            truncated_in_reasoning = (not text) and bool(rtext) and (stop_token not in rtext)
+            actual_display = '（在思考阶段被提前截断，正文为空）' if truncated_in_reasoning else text
+            check(prefix + 'stop_content', '停止词仅截断正文（不误截断思考）', expected_content,
+                  actual_display, content_ok,
+                  fact={'content_ok': content_ok, 'truncated_in_reasoning': truncated_in_reasoning},
+                  scope='按 Kimi K3 准入规范，stop 序列仅应作用于正文 content，不应在 reasoning_content 中触发提前截断')
+        elif kind == 'tool_choice_required':
+            calls = observed['calls']
+            called_names = [c.get('name') for c in calls]
+            valid = 'read_slot' in called_names
+            check(prefix + 'tools', '强制触发工具调用（tool_choice=required）', '至少调用 1 次 read_slot',
+                  calls, valid,
+                  fact={'called': valid, 'count': len(calls)},
+                  scope='校验 tool_choice="required" 时是否强制返回工具调用')
+        elif kind == 'tool_name_128':
+            calls = observed['calls']
+            expected_name = rules.get('expected_tool_name', 'tool' + 'a' * 124)
+            actual_names = [c.get('name') for c in calls]
+            matched = expected_name in actual_names
+            check(prefix + 'tool_name_128', '128 字符超长工具名完整回传', f'name 长度 128（{expected_name[:12]}…）',
+                  actual_names if actual_names else '未调用工具', matched,
+                  fact={'matched': matched, 'lengths': [len(n) for n in actual_names if isinstance(n, str)]},
+                  scope='校验 128 字符极限工具名是否被网关接受且完整回传，不截断不报错')
+        elif kind == 'dynamic_tools_system':
+            calls = observed['calls']
+            normalized = sorted([{'name': c.get('name'), 'arguments': c.get('arguments')} for c in calls], key=lambda c: json.dumps(c, sort_keys=True))
+            expected = [{'name': 'read_slot', 'arguments': {'slot': 'north'}}]
+            check(prefix + 'tools', '动态工具调用（messages[].tools）', expected, normalized, normalized == expected,
+                  scope='校验写在 system 消息内的 messages[].tools 能否被正确加载并触发调用')
         elif kind == 'stop_sequence':
             stop_prefix = rules.get('stop_prefix', '10')
             stop_marker = rules.get('stop_marker', '15')

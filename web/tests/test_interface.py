@@ -60,7 +60,15 @@ def transport(protocol='openai', *, mutate=None, seen=None):
         if seen is not None:
             seen.append(body)
         limit = body.get('max_tokens', body.get('max_output_tokens'))
-        if limit == 'invalid-integer' or not ('input' in body or 'messages' in body):
+        has_dynamic_tools = any(isinstance(m, dict) and m.get('tools') for m in (body.get('messages') or []))
+        has_malformed_tc = any(
+            isinstance(m, dict) and any(isinstance(tc, dict) and isinstance(tc.get('function'), dict) and not tc['function'].get('name') for tc in (m.get('tool_calls') or []))
+            for m in (body.get('messages') or [])
+        )
+        if (limit == 'invalid-integer'
+                or not ('input' in body or 'messages' in body)
+                or has_malformed_tc
+                or (body.get('tool_choice') == 'required' and not body.get('tools') and not has_dynamic_tools)):
             return httpx.Response(400, json={'error': {'type': 'invalid_request', 'code': '1214', 'message': 'bad input'}})
         serialized = json.dumps(body, ensure_ascii=False)
         if body.get('stream') is True:
@@ -147,9 +155,14 @@ def transport(protocol='openai', *, mutate=None, seen=None):
                     'annotations': [{'type': 'url_citation', 'url': 'https://example.com/1', 'title': '新闻一'}],
                 }]},
             ]
-        elif body.get('tools') and body.get('tool_choice') not in ('none', {'type': 'none'}):
+        elif (body.get('tools') or has_dynamic_tools) and body.get('tool_choice') not in ('none', {'type': 'none'}):
             slots = ['north', 'south'] if (body.get('parallel_tool_calls') or 'twice in parallel' in serialized) else ['north']
             data = response(protocol, '', calls=slots)
+            if protocol == 'openai' and body.get('tools') and isinstance(body['tools'][0], dict):
+                fn_name = (body['tools'][0].get('function') or {}).get('name')
+                if fn_name and fn_name != 'read_slot':
+                    for tc in data['choices'][0]['message'].get('tool_calls', []):
+                        tc['function']['name'] = fn_name
             if protocol == 'anthropic' and (body.get('thinking') or {}).get('type') == 'enabled':
                 data['content'].insert(0, {'type': 'thinking', 'thinking': 'Need to call read_slot', 'signature': 'sig-test-1'})
         elif limit == 16:
@@ -160,6 +173,10 @@ def transport(protocol='openai', *, mutate=None, seen=None):
                 data['usage']['total_tokens'] = 26
             else:
                 data['usage']['output_tokens'] = 16
+        elif body.get('stop') == ['</block>']:
+            data = response(protocol, '<block>no', finish='stop')
+            if protocol == 'openai':
+                data['choices'][0]['message']['reasoning_content'] = 'The user wants <block>no</block>.'
         elif body.get('stop') == ['15'] or body.get('stop_sequences') == ['15']:
             fin = 'stop_sequence' if protocol == 'anthropic' else 'stop'
             data = response(protocol, '1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, ', finish=fin)
@@ -171,7 +188,7 @@ def transport(protocol='openai', *, mutate=None, seen=None):
             data = response(protocol, 'OK')
             if protocol == 'openai':
                 data['choices'][0]['message']['reasoning_content'] = 'Remembering MK9421.'
-        elif (body.get('thinking') or {}).get('type') == 'enabled':
+        elif (body.get('thinking') or {}).get('type') == 'enabled' or body.get('reasoning_effort') == 'max':
             data = response(protocol, '80')
             if protocol == 'openai':
                 data['choices'][0]['message']['reasoning_content'] = '120 / 1.5 = 80'
@@ -310,7 +327,7 @@ def test_vendor_catalogs_are_grouped_by_protocol_and_preserve_signatures():
     assert len(catalog('deepseek', 'openai')) == 32
     assert len(catalog('deepseek', 'anthropic')) == 21
     assert len(catalog('deepseek', 'responses')) == 21
-    assert len(catalog('kimi', 'openai')) == 32
+    assert len(catalog('kimi', 'openai')) == 40
     assert len(catalog('kimi', 'anthropic')) == 21
     assert len(catalog('kimi', 'responses')) == 21
     assert len(catalog('minimax', 'openai')) == 31

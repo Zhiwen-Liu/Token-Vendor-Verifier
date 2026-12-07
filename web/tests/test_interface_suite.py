@@ -28,7 +28,7 @@ def test_all_four_vendor_suites_pass_across_all_protocols(tmp_path):
         ('deepseek', 'openai', 32, 40),
         ('deepseek', 'anthropic', 21, 29),
         ('deepseek', 'responses', 21, 28),
-        ('kimi', 'openai', 32, 40),
+        ('kimi', 'openai', 40, 48),
         ('kimi', 'anthropic', 21, 29),
         ('kimi', 'responses', 21, 28),
         ('minimax', 'openai', 31, 39),
@@ -882,3 +882,65 @@ def test_stop_sequence_in_reasoning_png_size_and_anthropic_thinking_budget(tmp_p
                                         httpx.MockTransport(lambda r: httpx.Response(200, json=oai_b)))))
     assert rep_oai['counts'] == {'consistent': 1}
     assert rep_oai['cases'][0]['platform_b']['verdict'] == 'pass'
+
+
+def test_kimi_k3_preflight_cases_verify_stop_isolation_dynamic_tools_and_128_name(tmp_path):
+    from thvv.consistency.wire import LONG_TOOL_NAME_128
+
+    # 1. stop_not_in_reasoning: detects B prematurely stopping inside reasoning_content as A-level failure.
+    s_stop = normalize(dict(mode='consistency', object_id='a', model='kimi-k3',
+                            target_b=dict(object_id='b', model='kimi-k3-vendor'),
+                            case_ids=['openai__kimi_stop_not_in_reasoning'], options={'profile': 'kimi'}))
+    b_truncated_in_reasoning = {
+        'id': 'chat-b', 'object': 'chat.completion', 'created': 1, 'model': 'kimi-k3-vendor',
+        'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {
+            'role': 'assistant', 'content': '',
+            'reasoning_content': 'The user wants <block>no',
+        }}],
+        'usage': {'prompt_tokens': 20, 'completion_tokens': 12, 'total_tokens': 32},
+    }
+    rep_stop = asyncio.run(execute_pair(s_stop, A, B, ('', ''), tmp_path / 'k3_stop',
+                                        (transport('openai'),
+                                         httpx.MockTransport(lambda r: httpx.Response(200, json=b_truncated_in_reasoning)))))
+    assert rep_stop['counts'] == {'different': 1}
+    assert rep_stop['cases'][0]['platform_a']['verdict'] == 'pass'
+    assert rep_stop['cases'][0]['platform_b']['verdict'] == 'fail'
+    assert rep_stop['cases'][0]['comparison']['severity'] == 'A'
+
+    # 2. 128-char tool name: detects silent truncation to 64 chars on B.
+    s_128 = normalize(dict(mode='consistency', object_id='a', model='kimi-k3',
+                           target_b=dict(object_id='b', model='kimi-k3-vendor'),
+                           case_ids=['openai__kimi_tool_name_128'], options={'profile': 'kimi'}))
+    seen_128 = []
+    def trunc_128(data):
+        for tc in data['choices'][0]['message'].get('tool_calls', []):
+            tc['function']['name'] = tc['function']['name'][:64]
+    rep_128 = asyncio.run(execute_pair(s_128, A, B, ('', ''), tmp_path / 'k3_128',
+                                       (transport('openai', seen=seen_128), transport('openai', mutate=trunc_128))))
+    assert len(seen_128[0]['tools'][0]['function']['name']) == 128
+    assert seen_128[0]['tools'][0]['function']['name'] == LONG_TOOL_NAME_128
+    assert rep_128['counts'] == {'different': 1}
+    assert rep_128['cases'][0]['platform_a']['verdict'] == 'pass'
+    assert rep_128['cases'][0]['platform_b']['verdict'] == 'fail'
+
+    # 3. Dynamic tools in system message: no top-level tools, tools declared inside messages[0].
+    s_dyn = normalize(dict(mode='consistency', object_id='a', model='kimi-k3',
+                           target_b=dict(object_id='b', model='kimi-k3-vendor'),
+                           case_ids=['openai__kimi_dynamic_tools_system'], options={'profile': 'kimi'}))
+    seen_dyn = []
+    rep_dyn = asyncio.run(execute_pair(s_dyn, A, B, ('', ''), tmp_path / 'k3_dyn',
+                                       (transport('openai', seen=seen_dyn), transport('openai'))))
+    assert 'tools' not in seen_dyn[0]
+    assert seen_dyn[0]['messages'][0]['role'] == 'system' and seen_dyn[0]['messages'][0]['tools']
+    assert rep_dyn['counts'] == {'consistent': 1}
+    assert rep_dyn['cases'][0]['platform_a']['verdict'] == 'pass'
+
+    # 4. Negative cases: required without tools & malformed tool_calls missing function.name must reject with 4xx.
+    s_neg = normalize(dict(mode='consistency', object_id='a', model='kimi-k3',
+                           target_b=dict(object_id='b', model='kimi-k3-vendor'),
+                           case_ids=['openai__kimi_tool_choice_required_no_tools', 'openai__kimi_toolcall_reject_malformed'],
+                           options={'profile': 'kimi'}))
+    rep_neg = asyncio.run(execute_pair(s_neg, A, B, ('', ''), tmp_path / 'k3_neg',
+                                       (transport('openai'), transport('openai'))))
+    assert rep_neg['counts'] == {'consistent': 2}
+    assert all(c['platform_a']['verdict'] == 'pass' and c['platform_b']['verdict'] == 'pass' for c in rep_neg['cases'])
