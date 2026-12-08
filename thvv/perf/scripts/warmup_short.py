@@ -20,6 +20,7 @@ phase 内把 ``args.max_tokens`` 临时设为 1（默认），phase 结束 ``fin
 - 开关：``WARMUP_MAX_TOKENS``（默认 1；设 0 关闭，沿用正式参数）。
 """
 import os
+import sys
 
 ENV_NAME = 'WARMUP_MAX_TOKENS'
 DEFAULT_MAX_TOKENS = 1
@@ -70,6 +71,7 @@ def _install(cap: int) -> None:
     print(
         f'[warmup-short] 预热阶段 max_tokens={cap}（只 prefill，正式测量不受影响；'
         f'{ENV_NAME}=0 可关）',
+        file=sys.stderr,
         flush=True,
     )
 
@@ -82,6 +84,6 @@ def install_if_enabled() -> bool:
     try:
         _install(cap)
     except Exception as exc:  # 补丁失败只降级，不让跑测挂掉
-        print(f'[warmup-short] 安装失败，已跳过：{exc}', flush=True)
+        print(f'[warmup-short] 安装失败，已跳过：{exc}', file=sys.stderr, flush=True)
         return False
     return True

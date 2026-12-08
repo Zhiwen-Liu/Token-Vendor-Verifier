@@ -91,3 +91,32 @@ def test_missing_cache_does_not_trigger_download_and_original_hf_error_is_readab
     result = failure_details(raw, kind='tokenizer')
     assert result['detail'] == 'Tokenizer本地缓存不完整，在数据分组中点击“准备缺失项”补齐。'
     assert result['error_details'] == raw
+
+
+def test_warmup_short_logs_only_to_stderr_not_stdout(capsys, monkeypatch):
+    """sitecustomize -> warmup_short must never pollute stdout captured by $(python3 setup_tokenizer.py --resolve)."""
+    from thvv.perf.scripts import warmup_short
+    import types, sys
+
+    class _DummyStrategy:
+        async def _run_phase(self, *args, **kwargs):
+            return None
+
+    fake_cl = types.ModuleType('evalscope.perf.core.strategies.closed_loop')
+    fake_cl.ClosedLoopStrategy = type('ClosedLoopStrategy', (_DummyStrategy,), {})
+    fake_mt = types.ModuleType('evalscope.perf.core.strategies.multi_turn')
+    fake_mt.MultiTurnStrategy = type('MultiTurnStrategy', (_DummyStrategy,), {})
+    for name, mod in [
+        ('evalscope', types.ModuleType('evalscope')),
+        ('evalscope.perf', types.ModuleType('evalscope.perf')),
+        ('evalscope.perf.core', types.ModuleType('evalscope.perf.core')),
+        ('evalscope.perf.core.strategies', types.ModuleType('evalscope.perf.core.strategies')),
+        ('evalscope.perf.core.strategies.closed_loop', fake_cl),
+        ('evalscope.perf.core.strategies.multi_turn', fake_mt),
+    ]:
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setenv('WARMUP_MAX_TOKENS', '1')
+    assert warmup_short.install_if_enabled() is True
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert '[warmup-short]' in captured.err
