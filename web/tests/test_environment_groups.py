@@ -236,3 +236,28 @@ def test_cleanup_restores_only_unmodified_lfs_files(tmp_path, monkeypatch):
     plan = cleanup.inventory('data', spec, [])
     assert plan['entries'] == []
     assert path.read_bytes().endswith(b'local change')
+
+
+def test_perf_data_lfs_pull_enables_forced_progress_output(tmp_path, monkeypatch):
+    env = Environment(tmp_path, threading.RLock(), lambda: False)
+    monkeypatch.setattr(engine, 'readiness', lambda: {'ready': True})
+    stub_probe(monkeypatch, lambda *args: {'ready': True, 'detail': 'fixture'})
+    pulled = [False]
+    monkeypatch.setattr(engine, 'missing_perf_data', lambda spec: [] if pulled[0] else ['200k'])
+    recorded = []
+    def fake_command(args, timeout=120, env=None, idle_timeout=None):
+        recorded.append((args, timeout, env, idle_timeout))
+        if args[:3] == ['git', 'lfs', 'pull']:
+            pulled[0] = True
+        return True
+    monkeypatch.setattr(env, 'command', fake_command)
+    spec = {'mode': 'perf', 'model': 'kimi-k3.1-pro', 'options': {'perf-command': 'bench', 'bucket': '200k'}}
+    env.start(spec, prepare=True, scope='data')
+    result = wait_job(env)
+    assert result['ready'] is True
+    lfs_calls = [c for c in recorded if c[0][:3] == ['git', 'lfs', 'pull']]
+    assert len(lfs_calls) == 1
+    args, timeout, call_env, idle_timeout = lfs_calls[0]
+    assert '--include=thvv/perf/datasets_clean/perf_zh_200k.jsonl' in args
+    assert timeout >= 1800 and idle_timeout == 300
+    assert (call_env or {}).get('GIT_LFS_FORCE_PROGRESS') == '1'

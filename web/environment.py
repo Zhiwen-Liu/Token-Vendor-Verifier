@@ -731,7 +731,8 @@ class Environment:
         if not has_lfs:
             self.item(key, label, 'missing', '请先安装 Git LFS', True, parent=parent)
             return
-        ok = self.command(['git', 'lfs', 'pull', '--include=thvv/eval/datasets/msr_vtt/'], timeout=600)
+        lfs_env = {**engine.engine_env(self.directory.parent), 'GIT_LFS_FORCE_PROGRESS': '1'}
+        ok = self.command(['git', 'lfs', 'pull', '--include=thvv/eval/datasets/msr_vtt/'], timeout=1800, env=lfs_env, idle_timeout=300)
         if not ok:
             self.item(key, label, 'missing', 'Git LFS 拉取失败或超时，请查看日志', True, parent=parent)
             return
@@ -948,7 +949,8 @@ class Environment:
             if not ok and prepare:
                 self.item(key, label, 'preparing', '正在拉取本档 Git LFS 数据', True)
                 if self.command(['git', 'lfs', 'version'], timeout=10):
-                    self.command(['git', 'lfs', 'pull', '--include=thvv/perf/datasets_clean/perf_zh_' + bucket + '.jsonl', '--exclude='], timeout=600)
+                    lfs_env = {**engine.engine_env(self.directory.parent), 'GIT_LFS_FORCE_PROGRESS': '1'}
+                    self.command(['git', 'lfs', 'pull', '--include=thvv/perf/datasets_clean/perf_zh_' + bucket + '.jsonl', '--exclude='], timeout=1800, env=lfs_env, idle_timeout=300)
                 else:
                     self.log('请先安装 Git LFS，随后重试准备。\n')
                 ok = not engine.missing_perf_data(single)
