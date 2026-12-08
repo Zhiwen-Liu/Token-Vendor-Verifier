@@ -1197,13 +1197,79 @@ def create_app(data_dir=None, run_jobs=True):
             )
         return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
 
+    @app.get('/api/tasks/{task_id}/report')
+    def task_report_endpoint(task_id: str, download: int = 0):
+        task = store.task(task_id)
+        mode = task['spec']['mode']
+        if mode == 'consistency':
+            return interface_report(task_id, download=download)
+        from urllib.parse import quote
+        from . import task_report as tr
+        folder = task_folder(task_id)
+        root = folder / 'artifacts'
+        model_tag = re.sub(r'[^0-9A-Za-z._-]+', '-', str(task.get('spec', {}).get('model') or 'report')).strip('-') or 'report'
+        if mode == 'perf':
+            native_html = tr.find_native_perf_html(root)
+            if native_html is not None:
+                html_text = native_html.read_text(encoding='utf-8', errors='replace')
+            else:
+                perf_results = []
+                for p in _iter_perf_summaries(root):
+                    try:
+                        perf = json.loads(p.read_text(), parse_constant=lambda _: None)
+                    except (ValueError, OSError):
+                        continue
+                    perf_results.append(_enrich_perf_result(p, root, perf, task))
+                perf_results.sort(key=_perf_sort_key)
+                if not perf_results:
+                    raise HTTPException(404, '尚无性能测试结果，无法导出报告')
+                html_text = tr.render_perf_report(task, perf_results)
+            ascii_name = f'perf-report-{model_tag}-{task_id[:8]}.html'
+            utf8_name = quote(f'性能测试报告_{model_tag}_{task_id[:8]}.html')
+        elif mode == 'eval':
+            summaries = []
+            for p in root.glob('**/all_eval_summary.json'):
+                try:
+                    summaries.extend(json.loads(p.read_text(), parse_constant=lambda _: None).get('results', []))
+                except (ValueError, OSError):
+                    continue
+            if not summaries:
+                raise HTTPException(404, '尚无精度评测结果，无法导出报告')
+            bl_rows = baseline_lookup()['rows']
+            html_text = tr.render_eval_report(task, summaries, bl_rows)
+            ascii_name = f'eval-report-{model_tag}-{task_id[:8]}.html'
+            utf8_name = quote(f'精度评测报告_{model_tag}_{task_id[:8]}.html')
+        else:
+            raise HTTPException(404, '不支持该任务类型的报告导出')
+        if download:
+            return Response(
+                html_text.encode('utf-8'),
+                media_type='text/html; charset=utf-8',
+                headers={'Content-Disposition': f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}'},
+            )
+        return Response(
+            html_text.encode('utf-8'),
+            media_type='text/html; charset=utf-8',
+            headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; frame-ancestors 'self'"},
+        )
+
     @app.get('/api/tasks/{task_id}/artifacts/{name:path}')
-    def artifact(task_id: str, name: str):
+    def artifact(task_id: str, name: str, download: int = 0):
         root = (task_folder(task_id) / 'artifacts').resolve()
         path = (root / name).resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise HTTPException(404, '文件不存在')
         if path.suffix == '.html':
+            if download:
+                from urllib.parse import quote
+                ascii_name = re.sub(r'[^0-9A-Za-z._-]+', '-', path.name).strip('-') or 'report.html'
+                if not ascii_name.lower().endswith('.html'):
+                    ascii_name += '.html'
+                return Response(
+                    path.read_bytes(),
+                    media_type='text/html; charset=utf-8',
+                    headers={'Content-Disposition': f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(path.name)}'},
+                )
             return Response(path.read_bytes(), media_type='text/html', headers={'Content-Security-Policy': "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'"})
         return FileResponse(path, filename=path.name)
 

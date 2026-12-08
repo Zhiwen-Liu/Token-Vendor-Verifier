@@ -655,7 +655,8 @@
     let results=t.spec.mode==='consistency'?interfaceUI.results(t):'';
     if(t.eval_results.length){
       const blRow=id=>baseline?baseline.rows.find(b=>b.dataset_id===id):null;
-      results='<h3>数据集结果</h3><div class="th-table-wrap"><table style="table-layout:auto"><thead><tr><th>数据集</th><th style="text-align:center">得分</th><th style="text-align:center">基线范围</th><th style="text-align:center">样本</th><th style="text-align:center">跳过</th><th style="text-align:center">状态</th></tr></thead><tbody>'+t.eval_results.map(r=>{
+      const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
+      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">数据集结果</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">新窗口预览报告</a><a class="th-link-button" href="'+reportUrl+'?download=1" download>导出 HTML 报告</a></div></div><div class="th-table-wrap"><table style="table-layout:auto"><thead><tr><th>数据集</th><th style="text-align:center">得分</th><th style="text-align:center">基线范围</th><th style="text-align:center">样本</th><th style="text-align:center">跳过</th><th style="text-align:center">状态</th></tr></thead><tbody>'+t.eval_results.map(r=>{
         const dName=(datasets.find(d=>d.id===r.dataset)||{}).name||r.dataset;
         const b=blRow(r.dataset);
         let rawScore=r.score!=null?Number(r.score):null;
@@ -684,7 +685,10 @@
       if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果刷入基线</button></div>';
     }
     else if(t.perf_results.length){
-      results='<h3>性能结果</h3>';
+      const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
+      const xlsxArt=(t.artifacts||[]).find(a=>a.path.includes('/_group_')&&a.path.endsWith('.xlsx'))||(t.artifacts||[]).find(a=>a.path.endsWith('.xlsx'));
+      const xlsxUrl=xlsxArt?'/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+xlsxArt.path.split('/').map(encodeURIComponent).join('/'):'';
+      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">性能结果</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">新窗口预览报告</a><a class="th-link-button" href="'+reportUrl+'?download=1" download>导出 HTML 报告</a>'+(xlsxUrl?'<a class="th-link-button" href="'+xlsxUrl+'" download>导出 Excel</a>':'')+'</div></div>';
       t.perf_results.forEach((r,i)=>{
         const get=(k,d)=>r[k]!==undefined?r[k]:d;
         const fmt=(v,u)=>v===undefined||v===null||(typeof v==='number'&&v<0)?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(2))+' '+u:String(v);
@@ -771,7 +775,7 @@
     const labels={'perf-command':'执行方式',bucket:'输入长度',number:'请求数',parallel:'并发数',buckets:'输入长度列表',ladder:'并发梯度',cooldown:'档间冷却（秒）',success:'成功率早停阈值（%）',warmup:'预热请求数','warmup-max-tokens':'预热 max_tokens','admission-model':'准入判定模型','admission-ratio':'分桶准入比例',tokenizer:'Tokenizer',limit:'每数据集题数上限',repeats:'重复次数',batch:'同时评测题数','provider-name':'供应商名称','judge-model':'裁判模型','judge-url':'裁判基础地址',sandbox:'Sandbox 配置',operation:'接口测试操作',profile:'原厂模型规则',reference:'参考任务','output-tokens':'输出 Token 上限'};
     for(const [key,value] of Object.entries(t.spec.options))view[labels[key]||(key.startsWith('n-')?key.slice(2)+' 档请求数':key)]=value;
     q('#web-task-config').innerHTML='<h3>当次配置</h3><dl class="th-fields th-space">'+Object.entries(view).map(([label,value])=>'<div><dt class="th-small">'+esc(label)+'</dt><dd style="margin:5px 0 0">'+esc(value)+'</dd></div>').join('')+'</dl><p class="th-note">未填写的参数沿用框架默认值。此处记录运行时的配置，之后修改测试对象不会更改历史记录。</p><p class="th-note">框架版本：'+esc(t.framework_commit)+'</p>';
-    q('#web-artifacts').innerHTML=t.artifacts.length?t.artifacts.map(a=>'<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="/api/tasks/'+t.id+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/')+'">'+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB</p>').join(''):'<p class="th-note">报告尚未生成。</p>';
+    q('#web-artifacts').innerHTML=t.artifacts.length?t.artifacts.map(a=>{const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');return '<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="'+u+'">'+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB'+(a.path.endsWith('.html')?' · <a href="'+u+'?download=1" download>下载 HTML</a>':'')+'</p>';}).join(''):'<p class="th-note">报告尚未生成。</p>';
   }
   async function viewTask(id){state.taskId=id;state.stage=4;lastTaskRenderStatus=null;renderStages();q('#web-task-title').textContent='正在加载任务…';await refreshTask();}
   let lastTaskRenderStatus=null;

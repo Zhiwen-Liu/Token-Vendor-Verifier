@@ -233,3 +233,62 @@ def test_eval_helpers_patch_cache_last_chunk_and_engine_normalization():
             'object_id': 'o1', 'model': 'm1', 'mode': 'perf', 'protocol': 'openai',
             'options': {'perf-command': 'bench-all', 'success': '1e-5'},
         })
+
+
+def test_perf_and_eval_html_report_export_endpoints(tmp_path):
+    """Both perf and eval tasks support inline HTML preview and ?download=1 attachment export."""
+    app = create_app(tmp_path, run_jobs=False)
+    with TestClient(app, headers=HEADERS) as client:
+        # Seed a baseline for eval comparison.
+        assert client.post('/api/baselines', json={'model': 'kimi-k3.1-pro', 'dataset': 'gpqa_diamond', 'score': 78.5}).status_code == 201
+        assert client.post('/api/baselines', json={'model': 'glm-5.4', 'dataset': 'gpqa_diamond', 'score': 74.0}).status_code == 201
+
+        # 1. Eval task -> self-contained HTML report with baseline comparison & download header.
+        eval_tid = 'evalreport001234567890abcdef1234'
+        app.state.store.execute(
+            'INSERT INTO tasks(id,payload,secrets,status,created,finished) VALUES(?,?,?,?,?,?)',
+            (eval_tid, json.dumps({
+                'spec': {'mode': 'eval', 'model': 'kimi-k3.1-pro', 'protocol': 'openai', 'datasets': ['gpqa_diamond'], 'options': {'provider-name': '百度云'}},
+                'object': {'name': '百度云', 'url': 'https://vendor.example/v1'},
+                'framework_commit': '6e7a150',
+            }), app.state.store.encrypt({}), 'succeeded', '2026-12-08T04:00:00+00:00', '2026-12-08T04:10:00+00:00'),
+        )
+        eval_dir = tmp_path / 'tasks' / eval_tid / 'artifacts/eval/run1'
+        eval_dir.mkdir(parents=True)
+        (eval_dir / 'all_eval_summary.json').write_text(json.dumps({
+            'results': [{'dataset': 'gpqa_diamond', 'score': 0.802, 'num_samples': 198, 'skipped_count': 0, 'success': True}],
+        }))
+        r_eval = client.get(f'/api/tasks/{eval_tid}/report')
+        assert r_eval.status_code == 200 and 'text/html' in r_eval.headers['content-type']
+        assert '精度（效果）评测报告' in r_eval.text and 'GPQA-Diamond' in r_eval.text and '80.20' in r_eval.text and '78.50' in r_eval.text
+        r_eval_dl = client.get(f'/api/tasks/{eval_tid}/report?download=1')
+        assert r_eval_dl.status_code == 200 and 'attachment' in r_eval_dl.headers['content-disposition']
+        assert 'eval-report-kimi-k3.1-pro' in r_eval_dl.headers['content-disposition']
+
+        # 2. Perf task without native dashboard -> renders fallback HTML report cleanly.
+        perf_fb_tid = 'perffb0000001234567890abcdef1234'
+        app.state.store.execute(
+            'INSERT INTO tasks(id,payload,secrets,status,created) VALUES(?,?,?,?,?)',
+            (perf_fb_tid, json.dumps({
+                'spec': {'mode': 'perf', 'model': 'kimi-k3.1-pro', 'protocol': 'openai', 'options': {'perf-command': 'bench', 'bucket': '32k'}},
+                'object': {'name': '百度云', 'url': 'https://vendor.example/v1'},
+            }), app.state.store.encrypt({}), 'succeeded', '2026-12-08T05:00:00+00:00'),
+        )
+        pdir = tmp_path / 'tasks' / perf_fb_tid / 'artifacts/perf/perf-32k-20261208-1200/kimi-k3.1-pro/parallel_1_number_20'
+        pdir.mkdir(parents=True)
+        (pdir / 'benchmark_summary.json').write_text(json.dumps({
+            'Total Requests': 20, 'Success Requests': 20, 'Concurrency': 1,
+            'TTFT (ms)': 412.3, 'TPOT (ms)': 14.5, 'Output Throughput (tok/s)': 68.9,
+        }))
+        r_perf_fb = client.get(f'/api/tasks/{perf_fb_tid}/report?download=1')
+        assert r_perf_fb.status_code == 200 and 'attachment' in r_perf_fb.headers['content-disposition']
+        assert '性能测试报告' in r_perf_fb.text and '412.30 ms' in r_perf_fb.text
+
+        # 3. Perf task with native _group_*/性能测试报告.html -> serves native dashboard + artifact ?download=1 works.
+        native_dir = tmp_path / 'tasks' / perf_fb_tid / 'artifacts/perf/_group_20261208-1200'
+        native_dir.mkdir(parents=True)
+        (native_dir / '性能测试报告.html').write_text('<!doctype html><html><body><h1>NATIVE PERF DASHBOARD</h1></body></html>', encoding='utf-8')
+        r_perf_native = client.get(f'/api/tasks/{perf_fb_tid}/report?download=1')
+        assert r_perf_native.status_code == 200 and 'NATIVE PERF DASHBOARD' in r_perf_native.text
+        r_art_dl = client.get(f'/api/tasks/{perf_fb_tid}/artifacts/perf/_group_20261208-1200/性能测试报告.html?download=1')
+        assert r_art_dl.status_code == 200 and 'attachment' in r_art_dl.headers['content-disposition']
