@@ -90,10 +90,10 @@ cmd_bench() {
     [[ -z "$API_URL" ]] && { echo "[fail] API_URL 未设置，请编辑 configs/.env"; exit 1; }
     [[ -z "$MODEL_NAME" ]] && { echo "[fail] MODEL_NAME 未设置，请编辑 configs/.env"; exit 1; }
 
-    # API_URL 是完整请求路径，evalscope 需要 base_url（不含 /chat/completions）
-    local base_url="$API_URL"
+    # API_URL 是完整请求路径，evalscope 需要 base_url（不含 /chat/completions 或 /messages）
+    local base_url="${API_URL%/}"
     base_url="${base_url%/chat/completions}"
-    base_url="${base_url%/v1/messages}"
+    base_url="${base_url%/messages}"
 
     echo "[bench] model=$MODEL_NAME provider=$PROVIDER"
     echo "        base_url=$base_url"

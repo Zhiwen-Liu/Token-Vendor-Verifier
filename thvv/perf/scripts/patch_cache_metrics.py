@@ -63,7 +63,7 @@ def extract_usage(obj):
         return None
     if not isinstance(obj, list):
         return None
-    for ch in obj:
+    for ch in reversed(obj):
         if isinstance(ch, dict) and ch.get("usage"):
             return ch["usage"]
     return None
@@ -136,6 +136,8 @@ def load_rows(db_path, stats=None):
         cached = details.get("cached_tokens")
         if cached is None:
             cached = usage.get("prompt_cache_hit_tokens")   # DeepSeek 顶层字段
+        if cached is None:
+            cached = usage.get("cache_read_input_tokens")   # Anthropic 顶层字段
         if cached is None:
             st["no_cached"] += 1
             continue

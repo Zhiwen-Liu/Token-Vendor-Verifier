@@ -11,7 +11,9 @@ import time
 
 _cache = {'data': None, 'time': 0}
 _cache_lock = threading.Lock()
-_inflight = threading.Event()
+_ready = threading.Event()
+_ready.set()
+_computing = False
 CACHE_TTL = 1.0
 
 
@@ -275,25 +277,29 @@ def collect_all(active_pids=None):
             'timestamp': time.time(),
         }
 
+    global _computing
     with _cache_lock:
         if _cache['data'] and time.monotonic() - _cache['time'] < CACHE_TTL:
             return _cache['data']
-        compute_here = not _inflight.is_set()
+        compute_here = not _computing
         if compute_here:
-            _inflight.set()
+            _computing = True
+            _ready.clear()
     if compute_here:
         try:
             data = _compute()
         except Exception:
             with _cache_lock:
-                _inflight.clear()
+                _computing = False
+                _ready.set()
             raise
         with _cache_lock:
             _cache['data'] = data
             _cache['time'] = time.monotonic()
-            _inflight.clear()
+            _computing = False
+            _ready.set()
         return data
-    # Another request is already computing; wait and reuse its result.
-    _inflight.wait(timeout=15)
+    # Another request is already computing; wait until it signals ready and reuse its result.
+    _ready.wait(timeout=15)
     with _cache_lock:
         return _cache['data']

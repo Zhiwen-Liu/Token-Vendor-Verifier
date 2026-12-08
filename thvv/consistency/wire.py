@@ -230,7 +230,7 @@ def request_body(spec, item):
             {'role': 'assistant', 'content': 'Recorded.'},
             {'role': 'user', 'content': 'Second code is BY624810. Return both codes in that order separated by | only.'},
         ]
-    elif kind in {'json', 'json_schema'}:
+    elif kind in {'json', 'json_schema', 'json_schema_nonstrict'}:
         system_text = 'You must respond with a valid JSON object only, without markdown code fences.'
         messages = [{'role': 'user', 'content': text}]
     elif kind == 'web_search' and protocol == 'responses':
@@ -325,8 +325,11 @@ def _clean_assistant_message(native):
     """Preserve standard assistant fields (including reasoning_content & tool_calls) while dropping gateway-specific nulls."""
     raw = deepcopy(native['choices'][0]['message'])
     msg = {'role': raw.get('role') or 'assistant', 'content': raw.get('content')}
-    if raw.get('reasoning_content') is not None:
-        msg['reasoning_content'] = raw['reasoning_content']
+    raw_rc = raw.get('reasoning_content')
+    if isinstance(raw_rc, str) and raw_rc:
+        msg['reasoning_content'] = raw_rc
+    elif raw_rc is not None and not isinstance(raw_rc, str):
+        msg['reasoning_content'] = raw_rc
     elif isinstance(raw.get('reasoning'), str) and raw.get('reasoning'):
         msg['reasoning'] = raw['reasoning']
     if raw.get('tool_calls'):
@@ -457,24 +460,29 @@ def normalize(protocol, native):
         message = choice.get('message') or {}
         text = message.get('content') or ''
         raw_rc = message.get('reasoning_content')
-        reasoning = raw_rc if raw_rc is not None else (message.get('reasoning') if isinstance(message.get('reasoning'), str) else '')
+        if isinstance(raw_rc, str) and raw_rc:
+            reasoning = raw_rc
+        elif raw_rc is not None and not isinstance(raw_rc, str):
+            reasoning = raw_rc
+        else:
+            reasoning = message.get('reasoning') if isinstance(message.get('reasoning'), str) else ''
         finish = choice.get('finish_reason')
         for c in message.get('tool_calls') or []:
             f = c.get('function') or {}
             calls.append({'id': c.get('id'), 'name': f.get('name'), 'arguments': argument(f.get('arguments'))})
     elif protocol == 'anthropic':
         for c in native.get('content') or []:
-            if c.get('type') == 'text': text += c.get('text', '')
-            elif c.get('type') == 'thinking': reasoning += c.get('thinking', '')
+            if c.get('type') == 'text': text += c.get('text') or ''
+            elif c.get('type') == 'thinking': reasoning += c.get('thinking') or ''
             elif c.get('type') == 'tool_use': calls.append({'id': c.get('id'), 'name': c.get('name'), 'arguments': argument(c.get('input'))})
         finish = native.get('stop_reason')
     else:
         for c in native.get('output') or []:
             if c.get('type') == 'message':
                 for content in c.get('content') or []:
-                    if content.get('type') == 'output_text': text += content.get('text', '')
+                    if content.get('type') == 'output_text': text += content.get('text') or ''
             elif c.get('type') == 'reasoning':
-                reasoning += ''.join(s.get('text', '') for s in (c.get('summary') or []) + (c.get('content') or []) if isinstance(s, dict))
+                reasoning += ''.join((s.get('text') or '') for s in (c.get('summary') or []) + (c.get('content') or []) if isinstance(s, dict))
             elif c.get('type') == 'function_call': calls.append({'id': c.get('call_id'), 'name': c.get('name'), 'arguments': argument(c.get('arguments'))})
         finish = native.get('status')
     if not isinstance(text, str) or not isinstance(reasoning, str):
@@ -542,7 +550,7 @@ def stream_result(protocol, raw):
                     f = c.get('function') or {}
                     entry['name'] += f.get('name') or ''
                     entry['arguments'] += f.get('arguments') or ''
-            if isinstance(chunk_usage, dict):
+            if has_usage:
                 usage = chunk_usage
                 if not choices or any(c.get('finish_reason') for c in choices): final_usage = True
         elif protocol == 'anthropic':
@@ -554,15 +562,18 @@ def stream_result(protocol, raw):
                 b = d.get('content_block') or {}
                 if b.get('type') == 'tool_use':
                     calls[d['index']] = {'id': b.get('id'), 'name': b.get('name'), 'arguments': '', 'initial': b.get('input')}
-                elif b.get('type') == 'text': text += b.get('text', '')
-                elif b.get('type') == 'thinking': reasoning += b.get('thinking', '')
+                elif b.get('type') == 'text': text += b.get('text') or ''
+                elif b.get('type') == 'thinking': reasoning += b.get('thinking') or ''
             if event == 'content_block_delta':
                 delta = d.get('delta') or {}
-                text += delta.get('text', '')
-                reasoning += delta.get('thinking', '')
-                if delta.get('type') == 'input_json_delta':
+                dtype = delta.get('type')
+                if dtype == 'text_delta' or (dtype is None and delta.get('text') is not None):
+                    text += delta.get('text') or ''
+                elif dtype == 'thinking_delta' or (dtype is None and delta.get('thinking') is not None):
+                    reasoning += delta.get('thinking') or ''
+                elif dtype == 'input_json_delta':
                     if d.get('index') not in calls: raise ValueError('工具参数片段缺少起始事件')
-                    calls[d['index']]['arguments'] += delta.get('partial_json', '')
+                    calls[d['index']]['arguments'] += delta.get('partial_json') or ''
             if event == 'message_delta':
                 finish = (d.get('delta') or {}).get('stop_reason') or finish
                 if isinstance(d.get('usage'), dict):
@@ -574,14 +585,14 @@ def stream_result(protocol, raw):
             if event in {'response.completed', 'response.incomplete', 'response.failed'}:
                 terminal = True
                 finish, usage, error = native.get('status'), native.get('usage'), native.get('error') or error
-                final_usage = isinstance(usage, dict)
-            if event == 'response.output_text.delta': text += d.get('delta', '')
-            if event == 'response.reasoning_summary_text.delta': reasoning += d.get('delta', '')
+                final_usage = isinstance(usage, dict) and bool(usage)
+            if event == 'response.output_text.delta': text += d.get('delta') or ''
+            if event == 'response.reasoning_summary_text.delta': reasoning += d.get('delta') or ''
             if event == 'response.output_item.added' and (d.get('item') or {}).get('type') == 'function_call':
                 item = d['item']; calls[d['output_index']] = {'id': item.get('call_id'), 'name': item.get('name'), 'arguments': item.get('arguments') or ''}
             if event == 'response.function_call_arguments.delta':
                 if d.get('output_index') not in calls: raise ValueError('工具参数片段缺少起始事件')
-                calls[d['output_index']]['arguments'] += d.get('delta', '')
+                calls[d['output_index']]['arguments'] += d.get('delta') or ''
     for c in calls.values():
         c['arguments'] = argument(c['arguments'] or c.get('initial'))
         c.pop('initial', None)
@@ -593,16 +604,19 @@ def stream_result(protocol, raw):
 
 
 def endpoint_url(url, protocol):
-    base = url.rstrip('/')
+    u = urlsplit(url.strip())
+    path = u.path.rstrip('/')
     if protocol == 'anthropic':
-        u = urlsplit(base)
-        path = re.sub(r'/messages$', '', u.path.rstrip('/'), flags=re.I)
+        path = re.sub(r'/messages$', '', path, flags=re.I)
         if re.search(r'/anthropic$', path, flags=re.I):
             path = path + '/v1/messages'
         else:
             path = path + '/messages'
-        return urlunsplit((u.scheme, u.netloc, path, u.query, u.fragment))
-    return base + PATHS[protocol]
+    else:
+        suffix = PATHS[protocol]
+        if not path.lower().endswith(suffix):
+            path = path + suffix
+    return urlunsplit((u.scheme, u.netloc, path, u.query, u.fragment))
 
 
 def anthropic_fallback_url(address):
@@ -641,10 +655,24 @@ async def capture(url, key, protocol, body, timeout, transport=None, *, allow_an
                             raw.extend(chunk)
                         result['wire_complete'] = True
             result['raw'] = raw.decode('utf-8')
-            observed = stream_result(protocol, result['raw']) if result['stream'] else normalize(protocol, json_value(result['raw']))
+            if result['stream']:
+                observed = stream_result(protocol, result['raw'])
+            else:
+                try:
+                    observed = normalize(protocol, json_value(result['raw']))
+                except ValueError:
+                    # Deterministic non-JSON 4xx/501 rejections (e.g. plain-text 404/501) remain comparable.
+                    if result['status'] is not None and (400 <= result['status'] < 500 or result['status'] == 501):
+                        observed = dict(native={}, text='', calls=[], reasoning_visible=False, reasoning_text='',
+                                        finish=None, usage=None, error=result['raw'].strip() or f"HTTP {result['status']}",
+                                        content_chunks=0, usage_chunks=0, non_final_chunks=0, non_final_usage_chunks=0, final_usage=False)
+                    else:
+                        raise
             result['observed'] = observed
             result['complete'] = not result['stream'] or observed['terminal']
-            if not result['complete']: result['error'] = '流式响应缺少终止事件'
+            if not result['complete']:
+                stream_err = observed.get('error')
+                result['error'] = (json.dumps(stream_err, ensure_ascii=False) if isinstance(stream_err, dict) else str(stream_err)) if stream_err else '流式响应缺少终止事件'
         except (TimeoutError, httpx.TimeoutException):
             result['error'] = '请求超过总超时，记录不完整'
         except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:

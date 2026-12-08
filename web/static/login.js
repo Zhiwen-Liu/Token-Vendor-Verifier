@@ -15,7 +15,9 @@
         headers:{'Content-Type':'application/json','X-THVV-Request':'1'},
         body:JSON.stringify({username:form.elements.username.value.trim(),password:form.elements.password.value})
       });
-      const data=await response.json();
+      const text=await response.text();
+      let data={};
+      try{data=text?JSON.parse(text):{};}catch{if(!response.ok)throw new Error('登录失败（HTTP '+response.status+'）');}
       if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'登录失败，请稍后重试');
       form.elements.password.value='';status.textContent='登录成功，正在进入控制台…';
       window.location.replace('/');

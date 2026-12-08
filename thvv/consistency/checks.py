@@ -35,6 +35,20 @@ def _step_positive_superset(key, reference_facts, result_facts):
     )
 
 
+def _step_negative_superset(key, reference_facts, result_facts):
+    """Return True if Platform A wrongly accepted a negative request (valid=False) while Platform B properly rejected it (valid=True)."""
+    if not (key.startswith('step') and '.' in key):
+        return False
+    step_prefix = key.split('.', 1)[0] + '.'
+    ref_h = (reference_facts or {}).get(step_prefix + 'handling')
+    res_h = (result_facts or {}).get(step_prefix + 'handling')
+    return (
+        isinstance(ref_h, dict) and isinstance(res_h, dict)
+        and ref_h.get('observed') == 'accepted' and not ref_h.get('valid')
+        and res_h.get('observed') == 'rejected' and bool(res_h.get('valid'))
+    )
+
+
 def _step_b_all_valid(key, result_facts):
     """Return True if all checks recorded for Platform B on this step passed."""
     if not (key.startswith('step') and '.' in key) or not result_facts:
@@ -83,6 +97,11 @@ def _positive_superset_diagnosis(key, left, right, *, reference_facts=None, resu
             if b_step_ok:
                 return '正向兼容：因平台 A 不支持而平台 B 正常支持产生的状态码/错误体伴随差异，不阻断准入'
             return '平台 A 拒绝而平台 B 接受但未通过本步功能检查，产生状态码/错误体差异'
+    if _step_negative_superset(key, reference_facts, result_facts):
+        b_step_ok = _step_b_all_valid(key, result_facts)
+        if field == 'handling':
+            return '正向兼容：平台 A（基准）误放行了异常请求，平台 B 正确拦截并返回 4xx，不阻断准入' if b_step_ok else '平台 A 误放行异常请求，平台 B 虽拒绝但错误结构未通过检查'
+        return '正向兼容：因平台 A 误放行（200）而平台 B 正确拒绝（4xx）产生的伴随字段差异，不阻断准入' if b_step_ok else '平台 A 误放行而平台 B 拒绝产生的伴随字段差异'
     if not left_valid and right_valid:
         if field == 'steps':
             b_all_ok = bool(result_facts) and all(bool(f.get('valid')) for f in result_facts.values() if isinstance(f, dict))
@@ -91,6 +110,8 @@ def _positive_superset_diagnosis(key, left, right, *, reference_facts=None, resu
             return '平台 A 未能走完全部步骤，平台 B 虽完成步骤但存在未通过检查项'
         return '正向兼容：平台 A 未通过本项检查，平台 B 正常通过，不阻断准入'
     if left_valid and right_valid:
+        if field.startswith('usage.') and isinstance(left_obs, dict) and left_obs.get('optional_in_stream') and left_obs.get('type') == 'missing':
+            return '正向兼容：OpenAI 规范下未传 include_usage 时流式 usage 可选，平台 B 额外返回了有效用量，不阻断准入'
         if field == 'web_search_trace':
             return '双方均返回了结构化搜索调用/引用证据，仅子类型字段命名不同，不影响使用'
         if field == 'tool_name_128' or (field == 'tools' and isinstance(left_obs, dict) and 'called' in left_obs):
@@ -102,7 +123,8 @@ def _positive_superset_diagnosis(key, left, right, *, reference_facts=None, resu
                 'cache_fields': '缓存用量观测字段',
             }
             return f'正向兼容：平台 B 返回了更完整的{labels.get(field, "观测字段")}，不阻断准入'
-    if field.startswith('usage.') and isinstance(left_obs, dict) and left_obs.get('optional_in_stream'):
+    if (field.startswith('usage.') and isinstance(left_obs, dict) and left_obs.get('optional_in_stream')
+            and isinstance(right_obs, dict) and right_obs.get('type') == 'missing'):
         return 'OpenAI 规范下未传 stream_options.include_usage=true 时流式 usage 属可选字段；平台 A 默认返回而平台 B 未返回，建议对齐'
     return None
 
@@ -121,12 +143,21 @@ def classify_difference(key, left, right, *, reference_facts=None, result_facts=
         b_step_ok = _step_b_all_valid(key, result_facts)
         if field in {'handling', 'http', 'error', 'error.type', 'error.code', 'error.param'}:
             return 'C' if b_step_ok else 'B'
+    if _step_negative_superset(key, reference_facts, result_facts):
+        b_step_ok = _step_b_all_valid(key, result_facts)
+        if field in {'handling', 'http'} or right is None:
+            return 'C' if b_step_ok else 'B'
     if not left_valid and right_valid:
         if field == 'steps':
             b_all_ok = bool(result_facts) and all(bool(f.get('valid')) for f in result_facts.values() if isinstance(f, dict))
             return 'C' if b_all_ok else 'B'
         return 'C'
     if left_valid and right_valid:
+        if field.startswith('usage.') and isinstance(left_obs, dict) and left_obs.get('optional_in_stream'):
+            if left_obs.get('type') == 'missing' and isinstance(right_obs, dict) and right_obs.get('type') in ('integer', 'number'):
+                return 'C'
+            if isinstance(right_obs, dict) and right_obs.get('type') == 'missing':
+                return 'B'
         if field in {'content_type', 'finish', 'web_search_trace', 'tool_name_128'}:
             return 'C'
         if field == 'tools' and isinstance(left_obs, dict) and 'called' in left_obs:
@@ -135,12 +166,22 @@ def classify_difference(key, left, right, *, reference_facts=None, result_facts=
             return 'C'
     if field in {'content_type', 'finish'}:
         return 'A'
-    if field.startswith('usage.') and isinstance(left_obs, dict) and left_obs.get('optional_in_stream'):
+    if (field.startswith('usage.') and isinstance(left_obs, dict) and left_obs.get('optional_in_stream')
+            and isinstance(right_obs, dict) and right_obs.get('type') == 'missing'):
         return 'B'
     if field == 'input_token_stability':
         a_stable = isinstance(left_obs, dict) and bool(left_obs.get('stable'))
         b_stable = isinstance(right_obs, dict) and bool(right_obs.get('stable'))
         return 'B' if (a_stable and b_stable) else 'A'
+    if field == 'input_token_slope':
+        da = left_obs.get('delta') if isinstance(left_obs, dict) else None
+        db = right_obs.get('delta') if isinstance(right_obs, dict) else None
+        if da is not None and db is not None and da > 0:
+            ratio = db / da
+            if db <= 0 or ratio >= 1.5 or ratio <= 0.7:
+                return 'A'
+            return 'B'
+        return 'B'
     if field == 'input_token_tool_overhead':
         da = left_obs.get('delta') if isinstance(left_obs, dict) else None
         db = right_obs.get('delta') if isinstance(right_obs, dict) else None
@@ -225,12 +266,12 @@ def _compare_fact(left_obs, right_obs):
             rel_tol = left_obs.get('rel_tol', 0.15)
             tol = max(abs_tol, round(rel_tol * max(abs(da), 1)))
             diff = db - da
-            if abs(diff) <= tol:
-                return True, None
             feat = left_obs.get('feature', '特性')
             if db <= 0 < da:
-                diag = f"B 侧{feat}增量为 {db}（A 为 +{da}），疑似静默丢弃或未计入该输入"
-            elif diff > 0:
+                return False, f"B 侧{feat}增量为 {db}（A 为 +{da}），疑似静默丢弃或未计入该输入"
+            if abs(diff) <= tol:
+                return True, None
+            if diff > 0:
                 diag = f"B 侧{feat}多消耗 +{diff} tokens（A=+{da}，B=+{db}，容差 ±{tol}），疑似模板改写或额外注入"
             else:
                 diag = f"B 侧{feat}少消耗 {abs(diff)} tokens（A=+{da}，B=+{db}，容差 ±{tol}），疑似计费口径不同或字段裁剪"
@@ -314,6 +355,9 @@ def evaluate(protocol, item, evidence):
         prefix = f'step{index + 1}.'
         status = ev['status']
         check(prefix + 'http', 'HTTP 状态', '记录实际状态，对照两侧响应', status, status is not None)
+        # HTTP 501 (Not Implemented) is a deterministic feature-rejection response, not a transient outage.
+        if status in (401, 403, 429) or status is None or (status >= 500 and status != 501):
+            return dict(checks=checks, facts=facts, verdict='unknown', reference_usable=False, reason='鉴权、限流或服务异常，不能作为有效参考')
         if not ev['complete']:
             check(prefix + 'complete', '响应完整且可解析', True, ev.get('error') or False, False)
             return dict(checks=checks, facts=facts, verdict='fail' if ev['wire_complete'] and not ev['stream'] else 'unknown',
@@ -323,9 +367,6 @@ def evaluate(protocol, item, evidence):
         negative = kind in {'invalid_limit', 'missing_input', 'negative_reject', 'toolcall_reject_malformed', 'tool_schema_recursive_reject'}
         check(prefix + 'handling', '请求处理', '拒绝异常参数' if negative else '接受请求',
               'accepted' if accepted else 'rejected', (not accepted and status is not None and 400 <= status < 500) if negative else accepted)
-        # HTTP 501 (Not Implemented) is a deterministic feature-rejection response, not a transient outage.
-        if status in (401, 403, 429) or status is None or (status >= 500 and status != 501):
-            return dict(checks=checks, facts=facts, verdict='unknown', reference_usable=False, reason='鉴权、限流或服务异常，不能作为有效参考')
         if not accepted:
             error = observed.get('error')
             shape = {str(k): typename(v) for k, v in error.items()} if isinstance(error, dict) else typename(error)
@@ -395,9 +436,9 @@ def evaluate(protocol, item, evidence):
             usage_fact = {'type': typename(value), 'non_negative': type(value) in (int, float) and value >= 0}
             if optional_stream_usage:
                 usage_fact['optional_in_stream'] = True
-            check(prefix + 'usage.' + key, '用量 ' + key, '非负整数', '（字段缺失）' if value is MISSING else value,
-                  type(value) is int and value >= 0,
-                  fact=usage_fact)
+            usage_ok = (value is MISSING and optional_stream_usage) or (type(value) is int and value >= 0)
+            check(prefix + 'usage.' + key, '用量 ' + key, '非负整数（未开 include_usage 时可选）' if optional_stream_usage else '非负整数',
+                  '（字段缺失）' if value is MISSING else value, usage_ok, fact=usage_fact)
         eff_in = effective_input_tokens(protocol, observed['usage'])
         input_tokens_series.append(eff_in)
 
@@ -587,7 +628,7 @@ def evaluate(protocol, item, evidence):
             stop_token = rules.get('stop_token', '</block>')
             rtext = (observed.get('reasoning_text') or '').strip()
             content_ok = text == expected_content
-            truncated_in_reasoning = (not text) and bool(rtext) and (stop_token not in rtext)
+            truncated_in_reasoning = (not text) and bool(rtext) and (stop_token not in rtext) and observed.get('finish') != 'length'
             actual_display = '（在思考阶段被提前截断，正文为空）' if truncated_in_reasoning else text
             check(prefix + 'stop_content', '停止词仅截断正文（不误截断思考）', expected_content,
                   actual_display, content_ok,
@@ -735,7 +776,8 @@ def evaluate(protocol, item, evidence):
                   scope='比较是否返回 request_id 及是否回显请求值；未回显时允许各自生成不同随机标识')
         for path in rules.get('fields', []):
             value = at(native, path)
-            check(prefix + '.'.join(path), '专属字段 ' + '.'.join(path), '非负整数', typename(value), type(value) is int and value >= 0,
+            check(prefix + '.'.join(path), '专属字段 ' + '.'.join(path), '非负整数',
+                  '（字段缺失）' if value is MISSING else value, type(value) is int and value >= 0,
                   fact={'type': typename(value), 'non_negative': type(value) in (int, float) and value >= 0})
         if rules.get('reasoning') == 'absent':
             check(prefix + 'visible_reasoning', '关闭后的可见思考内容', False, observed['reasoning_visible'], not observed['reasoning_visible'])

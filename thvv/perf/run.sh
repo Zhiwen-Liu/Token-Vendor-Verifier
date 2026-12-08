@@ -424,14 +424,14 @@ cmd_check() {
 }
 
 cmd_bench() {
-    ensure_perf_deps
-    auto_detect_tokenizer
-    ensure_tokenizer_cached
-    local bucket="$1"
+    local bucket="${1:-}"
+    [[ -z "$bucket" ]] && { echo "用法: bash run.sh bench <bucket> [number] [parallel]"; exit 1; }
     local n="${2:-500}"
     local p="${3:-10}"
     local ds="${DATASET_DIR}/perf_zh_${bucket}.jsonl"
     [[ ! -f "$ds" ]] && { echo "数据集不存在: $ds"; exit 1; }
+    ensure_perf_deps
+    auto_detect_tokenizer
     validate_conn || exit 1
 
     local range=($(bucket_range "$bucket"))
@@ -439,8 +439,8 @@ cmd_bench() {
     local tok; tok=$(bucket_tokenizer "$bucket")
     if [[ "$tok" != "$TOKENIZER" ]]; then
         echo "[info] 档位 $bucket 使用数据集构建分词器: $tok（模型分词器: $TOKENIZER）" >&2
-        ensure_tokenizer_cached "$tok"
     fi
+    ensure_tokenizer_cached "$tok"
     local ts=$(date +%Y%m%d-%H%M)
     local out="results/perf-${bucket}-${ts}"
     mkdir -p "$out"
@@ -532,14 +532,14 @@ parallel_number() {
 # ---- 从 benchmark_summary.json 提取成功率（跑完后用）----
 extract_success_rate() {
     local summary_file="$1"
-    python3 -c "
+    python3 -c '
 import json, sys
-with open('$summary_file') as f:
+with open(sys.argv[1]) as f:
     d = json.load(f)
-total = d.get('Total Requests', 0)
-success = d.get('Success Requests', 0)
-print(f'{success / max(total, 1) * 100:.2f}')
-" 2>/dev/null || echo "0"
+total = d.get("Total Requests", 0)
+success = d.get("Success Requests", 0)
+print(f"{success / max(total, 1) * 100:.2f}")
+' "$summary_file" 2>/dev/null || echo "0"
 }
 
 # ---- 全档位压测（梯度递进 + 冷却）----
@@ -549,8 +549,8 @@ cmd_bench_all() {
     ensure_perf_deps
     validate_conn || exit 1
     auto_detect_tokenizer
-    ensure_tokenizer_cached
-    local default_tokenizer_path="$TOKENIZER_LOCAL_PATH"
+    local resolved_tok=""
+    local resolved_tok_path=""
 
     # 1m 档暂停默认压测（数据集保留），显式 BUCKETS=...1m 或 bench 1m 仍可运行
     local buckets="${BUCKETS:-1k 9k 16k 32k 64k 128k 200k 512k}"
@@ -625,9 +625,14 @@ cmd_bench_all() {
                 [[ $extra -le $max_par ]] && cur_conc+=("$extra")
             done
         fi
-        # 无论梯度来自默认值还是用户输入，都去重升序，保证并发从小到大依次压测
+        # 无论梯度来自默认值还是用户输入，都去重升序，保证并发从小到大依次压测（兼容 macOS Bash 3.2）
         if [[ ${#cur_conc[@]} -gt 1 ]]; then
-            mapfile -t cur_conc < <(printf '%s\n' "${cur_conc[@]}" | sort -n -u)
+            local -a sorted_conc=()
+            local _p
+            while IFS= read -r _p; do
+                [[ -n "$_p" ]] && sorted_conc+=("$_p")
+            done < <(printf '%s\n' "${cur_conc[@]}" | sort -n -u)
+            cur_conc=("${sorted_conc[@]}")
         fi
         if [[ ${#cur_conc[@]} -eq 0 ]]; then
             tlog "⏭ [$label] 并发上限 ${max_par}（单条 ${once_tokens} token，TPM 预算 ${tpm_budget}/min）低于梯度最小值，跳过该档位"
@@ -638,10 +643,15 @@ cmd_bench_all() {
         tlog "========== [$idx/$total] bucket=$label  并发梯度: ${cur_conc[*]}（单条 ${once_tokens} token，并发上限 ${max_par}）(早停阈值: 成功率<${sr_min}%) =========="
 
         local tok; tok=$(bucket_tokenizer "$label")
-        TOKENIZER_LOCAL_PATH="$default_tokenizer_path"
-        if [[ "$tok" != "$TOKENIZER" ]]; then
-            tlog "[info] 档位 $label 使用数据集构建分词器: $tok（模型分词器: $TOKENIZER）"
+        if [[ "$tok" != "$resolved_tok" || -z "$resolved_tok_path" ]]; then
+            if [[ "$tok" != "$TOKENIZER" ]]; then
+                tlog "[info] 档位 $label 使用数据集构建分词器: $tok（模型分词器: $TOKENIZER）"
+            fi
             ensure_tokenizer_cached "$tok"
+            resolved_tok="$tok"
+            resolved_tok_path="$TOKENIZER_LOCAL_PATH"
+        else
+            TOKENIZER_LOCAL_PATH="$resolved_tok_path"
         fi
 
         local bucket_stopped=0
@@ -666,6 +676,8 @@ cmd_bench_all() {
             tlog "        out=$out"
 
             # stdbuf 让 evalscope 输出无缓冲，tee 同时写日志和控制台（QCI 可实时看到进度）
+            local step_log="$out/run.log"
+            [[ -f "$step_log" ]] && step_log="$out/run-p${p}-n${n}.log"
             line_buffered evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
         --tokenizer-path "$TOKENIZER_LOCAL_PATH" \
@@ -680,45 +692,51 @@ cmd_bench_all() {
         --warmup-num "$wn" \
         --connect-timeout 60 --read-timeout 600 --db-commit-interval 5 \
         --outputs-dir "$out" --no-timestamp --no-test-connection \
-        2>&1 | tee "$out/run.log" &
+        2>&1 | tee "$step_log" &
             local pid=$!
-            tlog "[bench] PID=$pid  日志: $out/run.log"
+            tlog "[bench] PID=$pid  日志: $step_log"
 
             # tee 的 PID 是 $pid，evalscope 是子进程；等待 tee 结束（evalscope 结束后 tee 也会结束）
             # 不做运行中 kill——参考 benjaminswu-perf：等 evalscope 自然跑完再判断成功率
             local tee_pid=$pid
             local wait_secs=0
             while kill -0 "$tee_pid" 2>/dev/null; do
-                sleep 30
-                wait_secs=$((wait_secs+30))
-                tlog "⏳ [$label/p=$p] 仍在运行 ... 已等待 ${wait_secs}s (PID=$pid)"
+                sleep 2
+                wait_secs=$((wait_secs+2))
+                if (( wait_secs % 30 == 0 )); then
+                    tlog "⏳ [$label/p=$p] 仍在运行 ... 已等待 ${wait_secs}s (PID=$pid)"
+                fi
             done
+            wait "$tee_pid" 2>/dev/null || true
             tlog "⏳ [$label/p=$p] 已结束，耗时 ${wait_secs}s"
 
             # 软链必须用相对 group 目录的路径：$out 是 results/perf-xxx，
             # 写成 "$out" 会被解析成 results/_group_xxx/results/perf-xxx（不存在），
             # 导致组目录下扫不到 benchmark_data.db、汇总 HTML 生成失败。
-            ln -sfn "../$(basename "$out")" "$group_dir/$(basename "$out")"
-            group_runs+=("$(basename "$out")")
+            local run_name; run_name=$(basename "$out")
+            ln -sfn "../$run_name" "$group_dir/$run_name"
+            if [[ " ${group_runs[*]:-} " != *" $run_name "* ]]; then
+                group_runs+=("$run_name")
+            fi
 
-            # 跑完后从 benchmark_summary.json 提取成功率，判断是否早停
+            # 跑完后精确匹配本并发步的 benchmark_summary.json（防止同分钟碰撞读到上一步结果）
             local summary
-            summary=$(find "$out" -maxdepth 4 -name benchmark_summary.json 2>/dev/null | head -1)
+            summary=$(find "$out" -maxdepth 4 -path "*/parallel_${p}_number_${n}/benchmark_summary.json" 2>/dev/null | head -1 || true)
             if [[ -n "$summary" ]]; then
                 local sr
                 sr=$(extract_success_rate "$summary")
                 tlog "✅ [$label/p=$p] done → 成功率=${sr}%"
                 n_done=$((n_done+1))
 
-                # 成功率 < 阈值 → 早停该 bucket（用 awk 做浮点比较）
-                if [[ -n "$sr_min" ]] && echo "$sr_min <= 0" | bc | grep -q "^1$"; then
+                # 成功率 < 阈值 → 早停该 bucket（纯 awk 浮点比较，不依赖 bc）
+                if [[ -z "$sr_min" ]] || awk "BEGIN{exit !($sr_min <= 0)}"; then
                     :  # 阈值为 0，关闭早停
                 elif awk "BEGIN{exit !($sr < $sr_min)}"; then
                     tlog "🛑 [$label/p=$p] 成功率 ${sr}% < ${sr_min}%，停止该 bucket 剩余更高并发，切换下一个 bucket"
                     bucket_stopped=1; break
                 fi
             else
-                tlog "❌ [$label/p=$p] 未生成 benchmark_summary.json (查看 $out/run.log)"
+                tlog "❌ [$label/p=$p] 未生成 benchmark_summary.json (查看 $step_log)"
                 n_fail=$((n_fail+1)); bucket_stopped=1; break
             fi
         done
@@ -745,10 +763,11 @@ cmd_bench_all() {
     #   组目录内的 run 软链可正常扫描，且不会混入 results/ 下其他历史 run）
     # 只统计本次跑出的 run：否则 results/ 下的历史构建会被一起算进交付表格
     # （必须在命中率重算之前定义，否则 --filter 为空会扫描全部历史 run）
-    local -a xlsx_filter=()
-    if [[ ${#group_runs[@]} -gt 0 ]]; then
-        xlsx_filter=(--filter "${group_runs[@]}")
+    if [[ ${#group_runs[@]} -eq 0 ]]; then
+        tlog "❌ 未执行任何压测档位，跳过报告生成"
+        return 1
     fi
+    local -a xlsx_filter=(--filter "${group_runs[@]}")
     tlog "[report] 重算缓存命中率（有明确 usage 明细则写回 summary，无明细沿用原生值）..."
     python3 scripts/patch_cache_metrics.py --results-dir results \
         ${xlsx_filter[@]+"${xlsx_filter[@]}"} \
@@ -789,6 +808,10 @@ cmd_bench_all() {
         tlog "📊 报告(Excel): $group_dir/$xlsx_name"
     else
         tlog "⚠ 报告(Excel) 未生成，原因见 $group_log"
+    fi
+    if [[ $n_done -eq 0 ]]; then
+        tlog "❌ 所有压测并发点均未产出有效结果（失败 $n_fail 个）"
+        return 1
     fi
 }
 

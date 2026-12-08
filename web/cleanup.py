@@ -59,7 +59,10 @@ def inventory(scope, spec, tokenizer_names, data_dir=None):
             for bucket in selected_buckets(spec):
                 relative = f'thvv/perf/datasets_clean/perf_zh_{bucket}.jsonl'
                 path = engine.ROOT / relative
-                pointer = subprocess.check_output(['git', 'show', 'HEAD:' + relative], cwd=engine.ROOT)
+                try:
+                    pointer = subprocess.check_output(['git', 'show', 'HEAD:' + relative], cwd=engine.ROOT, stderr=subprocess.DEVNULL)
+                except (subprocess.CalledProcessError, OSError):
+                    continue
                 match = re.fullmatch(rb'version https://git-lfs.github.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d+)\n', pointer)
                 if not match or not path.is_file() or path.is_symlink() or path.stat().st_size < 200:
                     continue
@@ -69,19 +72,25 @@ def inventory(scope, spec, tokenizer_names, data_dir=None):
                     notes.append(f'{bucket} 档文件与仓库版本不同，保留此文件。')
                     continue
                 add(path, engine.ROOT / 'thvv/perf/datasets_clean', f'压测数据 · {bucket}（恢复下载占位文件）', pointer.decode())
-        ms_root = Path(os.environ.get('MODELSCOPE_CACHE', Path.home() / '.cache/modelscope')) / 'models'
+        ms_base = Path(os.environ.get('MODELSCOPE_CACHE', Path.home() / '.cache/modelscope'))
+        ms_root = ms_base / 'models'
+        ms_hub_root = ms_base / 'hub' / 'models'
         hf_home = Path(os.environ.get('HF_HOME', Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'huggingface'))
         hf_root = Path(os.environ.get('HF_HUB_CACHE', os.environ.get('HUGGINGFACE_HUB_CACHE', hf_home / 'hub')))
         for name in tokenizer_names:
             if not re.fullmatch(r'[\w.-]+/[\w.-]+', name) or any(part in ('.', '..') for part in name.split('/')):
                 notes.append(f'自定义本地 Tokenizer 保留：{name}')
                 continue
-            for root, folder, source in [(ms_root, name.replace('/', '--'), '魔搭'),
-                                         (hf_root, 'models--' + name.replace('/', '--'), 'HF')]:
+            candidates = [
+                (ms_root, name.replace('/', '--'), '魔搭'),
+                (ms_hub_root, name, '魔搭'),
+                (hf_root, 'models--' + name.replace('/', '--'), 'HF'),
+            ]
+            for root, folder, source in candidates:
                 path = root / folder
-                # A shared repo may also contain model weights. Never delete those.
-                if path.is_dir() and any(p.suffix in ('.safetensors', '.bin', '.pt', '.pth', '.onnx', '.gguf')
-                                          for p in (path / 'snapshots').rglob('*')):
+                # A shared repo may also contain model weights (HF under snapshots/, ModelScope flat). Never delete those.
+                if path.is_dir() and any(p.is_file() and p.suffix.lower() in ('.safetensors', '.bin', '.pt', '.pth', '.onnx', '.gguf')
+                                         for p in path.rglob('*')):
                     notes.append(f'{source} {name} 缓存含模型权重，保留整个目录。')
                     continue
                 add(path, root, f'Tokenizer · {name}（{source}共享缓存）')

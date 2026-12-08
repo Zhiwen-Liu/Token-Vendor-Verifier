@@ -692,7 +692,7 @@ SUITES = {
                     '源自 KVV test_stop.py：要求输出 <block>no</block> 并设 stop=["</block>"]，验证停止词仅截断正文为 <block>no，不在思考阶段提前误截断。',
                     'stop_not_in_reasoning', category='Kimi K3.1 Pro 准入', group='special',
                     doc_ref='Kimi-Vendor-Verifier · K3.1 Pro · test_stop.py',
-                    overrides={'stream': False, 'max_tokens': 1024, 'stop': ['</block>']},
+                    overrides={'stream': False, 'max_tokens': 2048, 'stop': ['</block>']},
                     rules={'expected_content': '<block>no', 'stop_token': '</block>'},
                 ),
                 case(

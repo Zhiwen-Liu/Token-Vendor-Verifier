@@ -66,7 +66,8 @@ async def execute(spec, url, key, output, reference=None, transport=None):
                 req_url = (resolved_anthropic['url'] or url) if protocol == 'anthropic' else url
                 ev = await capture(req_url, key, protocol, body, int(spec['options']['timeout']), transport)
                 if protocol == 'anthropic' and resolved_anthropic['url'] is None and ev.get('status') not in (None, 404) and ev.get('url'):
-                    resolved_anthropic['url'] = re.sub(r'/messages$', '', ev['url'], flags=re.I)
+                    u = wire.urlsplit(ev['url'])
+                    resolved_anthropic['url'] = wire.urlunsplit((u.scheme, u.netloc, re.sub(r'/messages$', '', u.path, flags=re.I), u.query, u.fragment))
                 row['evidence'].append(ev)
                 save(output / (item['id']+'.json'), row, key)
                 if step + 1 < item['steps']:
@@ -131,7 +132,8 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
                 req_url = (resolved_anthropic[side] or target['url']) if item['protocol'] == 'anthropic' else target['url']
                 ev = await capture(req_url, key, item['protocol'], body, int(spec['options']['timeout']), transport)
                 if item['protocol'] == 'anthropic' and resolved_anthropic[side] is None and ev.get('status') not in (None, 404) and ev.get('url'):
-                    resolved_anthropic[side] = re.sub(r'/messages$', '', ev['url'], flags=re.I)
+                    u = wire.urlsplit(ev['url'])
+                    resolved_anthropic[side] = wire.urlunsplit((u.scheme, u.netloc, re.sub(r'/messages$', '', u.path, flags=re.I), u.query, u.fragment))
                 row['evidence'].append(ev)
                 save(output/(item['id']+'.'+side+'.json'), row, keys)
                 if step + 1 < item['steps']:
@@ -191,7 +193,9 @@ def main():
             asyncio.run(execute_pair(config['spec'], config['target_a'], config['target_b'],
                                     (os.environ.get('TVV_INTERFACE_KEY', ''), os.environ.get('TVV_INTERFACE_KEY_B', '')), directory/'results'))
         else:
-            asyncio.run(execute(config['spec'], config['url'], os.environ.get('TVV_INTERFACE_KEY', ''), directory / 'results', reference))
+            target_a = config.get('target_a') or {}
+            base_url = (target_a.get('anthropic_url') or '').strip() if config['spec'].get('protocol') == 'anthropic' else ''
+            asyncio.run(execute(config['spec'], base_url or config['url'], os.environ.get('TVV_INTERFACE_KEY', ''), directory / 'results', reference))
     except KeyboardInterrupt:
         return 130
     return 0

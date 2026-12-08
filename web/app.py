@@ -6,6 +6,7 @@ import fcntl
 import html
 import io
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -310,18 +311,18 @@ class CleanupInput(BaseModel):
 
 
 class BaselineEntry(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     model: str = Field(min_length=1, max_length=200)
     dataset: str = Field(min_length=1, max_length=200)
-    score: float
+    score: float = Field(allow_inf_nan=False)
 
 
 class PerfBaselineEntry(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     model: str = Field(min_length=1, max_length=200)
     scenario: str = Field(min_length=1, max_length=200)
     metric: str = Field(min_length=1, max_length=200)
-    value: float
+    value: float = Field(allow_inf_nan=False)
 
 
 class BaselineImport(BaseModel):
@@ -356,6 +357,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript('''
         PRAGMA journal_mode=WAL;
+        PRAGMA busy_timeout=5000;
         CREATE TABLE IF NOT EXISTS console_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,url TEXT NOT NULL,secret TEXT NOT NULL,updated TEXT NOT NULL,anthropic_url TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,payload TEXT NOT NULL,secrets TEXT NOT NULL,status TEXT NOT NULL,created TEXT NOT NULL,started TEXT,finished TEXT,error TEXT,exit_code INTEGER);
@@ -457,7 +459,7 @@ class Store:
 def redact(text, secrets):
     text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text)
     text = re.sub(r'\x1b\].*?\x07', '', text)
-    for value in sorted((s for s in secrets.values() if s), key=len, reverse=True):
+    for value in sorted((s for s in secrets.values() if s and len(s) >= 6), key=len, reverse=True):
         for representation in (value, json.dumps(value)[1:-1], html.escape(value, quote=True)):
             text = text.replace(representation, '[REDACTED]')
     return text
@@ -495,12 +497,16 @@ def publish_artifacts(workspace, target, secrets):
             if mode == 'consistency':
                 shutil.copy2(path, dest)
             elif suffix == '.xlsx':
-                with zipfile.ZipFile(path) as src, zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as out:
-                    for name in src.namelist():
-                        data = src.read(name)
-                        if name.endswith(('.xml', '.rels')):
-                            data = redact(data.decode('utf-8'), secrets).encode('utf-8')
-                        out.writestr(name, data)
+                try:
+                    with zipfile.ZipFile(path) as src, zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as out:
+                        for name in src.namelist():
+                            data = src.read(name)
+                            if name.endswith(('.xml', '.rels')):
+                                data = redact(data.decode('utf-8'), secrets).encode('utf-8')
+                            out.writestr(name, data)
+                except (zipfile.BadZipFile, OSError):
+                    dest.unlink(missing_ok=True)
+                    continue
             else:
                 dest.write_text(redact(path.read_text(errors='replace'), secrets), encoding='utf-8')
     files = [p for p in target.rglob('*') if p.is_file()]
@@ -508,9 +514,18 @@ def publish_artifacts(workspace, target, secrets):
         with tarfile.open(target / 'results.tar.gz', 'w:gz') as archive:
             for path in files:
                 archive.add(path, arcname=path.relative_to(target))
+    backup = final.with_name(final.name + '.old')
+    shutil.rmtree(backup, ignore_errors=True)
     if final.exists():
-        shutil.rmtree(final)
-    target.replace(final)
+        final.replace(backup)
+    try:
+        target.replace(final)
+    except Exception:
+        if backup.exists() and not final.exists():
+            backup.replace(final)
+        raise
+    finally:
+        shutil.rmtree(backup, ignore_errors=True)
 
 
 class Runner:
@@ -540,18 +555,29 @@ class Runner:
 
     def close(self):
         self.stop_event.set()
-        if self.process and self.process.poll() is None:
-            if self.paused:
+        with self.control_lock:
+            proc = self.process
+            was_paused = self.paused
+            self.paused = False
+        if proc and proc.poll() is None:
+            if was_paused:
                 try:
-                    os.killpg(self.process.pid, signal.SIGCONT)
+                    os.killpg(proc.pid, signal.SIGCONT)
                 except (OSError, ProcessLookupError):
                     pass
-                self.paused = False
-            os.killpg(self.process.pid, signal.SIGTERM)
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except (OSError, ProcessLookupError):
+                pass
         self.jobs.put(None)
         self.thread.join(timeout=10)
-        if self.process and self.process.poll() is None:
-            os.killpg(self.process.pid, signal.SIGKILL)
+        with self.control_lock:
+            proc = self.process
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
             self.thread.join(timeout=5)
 
     def work(self):
@@ -584,7 +610,7 @@ class Runner:
                 if runs:
                     cmd.extend(['--use_cache', str(runs[0])])
             retry_of = task.get('retry_of')
-            if retry_of:
+            if retry_of and not is_resume:
                 src_eval = self.store.directory / 'tasks' / retry_of / 'artifacts' / 'eval'
                 cache_root = workspace / 'eval' / 'results' / '_retry_cache'
                 if src_eval.is_dir():
@@ -612,7 +638,15 @@ class Runner:
                 code = self.process.wait()
             publish_artifacts(workspace, folder / 'artifacts', task['secrets'])
             status = 'succeeded' if code == 0 else 'failed'
-            if not any((folder / 'artifacts').glob('**/*.json')):
+            artifacts_dir = folder / 'artifacts'
+            task_mode = task['spec']['mode']
+            if task_mode == 'perf':
+                has_summary = any(artifacts_dir.glob('**/benchmark_summary.json'))
+            elif task_mode == 'eval':
+                has_summary = any(artifacts_dir.glob('**/all_eval_summary.json')) or any(artifacts_dir.glob('**/eval_summary.json'))
+            else:
+                has_summary = any(artifacts_dir.glob('**/*.json'))
+            if not has_summary:
                 status, error = 'failed', '框架未生成结果摘要，请查看运行日志'
             if self.stop_event.is_set():
                 status, error = 'interrupted', '服务关闭导致任务中断'
@@ -635,13 +669,23 @@ class Runner:
         with self.control_lock:
             if self.current_task_id == task_id:
                 self.cancel_event.set()
-                if self.process and self.process.poll() is None:
+                proc = self.process
+                if proc and proc.poll() is None:
                     try:
                         if self.paused:
-                            os.killpg(self.process.pid, signal.SIGCONT)
-                        os.killpg(self.process.pid, signal.SIGTERM)
+                            os.killpg(proc.pid, signal.SIGCONT)
+                        os.killpg(proc.pid, signal.SIGTERM)
                     except (OSError, ProcessLookupError):
                         pass
+                    def _escalate(target_proc):
+                        try:
+                            target_proc.wait(timeout=8)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                os.killpg(target_proc.pid, signal.SIGKILL)
+                            except (OSError, ProcessLookupError):
+                                pass
+                    threading.Thread(target=_escalate, args=(proc,), daemon=True).start()
                 self.paused = False
                 return True
             changed = self.store.execute(
@@ -822,11 +866,13 @@ def create_app(data_dir=None, run_jobs=True):
         if any(ord(c) < 32 for c in key):
             raise ValueError('密钥不能包含换行或控制字符')
         object_id = object_id or uuid.uuid4().hex
+        ts = now()
         try:
-            store.execute('INSERT INTO objects(id,name,url,secret,updated,anthropic_url) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,secret=excluded.secret,updated=excluded.updated,anthropic_url=excluded.anthropic_url', (object_id, name, url, store.encrypt({'api_key': key}), now(), anthropic_url))
+            store.execute('INSERT INTO objects(id,name,url,secret,updated,anthropic_url) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,secret=excluded.secret,updated=excluded.updated,anthropic_url=excluded.anthropic_url', (object_id, name, url, store.encrypt({'api_key': key}), ts, anthropic_url))
         except sqlite3.IntegrityError:
             raise HTTPException(409, '对象名称已存在') from None
-        return next(o for o in objects() if o['id'] == object_id)
+        return {'id': object_id, 'name': name, 'url': url, 'anthropic_url': anthropic_url,
+                'updated': ts, 'has_api_key': bool(key)}
 
     @app.post('/api/objects', status_code=201)
     def add_object(data: ObjectInput):
@@ -988,6 +1034,7 @@ def create_app(data_dir=None, run_jobs=True):
             judge = judge_check(spec['options'], secrets['judge_api_key'])
             if not judge['ready']:
                 raise HTTPException(409, '裁判模型连通性检查失败，任务未启动：' + judge['message'])
+        return connection.get('url')
 
     def enqueue(data, source=None, retry_of=None):
         # A preparation cannot start between preflight validation and task creation.
@@ -1009,10 +1056,12 @@ def create_app(data_dir=None, run_jobs=True):
         if any(any(ord(c) < 32 for c in v) for v in secrets.values()):
             raise ValueError('密钥不能包含控制字符')
         reference = interface.reference_snapshot(store, spec, source) if spec['mode'] == 'consistency' else None
-        validate_start(spec, obj, secrets, target_b)
+        resolved_url = validate_start(spec, obj, secrets, target_b)
         task_id = uuid.uuid4().hex
         payload = {'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
                    'retry_of': retry_of, 'framework_commit': '6e7a150'}
+        if resolved_url and spec['mode'] == 'perf':
+            payload['resolved_url'] = resolved_url
         if target_b is not None:
             payload['target_b'] = target_b
         if spec['mode'] == 'consistency':
@@ -1034,35 +1083,39 @@ def create_app(data_dir=None, run_jobs=True):
     def replay(task_id: str, data: TaskInput):
         return enqueue(data, task_id)
 
-    def retryable_failed(task, folder):
-        """A succeeded eval task keeps predictions and has skipped samples."""
+    def retryable_failed_datasets(task, folder):
+        """Return list of dataset keys in a succeeded eval task that have skipped samples AND retained predictions."""
         if task['status'] != 'succeeded' or task.get('spec', {}).get('mode') != 'eval':
-            return False
+            return []
         eval_dir = folder / 'artifacts' / 'eval'
-        if not eval_dir.is_dir() or not any(eval_dir.rglob('predictions')):
-            return False
-        skipped = 0
-        for run_dir in eval_dir.iterdir():
-            if not run_dir.is_dir():
-                continue
-            summary_path = run_dir / 'all_eval_summary.json'
-            if not summary_path.is_file():
-                continue
+        if not eval_dir.is_dir():
+            return []
+        failed_ds = []
+        for summary_path in eval_dir.glob('**/all_eval_summary.json'):
+            run_dir = summary_path.parent
             try:
-                summary = json.loads(summary_path.read_text())
-                skipped += sum(r.get('skipped_count') or 0 for r in summary.get('results', []))
+                summary = json.loads(summary_path.read_text(), parse_constant=lambda _: None)
             except (ValueError, OSError):
                 continue
-        return skipped > 0
+            for r in summary.get('results', []):
+                ds = r.get('dataset')
+                if ds and (r.get('skipped_count') or 0) > 0 and (run_dir / ds / 'predictions').is_dir():
+                    if ds not in failed_ds:
+                        failed_ds.append(ds)
+        return failed_ds
+
+    def retryable_failed(task, folder):
+        return bool(retryable_failed_datasets(task, folder))
 
     @app.post('/api/tasks/{task_id}/retry-failed', status_code=201)
     def retry_failed(task_id: str):
         source = store.task(task_id)
-        if not retryable_failed(source, store.directory / 'tasks' / task_id):
+        failed_datasets = retryable_failed_datasets(source, store.directory / 'tasks' / task_id)
+        if not failed_datasets:
             raise HTTPException(409, '仅支持有失败样本且预测结果仍保留的已完成评测')
         data = TaskInput(object_id=source['spec']['object_id'], model=source['spec']['model'],
                          mode=source['spec']['mode'], protocol=source['spec']['protocol'],
-                         datasets=source['spec']['datasets'], all=source['spec']['all'],
+                         datasets=failed_datasets, all=False,
                          options=source['spec']['options'])
         return enqueue(data, task_id, retry_of=task_id)
 
@@ -1095,7 +1148,10 @@ def create_app(data_dir=None, run_jobs=True):
         task['artifacts'] = [{'path': str(p.relative_to(root)), 'size': p.stat().st_size} for p in sorted(root.rglob('*')) if p.is_file()]
         summaries = []
         for p in root.glob('**/all_eval_summary.json'):
-            summaries.extend(json.loads(p.read_text(), parse_constant=lambda _: None).get('results', []))
+            try:
+                summaries.extend(json.loads(p.read_text(), parse_constant=lambda _: None).get('results', []))
+            except (ValueError, OSError):
+                continue
         task['eval_results'] = summaries
         perf_results = []
         for p in _iter_perf_summaries(root):
@@ -1252,7 +1308,11 @@ def create_app(data_dir=None, run_jobs=True):
         source = f'task:{data.task_id}'
         eval_entries = []
         for p in (folder / 'artifacts').glob('**/all_eval_summary.json'):
-            for r in json.loads(p.read_text(), parse_constant=lambda _: None).get('results', []):
+            try:
+                results_list = json.loads(p.read_text(), parse_constant=lambda _: None).get('results', [])
+            except (ValueError, OSError):
+                continue
+            for r in results_list:
                 if r.get('score') is None or not r.get('success'):
                     continue
                 score = float(r['score'])
@@ -1266,6 +1326,9 @@ def create_app(data_dir=None, run_jobs=True):
                 perf = json.loads(p.read_text(), parse_constant=lambda _: None)
             except (ValueError, OSError):
                 continue
+            # Skip 0%-success runs where EvalScope writes negative error sentinels (-1000 ms / -1 s).
+            if (perf.get('Success Requests') or 0) <= 0:
+                continue
             enriched = _enrich_perf_result(p, artifacts_root, perf, task)
             concurrency = enriched.get('Concurrency', '?')
             bucket = enriched.get('bucket') or '?'
@@ -1276,7 +1339,10 @@ def create_app(data_dir=None, run_jobs=True):
                 if val is None:
                     val = sp.get(metric)
                 if val is not None:
-                    perf_entries.append((model_name, scenario, metric, round(float(val), 4), source, now))
+                    fval = float(val)
+                    if math.isnan(fval) or math.isinf(fval) or fval < 0:
+                        continue
+                    perf_entries.append((model_name, scenario, metric, round(fval, 4), source, now))
         if not eval_entries and not perf_entries:
             raise HTTPException(409, '该任务无可导入的结果')
         with store.baseline_change(f'任务导入: {data.task_id[:8]}') as db:

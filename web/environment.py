@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -58,7 +59,8 @@ class WorkerContext:
             except OSError as exc:
                 self.env.log(f'[{self.item_key}] {exc}\n')
                 return False
-            last_activity = time.monotonic()
+            started_at = time.monotonic()
+            last_activity = started_at
             offset = 0
             while True:
                 with self.log_path.open() as reader:
@@ -76,9 +78,12 @@ class WorkerContext:
                         self.env.log(reader.read())
                     self.process = None
                     return code == 0
-                idle = time.monotonic() - last_activity
-                if self.cancelled.is_set() or self.env.stopping.is_set() or idle > effective_idle:
+                now_mono = time.monotonic()
+                idle = now_mono - last_activity
+                elapsed = now_mono - started_at
+                if self.cancelled.is_set() or self.env.stopping.is_set() or idle > effective_idle or elapsed > timeout:
                     terminated = self.cancelled.is_set() or self.env.stopping.is_set()
+                    timed_out_total = (not terminated) and elapsed > timeout and idle <= effective_idle
                     try:
                         os.killpg(self.process.pid, signal.SIGTERM)
                         self.process.wait(timeout=3)
@@ -89,7 +94,11 @@ class WorkerContext:
                         except (OSError, ProcessLookupError):
                             pass
                     self.process = None
-                    reason = '操作已被终止' if terminated else f'操作无响应超时（{int(effective_idle)} 秒无新输出）；已下载缓存会保留，下次准备可复用'
+                    reason = (
+                        '操作已被终止' if terminated
+                        else f'操作超过总时长上限（{int(timeout)} 秒）；已下载缓存会保留，下次准备可复用' if timed_out_total
+                        else f'操作无响应超时（{int(effective_idle)} 秒无新输出）；已下载缓存会保留，下次准备可复用'
+                    )
                     self.env.log(f'\n[{self.item_key}] {reason}\n')
                     return False
                 self.cancelled.wait(.2)
@@ -117,7 +126,7 @@ class WorkerContext:
 
 def runtime_spec(spec):
     # No endpoint or credential is needed for downloading dependencies and data.
-    return {'mode': spec['mode'], 'model': spec.get('model', ''),
+    return {'mode': spec['mode'], 'model': spec.get('model', '') if spec['mode'] == 'perf' else '',
             'datasets': spec.get('datasets', []) if spec['mode'] == 'eval' else [],
             'options': {k: v for k, v in spec.get('options', {}).items()
                         if k in ('bucket', 'buckets', 'perf-command', 'tokenizer', 'limit')}}
@@ -253,13 +262,17 @@ class Environment:
         with self.lock:
             if not self.busy():
                 raise ValueError('当前没有正在进行的操作')
+            existing = next((i for i in (self.current or {}).get('items', []) if i['id'] == item_id), None)
         with self.workers_lock:
             worker = self.workers.get(item_id)
-        if worker:
-            worker.stop()
-            with self.workers_lock:
-                self.workers.pop(item_id, None)
-        self.item(item_id, item_id, 'skipped', '已被用户跳过', True)
+        if not worker:
+            raise ValueError('当前检查项不支持单独跳过')
+        worker.stop()
+        with self.workers_lock:
+            self.workers.pop(item_id, None)
+        label = existing.get('label', item_id) if existing else item_id
+        extra = {'parent': existing['parent']} if existing and existing.get('parent') else {}
+        self.item(item_id, label, 'skipped', '已被用户跳过', True, **extra)
         return self.snapshot()
 
     def readiness(self, spec):
@@ -272,7 +285,7 @@ class Environment:
             data_ready = bool(data and data['status'] == 'completed' and data['ready']
                               and data.get('stamp') == stamp and data['fingerprint'] == fingerprint(spec)
                               and time.time() - data.get('finished', 0) < 300)
-            return {'environment': environment_ready, 'data': data_ready}
+            return {'environment': environment_ready and self.system_ready(spec), 'data': data_ready}
 
     def validated(self, spec):
         return all(self.readiness(spec).values()) and self.system_ready(spec)
@@ -444,7 +457,8 @@ class Environment:
             except OSError as exc:
                 self.log(str(exc) + '\n')
                 return False
-            last_activity = time.monotonic()
+            started_at = time.monotonic()
+            last_activity = started_at
             offset = 0
             while True:
                 with path.open() as reader:
@@ -462,18 +476,29 @@ class Environment:
                         self.log(reader.read())
                     self.process = None
                     return code == 0
-                idle = time.monotonic() - last_activity
-                if self.stopping.is_set() or idle > effective_idle:
+                now_mono = time.monotonic()
+                idle = now_mono - last_activity
+                elapsed = now_mono - started_at
+                if self.stopping.is_set() or idle > effective_idle or elapsed > timeout:
                     terminated = self.stopping.is_set()
-                    os.killpg(self.process.pid, signal.SIGTERM)
-                    try:
-                        self.process.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(self.process.pid, signal.SIGKILL)
-                        self.process.wait()
+                    timed_out_total = (not terminated) and elapsed > timeout and idle <= effective_idle
+                    proc = self.process
+                    if proc:
+                        try:
+                            os.killpg(proc.pid, signal.SIGTERM)
+                            proc.wait(timeout=3)
+                        except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                                proc.wait(timeout=2)
+                            except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
+                                pass
                     self.process = None
-                    self.log('\n操作已被终止；已下载缓存会保留，下次准备可复用。\n' if terminated
-                             else f'\n操作无响应超时（{int(effective_idle)} 秒无新输出）；已下载缓存会保留，下次准备可复用。\n')
+                    self.log(
+                        '\n操作已被终止；已下载缓存会保留，下次准备可复用。\n' if terminated
+                        else f'\n操作超过总时长上限（{int(timeout)} 秒）；已下载缓存会保留，下次准备可复用。\n' if timed_out_total
+                        else f'\n操作无响应超时（{int(effective_idle)} 秒无新输出）；已下载缓存会保留，下次准备可复用。\n'
+                    )
                     return False
                 self.stopping.wait(.2)
 
@@ -560,6 +585,10 @@ class Environment:
             self.item(key, label, 'missing', 'Git LFS 未安装；MSR-VTT 视频和压测数据依赖 Git LFS 拉取', True,
                       versions=[{'name': 'Git LFS', 'required': '已安装', 'installed': '未检测到', 'matches': False}])
             return
+        if not shutil.which('apt-get'):
+            self.item(key, label, 'manual', '当前系统不支持自动安装 Git LFS，请手动安装后重试（macOS 可执行 brew install git-lfs）', False,
+                      versions=[{'name': 'Git LFS', 'required': '已安装', 'installed': '未检测到', 'matches': False}])
+            return
         self.item(key, label, 'preparing', '正在安装 Git LFS', True)
         ok = self.command(['sudo', '-n', 'apt-get', 'install', '-y', 'git-lfs'], timeout=120)
         if ok:
@@ -567,7 +596,7 @@ class Environment:
             self.item(key, label, 'ready', 'Git LFS 已安装', True, disposition='prepared',
                       versions=[{'name': 'Git LFS', 'required': '已安装', 'installed': '已安装', 'matches': True}])
         else:
-            self.item(key, label, 'manual', 'Git LFS 自动安装失败，请手动安装：sudo apt-get install git-lfs', True,
+            self.item(key, label, 'manual', 'Git LFS 自动安装失败，请手动安装：sudo apt-get install git-lfs', False,
                       versions=[{'name': 'Git LFS', 'required': '已安装', 'installed': '未检测到', 'matches': False}])
 
     def check_environment(self, spec, prepare):
@@ -577,7 +606,7 @@ class Environment:
             reused = core
             if not core and prepare:
                 self.item('core', '评测框架核心依赖', 'preparing', '正在安装核心依赖', True)
-                env = engine.engine_env()
+                env = engine.engine_env(self.directory.parent)
                 env['THVV_PYTHON'] = sys.executable
                 env['THVV_ENGINE_REQUIREMENTS'] = self.engine_requirements()
                 if os.environ.get('THVV_ENGINE_PYTHON'):
@@ -701,16 +730,18 @@ class Environment:
             if not directory.is_dir():
                 total_missing += expected
                 continue
+            sub_valid = sub_pointer = 0
             for mp4 in directory.glob('*.mp4'):
                 with mp4.open('rb') as fh:
                     header = fh.read(80)
                 if header.startswith(b'version https://git-lfs.github.com/spec'):
-                    total_pointer += 1
+                    sub_pointer += 1
                 elif len(header) > 0:
-                    total_valid += 1
-                else:
-                    total_missing += 1
-        if total_valid == total_expected and total_pointer == 0 and total_missing == 0:
+                    sub_valid += 1
+            total_valid += sub_valid
+            total_pointer += sub_pointer
+            total_missing += max(0, expected - sub_valid - sub_pointer)
+        if total_valid >= total_expected and total_pointer == 0 and total_missing == 0:
             self.item(key, label, 'ready',
                       f'全部 {total_expected} 个视频文件已就绪（test_1k: {video_dirs["test_1k"][1]}，smoke: {video_dirs["smoke"][1]}）', True,
                       disposition='reused', parent=parent)
@@ -732,7 +763,7 @@ class Environment:
             self.item(key, label, 'missing', '请先安装 Git LFS', True, parent=parent)
             return
         lfs_env = {**engine.engine_env(self.directory.parent), 'GIT_LFS_FORCE_PROGRESS': '1'}
-        ok = self.command(['git', 'lfs', 'pull', '--include=thvv/eval/datasets/msr_vtt/'], timeout=1800, env=lfs_env, idle_timeout=300)
+        ok = self.command(['git', 'lfs', 'pull', '--include=thvv/eval/datasets/msr_vtt/', '--exclude='], timeout=1800, env=lfs_env, idle_timeout=300)
         if not ok:
             self.item(key, label, 'missing', 'Git LFS 拉取失败或超时，请查看日志', True, parent=parent)
             return
@@ -748,7 +779,7 @@ class Environment:
                     total_pointer_after += 1
                 elif len(header) > 0:
                     total_valid_after += 1
-        if total_valid_after == total_expected and total_pointer_after == 0:
+        if total_valid_after >= total_expected and total_pointer_after == 0:
             self.item(key, label, 'ready',
                       f'全部 {total_expected} 个视频文件已就绪（本次拉取 {total_valid_after - total_valid} 个）', True,
                       disposition='prepared', parent=parent)
@@ -959,11 +990,31 @@ class Environment:
 
     def close(self):
         self.stopping.set()
+        proc = self.process
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except (OSError, ProcessLookupError):
+                pass
         with self.workers_lock:
-            for worker in list(self.workers.values()):
-                worker.stop()
+            workers = list(self.workers.values())
+        for worker in workers:
+            worker.stop()
         if self.thread:
             self.thread.join(timeout=6)
+        proc = self.process
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
+        for worker in workers:
+            wproc = worker.process
+            if wproc and wproc.poll() is None:
+                try:
+                    os.killpg(wproc.pid, signal.SIGKILL)
+                except (OSError, ProcessLookupError):
+                    pass
         with self.lock:
             if self.current and self.current['status'] == 'running':
                 self.current.update(status='interrupted', ready=False, message='服务已关闭，请重新检查或准备')

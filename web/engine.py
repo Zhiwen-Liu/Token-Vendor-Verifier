@@ -180,8 +180,11 @@ def normalize_spec(data):
         if key in options:
             if not options[key].isdigit() or int(options[key]) < (0 if key in ('warmup', 'warmup-max-tokens', 'cooldown') else 1):
                 raise ValueError(f'{key} 的数值无效')
-    if 'success' in options and not 0 <= float(options['success']) <= 100:
-        raise ValueError('成功率阈值须在 0–100 之间')
+    if 'success' in options:
+        if not re.fullmatch(r'\d+(?:\.\d+)?', options['success']):
+            raise ValueError('成功率阈值须为 0–100 的十进制数字')
+        if not 0 <= float(options['success']) <= 100:
+            raise ValueError('成功率阈值须在 0–100 之间')
     if 'admission-ratio' in options:
         from thvv.perf.scripts.sla_eval import parse_admission_ratio
         if parse_admission_ratio(options['admission-ratio']) is None:
@@ -196,6 +199,10 @@ def normalize_spec(data):
     chosen = list(dict.fromkeys(data.get('datasets', [])))
     if data.get('all'):
         chosen = [k for k in datasets if k not in excluded]
+    if 'buckets' in options:
+        options['buckets'] = ' '.join(b.lower() for b in options['buckets'].split())
+    if 'bucket' in options:
+        options['bucket'] = options['bucket'].lower()
     if result['mode'] == 'eval':
         if result['protocol'] != 'openai':
             raise ValueError('当前框架效果评测仅支持 OpenAI 兼容协议')
@@ -203,16 +210,19 @@ def normalize_spec(data):
             raise ValueError('请选择框架支持的数据集')
         if 'swe_bench_pro' in chosen and 'sandbox' not in options:
             raise ValueError('SWE-Bench Pro 需要 Sandbox 配置')
+        options = {k: v for k, v in options.items() if k in ({'provider-name'} | set(EVAL_FLAGS))}
     else:
         command = options.get('perf-command', 'bench')
         if command not in ('bench', 'bench-all'):
             raise ValueError('无效压测方式')
         if command == 'bench' and options.get('bucket') not in BUCKETS:
             raise ValueError('请选择压测输入长度')
-        if 'buckets' in options and any(b not in BUCKETS for b in options['buckets'].split()):
+        if command == 'bench-all' and 'buckets' in options and any(b not in BUCKETS for b in options['buckets'].split()):
             raise ValueError('输入长度列表含无效档位')
         if 'ladder' in options and any(not v.isdigit() or int(v) < 1 for v in options['ladder'].split()):
             raise ValueError('并发梯度应为空格分隔的正整数')
+        perf_allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', *PERF_ENV, *('n-' + b for b in BUCKETS)}
+        options = {k: v for k, v in options.items() if k in perf_allowed}
     result.update(options=options, datasets=chosen, all=bool(data.get('all')))
     return result
 
@@ -260,7 +270,8 @@ def prepare_run(task, workspace, secrets):
     # No .env is copied: the selected endpoint must not be overridden by a global .env.
     env = engine_env()
     spec, obj = task['spec'], task['object']
-    env.update(API_URL=endpoint(protocol_base_url(obj, spec['protocol']), spec['protocol']), MODEL_NAME=spec['model'], API_KEY=secrets.get('api_key', ''), PROTOCOL=spec['protocol'])
+    resolved_api_url = task.get('resolved_url') or endpoint(protocol_base_url(obj, spec['protocol']), spec['protocol'])
+    env.update(API_URL=resolved_api_url, MODEL_NAME=spec['model'], API_KEY=secrets.get('api_key', ''), PROTOCOL=spec['protocol'])
     opts = spec['options']
     if spec['mode'] == 'eval':
         env['API_URL'] = obj['url']

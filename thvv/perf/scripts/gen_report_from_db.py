@@ -249,9 +249,9 @@ def calc_stats(db_path, label, parallel, tpm_window_sec=60.0):
     completion_tokens = [r.get("completion_tokens", 0) or 0 for r in success]
     total_tokens_sum = sum(prompt_tokens) + sum(completion_tokens)
 
-    start_times = [r["start_time"] for r in success]
-    completed_times = [r["completed_time"] for r in success]
-    total_time_s = max(completed_times) - min(start_times)
+    start_times = [r["start_time"] for r in success if isinstance(r.get("start_time"), (int, float))]
+    completed_times = [r["completed_time"] for r in success if isinstance(r.get("completed_time"), (int, float))]
+    total_time_s = (max(completed_times) - min(start_times)) if (start_times and completed_times) else 0
 
     output_tps = sum(completion_tokens) / total_time_s if total_time_s > 0 else 0
     output_tpm = output_tps * 60
@@ -517,11 +517,18 @@ def bucket_tokens(bucket: str) -> int:
 
 
 def find_run_dirs(results_root: Path):
-    """扫描 results/ 下含 benchmark_data.db 的子目录，返回 (run_dir, db_path, vendor, bucket, parallel)"""
+    """扫描 results/ 下含 benchmark_data.db 的子目录（支持 _group_* 软链），返回 (run_dir, db_path, vendor, bucket, parallel, model_name)"""
     runs = []
-    for db in results_root.rglob("benchmark_data.db"):
-        # db 路径形如 results/<run-tag>/<model>/parallel_<P>_number_<N>/benchmark_data.db
+    seen = set()
+    for dirpath, _dirnames, filenames in os.walk(results_root, followlinks=True):
+        if "benchmark_data.db" not in filenames:
+            continue
+        db = Path(dirpath) / "benchmark_data.db"
         try:
+            real_key = os.path.realpath(db)
+            if real_key in seen:
+                continue
+            seen.add(real_key)
             parts = db.relative_to(results_root).parts
             run_tag = parts[0]                      # 例如 "tokenhub-1k-20260519-1008-r2"
             parallel_dir = parts[-2]                # 例如 "parallel_10_number_500"
@@ -597,13 +604,14 @@ def main():
         stats["_admission_model"] = args.admission_model or stats["_model"]
         stats["_bucket"] = bucket
         rows.append(stats)
+        ttft_s = f"{stats['Avg TTFT(s)']:.3f}s" if isinstance(stats.get('Avg TTFT(s)'), (int, float)) else "-"
+        ttlt_s = f"{stats['Avg TTLT(s)']:.3f}s" if isinstance(stats.get('Avg TTLT(s)'), (int, float)) else "-"
+        tps_s = f"{stats['Output TPS']:.2f}" if isinstance(stats.get('Output TPS'), (int, float)) else "-"
         print(f"[{run_tag}] success={stats['成功数']}/{stats['总请求数']} | "
-              f"TTFT={stats['Avg TTFT(s)']:.3f}s | TTLT={stats['Avg TTLT(s)']:.3f}s | "
-              f"OutTPS={stats['Output TPS']:.2f}")
+              f"TTFT={ttft_s} | TTLT={ttlt_s} | OutTPS={tps_s}")
 
     if not rows:
-        print("[warn] 没有可用的 row", file=sys.stderr)
-        sys.exit(1)
+        print("[warn] 没有成功样本，仅输出「失败请求详情」与准入表", file=sys.stderr)
 
     # ---- 写 xlsx ----
     wb = Workbook()
@@ -720,7 +728,7 @@ def write_tpm_html(xlsx_path, rows):
 
     groups = defaultdict(list)
     for r in rows:
-        label = r.get("数据集", "?")
+        label = r.get("_bucket") or r.get("数据集", "?")
         groups[label].append(r)
 
     palette_str = json.dumps([

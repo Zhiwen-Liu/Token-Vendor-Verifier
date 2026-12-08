@@ -89,9 +89,31 @@ def _clear_invalid_caches(adapter, hint_paths=()):
     """
     import shutil
 
+    allowed_roots = [
+        (ROOT / 'thvv/eval/datasets').resolve(),
+    ]
+    base_dir = getattr(adapter, 'dataset_dir', None) or getattr(adapter, 'local_path', None) or getattr(adapter, 'cache_dir', None)
+    if base_dir:
+        try:
+            allowed_roots.append(Path(base_dir).resolve())
+        except OSError:
+            pass
+    for cache_dir in _cache_dirs(adapter):
+        try:
+            allowed_roots.append(Path(cache_dir).resolve().parent)
+        except OSError:
+            pass
+
+    def _safe_cache_child(candidate):
+        try:
+            resolved = Path(candidate).resolve()
+        except OSError:
+            return False
+        return any(resolved != root and resolved.is_relative_to(root) for root in allowed_roots)
+
     removed = []
     for path in dict.fromkeys([*_cache_dirs(adapter), *hint_paths]):
-        if os.path.isdir(path) and not os.path.exists(os.path.join(path, 'dataset_info.json')):
+        if _safe_cache_child(path) and os.path.isdir(path) and not os.path.exists(os.path.join(path, 'dataset_info.json')):
             shutil.rmtree(path, ignore_errors=True)
             removed.append(path)
     return removed

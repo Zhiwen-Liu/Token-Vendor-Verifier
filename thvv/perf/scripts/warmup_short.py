@@ -56,12 +56,17 @@ def _install(cap: int) -> None:
 
             args_obj = self.args
             old = args_obj.max_tokens
+            # ClosedLoopStrategy pre-builds warmup request dicts before _run_phase; cap them too.
+            patched_args = args
+            if args and isinstance(args[0], list) and args[0] and isinstance(args[0][0], dict):
+                capped_reqs = [{**req, 'max_tokens': cap} if 'max_tokens' in req else req for req in args[0]]
+                patched_args = (capped_reqs, *args[1:])
             try:
                 try:
                     args_obj.max_tokens = cap
                 except Exception:  # 赋值失败（如模型 frozen）就不干预，按原参数跑预热
-                    return await __orig(self, *args, **kwargs)
-                return await __orig(self, *args, **kwargs)
+                    return await __orig(self, *patched_args, **kwargs)
+                return await __orig(self, *patched_args, **kwargs)
             finally:
                 args_obj.max_tokens = old
 

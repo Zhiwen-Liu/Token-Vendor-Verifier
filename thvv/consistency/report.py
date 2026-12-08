@@ -182,7 +182,9 @@ CHECK_NAMES = {
     'anchors': '长上下文头/中/尾锚点召回', 'long_input_tokens': '长上下文有效输入 Token',
     'think_tag_literal': '特殊标签 <think> 字面透传',
     'usage_position': '流式用量出现位置', 'max_tokens_cap': '输出 Token 上限约束',
-    'stop_match': '停止词截断效果', 'image_color': '图片主色识别', 'image_order': '多图顺序识别', 'request_id': '请求标识 request_id',
+    'stop_match': '停止词截断效果', 'stop_content': '停止词仅截断正文（不误截断思考）',
+    'tool_name_128': '128 字符超长工具名完整回传', 'tool_schema': '嵌套工具参数 JSON Schema 合规',
+    'image_color': '图片主色识别', 'image_order': '多图顺序识别', 'request_id': '请求标识 request_id',
     'steps': '执行步骤', 'complete': '响应完整性', 'error': '错误结构',
     'error.type': '错误类型', 'error.code': '错误码', 'error.param': '错误参数名',
 }
@@ -238,9 +240,16 @@ def actual_text(check):
     if field == 'input_token_slope' and isinstance(actual, dict) and 't0' in actual:
         return f"基线 {actual['t0']} → 长文本 {actual['t1']}（增量 +{actual['delta']}）"
     if field == 'input_token_tool_overhead' and isinstance(actual, dict) and 'base' in actual:
-        return f"无 tools {actual['base']} → 带 tools {actual['with_tools']}（增量 {actual['delta']:+d}）"
-    if field == 'input_token_image_cost' and isinstance(actual, dict) and 'text_only' in actual:
-        return f"纯文本 {actual['text_only']} → 带图 {actual['with_image']}（增量 {actual['delta']:+d}）"
+        with_t = actual.get('with_tools', actual.get('with_feature'))
+        delta = actual.get('delta')
+        delta_s = f'{delta:+d}' if isinstance(delta, int) else str(delta)
+        return f"无 tools {actual['base']} → 带 tools {with_t}（增量 {delta_s}）"
+    if field == 'input_token_image_cost' and isinstance(actual, dict) and ('text_only' in actual or 'base' in actual):
+        base_v = actual.get('text_only', actual.get('base'))
+        with_i = actual.get('with_image', actual.get('with_feature'))
+        delta = actual.get('delta')
+        delta_s = f'{delta:+d}' if isinstance(delta, int) else str(delta)
+        return f"纯文本 {base_v} → 带图 {with_i}（增量 {delta_s}）"
     if field == 'anchors' and isinstance(actual, dict) and 'hits' in actual:
         hits = actual['hits']
         return '；'.join(f"{k}:{'命中' if v else '缺失'}" for k, v in hits.items())
@@ -452,7 +461,10 @@ def render(directory, task):
         if has_severity:
             if sev_counts['A']>0:
                 verdict='不准入'; verdict_kind='fail'
-                headline=f"存在 {sev_counts['A']} 个必须修复的 A 级差异" + (f"、{sev_counts['B']} 个建议对齐的 B 级差异" if sev_counts['B'] else '') + (f"、{sev_counts['C']} 个可忽略的 C 级差异" if sev_counts['C'] else '') + '，须修复 A 级问题后再准入。'
+                headline=f"存在 {sev_counts['A']} 个必须修复的 A 级差异" + (f"、{sev_counts['B']} 个建议对齐的 B 级差异" if sev_counts['B'] else '') + (f"、{sev_counts['C']} 个可忽略的 C 级差异" if sev_counts['C'] else '') + (f"（另有 {undecided} 个用例无法判定或未执行）" if undecided else '') + '，须修复 A 级问题后再准入。'
+            elif undecided>0:
+                verdict='待定'; verdict_kind='warn'
+                headline=f"尚有 {undecided} 个用例无法判定或未执行，需补测后给结论；已测用例无 A 级问题" + (f"，含 {sev_counts['B']} 个 B 级差异" if sev_counts['B'] else '') + (f"及 {sev_counts['C']} 个 C 级差异" if sev_counts['C'] else '') + '。'
             elif sev_counts['B']>0:
                 verdict='有条件准入'; verdict_kind='warn'
                 headline=f"无 A 级阻断项；存在 {sev_counts['B']} 个建议对齐的 B 级差异" + (f"及 {sev_counts['C']} 个可忽略的 C 级差异" if sev_counts['C'] else '') + '。'
@@ -538,7 +550,7 @@ def render(directory, task):
         comparison=c.get('comparison',{}); proto=c.get('protocol') or spec.get('protocol','openai')
         sev=comparison.get('severity') if (paired and s=='different' and comparison.get('severity') in SEVERITY_RANK) else ''
         name=c['name'].split('] ',1)[-1]; group={'special':'厂商专属','advanced':'进阶能力'}.get(c.get('group'),'基础能力')
-        scenario=SCENARIOS.get(c['id'].split('__')[-1], c.get('purpose') or '按当次用例要求检查响应。')
+        scenario=c.get('purpose') or SCENARIOS.get(c['id'].split('__')[-1], '按当次用例要求检查响应。')
         explanation,findings=case_explanation(c,a,b,paired)
         outcome_badge='<div class="case-badges">'+(severity_badge(sev) if sev else '')+badge(s, COMPARISON_LABELS if paired else LABELS)+'</div>'
         keywords=' '.join([name,scenario,PROTOCOLS.get(proto,proto),SEVERITY_LABELS.get(sev,''),explanation,*[f['label']+' '+f['a']+' '+f['b'] for f in findings]]).lower()
@@ -548,7 +560,7 @@ def render(directory, task):
             parts.append('<p class="scope">'+esc((c.get('category','')+' · ' if c.get('category') else '')+'官方依据：'+c['doc_ref'])+'</p>')
         elif c.get('source_row'):
             source='DeepSeek 报告' if c.get('source_profile')=='deepseek_flash' else 'GLM 报告'
-            parts.append('<p class="scope">'+source+'第 '+str(c['source_row'])+' 项 · '+esc(c.get('category',''))+'</p>')
+            parts.append('<p class="scope">'+source+'第 '+esc(c['source_row'])+' 项 · '+esc(c.get('category',''))+'</p>')
         for note in c.get('notes',[]): parts.append('<p class="scope">'+esc(note)+'</p>')
         expected=expectation(a,b)
         if expected and not paired: parts.append('<p class="expected"><strong>关键预期</strong> '+esc(expected)+'</p>')

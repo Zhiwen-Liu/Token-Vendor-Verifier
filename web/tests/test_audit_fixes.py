@@ -1,0 +1,235 @@
+"""Regression tests covering the full-project audit fixes (P0/P1/P2)."""
+import asyncio
+import json
+import threading
+import time
+
+import httpx
+import pytest
+
+from thvv.consistency.catalog import normalize as normalize_iface
+from thvv.consistency.checks import classify_difference, evaluate
+from thvv.consistency.report import render
+from thvv.consistency.runner import execute_pair
+from thvv.consistency.wire import capture, stream_result
+from thvv.eval.scripts.run_eval import _detect_rate_limit, make_run_dir
+from thvv.perf.scripts.patch_cache_metrics import extract_usage
+from web import cleanup, engine, runtime_probe, system_stats
+from web.tests.auth_helpers import AuthenticatedClient as TestClient, create_app
+from web.tests.test_interface import response as mock_response
+from web.tests.test_interface_pair import A, B
+from web.tests.test_preflight import HEADERS
+
+
+def test_negative_test_positive_superset_downgrades_cascading_diffs_to_c(tmp_path):
+    """If A wrongly accepts 200 on a negative test and B properly rejects 400, severity must be C (not A)."""
+    spec = normalize_iface(dict(
+        mode='consistency', object_id='a', model='kimi-k3.1-pro',
+        target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
+        case_ids=['openai__error_invalid_param'],
+        options={'profile': 'kimi'},
+    ))
+    a_bad = httpx.MockTransport(lambda r: httpx.Response(200, json=mock_response('openai', 'OK')))
+    b_good = httpx.MockTransport(lambda r: httpx.Response(400, json={'error': {'type': 'invalid_request_error', 'message': 'bad max_tokens'}}))
+    rep = asyncio.run(execute_pair(spec, A, B, ('', ''), tmp_path, (a_bad, b_good)))
+    comp = rep['cases'][0]['comparison']
+    assert comp['status'] == 'different'
+    assert comp['severity'] == 'C'
+    assert rep['severity_counts'] == {'A': 0, 'B': 0, 'C': 1}
+    assert all(d['severity'] == 'C' for d in comp['differences'])
+
+
+def test_report_verdict_is_pending_when_cases_are_not_run_and_prefers_case_purpose(tmp_path):
+    """Report must not show '准入' when undecided/not_run cases exist, and must render per-case purpose."""
+    summary = {
+        'schema': 'tvv-interface/v2',
+        'rules_version': '7',
+        'operation': 'direct',
+        'created': '2026-12-08T00:00:00+00:00',
+        'spec': {'case_ids': ['openai__thinking_enabled', 'openai__basic_chat'], 'model': 'kimi-k3.1-pro', 'options': {'profile': 'kimi'}},
+        'targets': {'a': {**A, 'model': 'kimi-k3.1-pro', 'provider_name': '官方'}, 'b': {**B, 'model': 'kimi-k3.1-pro', 'provider_name': '候选'}},
+        'cases': [{
+            'id': 'openai__thinking_enabled',
+            'name': '[Chat Completions] 开启深度思考',
+            'purpose': '显式传 reasoning_effort="high"（K3.1 Pro 专属说明）',
+            'group': 'advanced',
+            'protocol': 'openai',
+            'platform_a': {'verdict': 'pass', 'checks': []},
+            'platform_b': {'verdict': 'pass', 'checks': []},
+            'comparison': {'status': 'different', 'severity': 'C', 'differences': [{'id': 'step1.object', 'name': 'object', 'severity': 'C'}]},
+        }],
+    }
+    (tmp_path / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False))
+    html = render(tmp_path, {'id': 'partial-run', 'object': A, 'target_b': B})
+    assert '准入结论：待定' in html and '准入结论：准入' not in html
+    assert 'reasoning_effort=&quot;high&quot;（K3.1 Pro 专属说明）' in html
+
+
+def test_wire_null_deltas_empty_usage_and_non_json_http_errors():
+    """Anthropic/Responses null fields do not crash; empty usage {} never clobbers valid usage; 502 HTML -> unknown."""
+    anth_sse = (
+        'event: message_start\n'
+        'data: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":10,"output_tokens":1}}}\n\n'
+        'event: content_block_delta\n'
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK","thinking":null}}\n\n'
+        'event: message_delta\n'
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}\n\n'
+        'event: message_stop\n'
+        'data: {"type":"message_stop"}\n\n'
+    )
+    obs_anth = stream_result('anthropic', anth_sse)
+    assert obs_anth['text'] == 'OK' and obs_anth['terminal'] is True
+
+    oai_sse = (
+        'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\n'
+        'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{}}\n\n'
+        'data: [DONE]\n\n'
+    )
+    obs_oai = stream_result('openai', oai_sse)
+    assert obs_oai['usage'] == {'prompt_tokens': 10, 'completion_tokens': 2, 'total_tokens': 12}
+
+    # Non-JSON 502 HTML should evaluate to verdict='unknown' (service outage), not 'fail'.
+    ev_502 = asyncio.run(capture(
+        'https://example.com/v1', '', 'openai', {'model': 'm', 'messages': []}, 10,
+        transport=httpx.MockTransport(lambda r: httpx.Response(502, text='<html>502 Bad Gateway</html>')),
+    ))
+    res_502 = evaluate('openai', {'kind': 'basic_chat', 'steps': 1}, [ev_502])
+    assert res_502['verdict'] == 'unknown'
+
+    # Non-JSON 501 text should stay complete=True and comparable as a rejection.
+    ev_501 = asyncio.run(capture(
+        'https://example.com/v1', '', 'responses', {'model': 'm', 'input': []}, 10,
+        transport=httpx.MockTransport(lambda r: httpx.Response(501, text='Not Implemented')),
+    ))
+    assert ev_501['complete'] is True and ev_501['observed']['error'] == 'Not Implemented'
+
+
+def test_input_token_slope_tiering_and_optional_stream_usage_malformed_stays_a():
+    assert classify_difference(
+        'input_token_slope',
+        {'observed': {'kind': 'tolerance_slope', 't0': 10, 't1': 710, 'delta': 700}, 'valid': True},
+        {'observed': {'kind': 'tolerance_slope', 't0': 25, 't1': 735, 'delta': 710}, 'valid': True},
+    ) == 'B'
+    assert classify_difference(
+        'input_token_slope',
+        {'observed': {'kind': 'tolerance_slope', 't0': 10, 't1': 710, 'delta': 700}, 'valid': True},
+        {'observed': {'kind': 'tolerance_slope', 't0': 10, 't1': 1410, 'delta': 1400}, 'valid': True},
+    ) == 'A'
+    # Malformed string prompt_tokens on B must stay A even when optional_in_stream=True.
+    assert classify_difference(
+        'step1.usage.prompt_tokens',
+        {'observed': {'type': 'integer', 'non_negative': True, 'optional_in_stream': True}, 'valid': True},
+        {'observed': {'type': 'string', 'non_negative': False, 'optional_in_stream': True}, 'valid': False},
+    ) == 'A'
+
+
+def test_cleanup_protects_flat_modelscope_weights_and_runtime_probe_blocks_external_rmtree(tmp_path, monkeypatch):
+    # 1. ModelScope flat .safetensors (no snapshots/ dir) must NOT be scheduled for deletion.
+    monkeypatch.setattr(engine, 'ROOT', tmp_path / 'repo')
+    monkeypatch.setenv('MODELSCOPE_CACHE', str(tmp_path / 'ms'))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hf'))
+    flat_ms = tmp_path / 'ms/models/org--model'
+    flat_ms.mkdir(parents=True)
+    (flat_ms / 'tokenizer.json').write_text('{}')
+    (flat_ms / 'model-00001.safetensors').write_text('weights')
+    plan = cleanup.inventory('data', {'mode': 'eval', 'datasets': ['mmlu_pro'], 'options': {}}, ['org/model'])
+    assert not plan['entries'] and any('模型权重' in n for n in plan['notes'])
+
+    # 2. runtime_probe._clear_invalid_caches must refuse to delete hint paths outside cache roots.
+    outside = tmp_path / 'do-not-delete'
+    outside.mkdir()
+    (outside / 'keep.txt').write_text('important')
+    dummy_adapter = type('Adapter', (), {'subset_list': [], 'dataset_id': 'x', 'dataset_dir': str(tmp_path / 'cache')})()
+    removed = runtime_probe._clear_invalid_caches(dummy_adapter, hint_paths=[str(outside)])
+    assert removed == [] and (outside / 'keep.txt').exists()
+
+
+def test_system_stats_concurrent_callers_wait_for_inflight_result(monkeypatch):
+    calls = [0]
+    def slow_cpu():
+        calls[0] += 1
+        time.sleep(0.15)
+        return {'total_percent': 12.5, 'cores': [12.5], 'count': 1}
+    monkeypatch.setattr(system_stats, '_cache', {'data': None, 'time': 0})
+    monkeypatch.setattr(system_stats, '_computing', False)
+    system_stats._ready.set()
+    monkeypatch.setattr(system_stats, 'cpu_percent', slow_cpu)
+    monkeypatch.setattr(system_stats, 'memory_info', lambda: {'total': 100, 'used': 50, 'available': 50, 'cached': 0, 'swap_total': 0, 'swap_used': 0})
+    monkeypatch.setattr(system_stats, 'disk_info', lambda: [])
+    monkeypatch.setattr(system_stats, 'network_info', lambda: {'interfaces': []})
+    monkeypatch.setattr(system_stats, 'load_average', lambda: {'1m': 0, '5m': 0, '15m': 0})
+    monkeypatch.setattr(system_stats, 'uptime_seconds', lambda: 10)
+    monkeypatch.setattr(system_stats, 'system_info', lambda: {'os': 'Linux', 'arch': 'x86_64', 'hostname': 'h'})
+    monkeypatch.setattr(system_stats, 'docker_containers', lambda: [])
+    monkeypatch.setattr(system_stats, 'process_info', lambda pids: [])
+
+    results = []
+    def worker():
+        results.append(system_stats.collect_all())
+    threads = [threading.Thread(target=worker) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(results) == 3 and all(r is not None and r['cpu']['total_percent'] == 12.5 for r in results)
+    assert calls[0] == 1
+
+
+def test_perf_baseline_import_skips_zero_success_and_validation_rejects_nan_and_whitespace(tmp_path):
+    app = create_app(tmp_path, run_jobs=False)
+    with TestClient(app, headers=HEADERS) as client:
+        # Whitespace-only strings and NaN/Infinity must be rejected with 422.
+        assert client.post('/api/baselines', json={'model': '   ', 'dataset': 'mmlu_pro', 'score': 80}).status_code == 422
+        assert client.post('/api/perf-baselines', json={'model': 'm', 'scenario': '   ', 'metric': 'TTFT (ms)', 'value': 10}).status_code == 422
+
+        # Seed a succeeded perf task with 1 zero-success (-1000 sentinel) bucket and 1 healthy bucket.
+        tid = 'perf0failtask1234567890abcdef1234'
+        app.state.store.execute(
+            'INSERT INTO tasks(id,payload,secrets,status,created) VALUES(?,?,?,?,?)',
+            (tid, json.dumps({'spec': {'mode': 'perf', 'model': 'kimi-k3.1-pro', 'options': {}}, 'object': {'name': 'o', 'url': 'https://e/v1'}}),
+             app.state.store.encrypt({}), 'succeeded', '2026-12-08T00:00:00+00:00'),
+        )
+        bad_dir = tmp_path / 'tasks' / tid / 'artifacts/perf/perf-200k-20261208-1200/kimi-k3.1-pro/parallel_8_number_60'
+        bad_dir.mkdir(parents=True)
+        (bad_dir / 'benchmark_summary.json').write_text(json.dumps({
+            'Total Requests': 60, 'Success Requests': 0, 'Concurrency': 8,
+            'TTFT (ms)': -1000, 'TPOT (ms)': -1000, 'Avg Latency (s)': -1, 'Output Throughput (tok/s)': 0.0,
+        }))
+        ok_dir = tmp_path / 'tasks' / tid / 'artifacts/perf/perf-32k-20261208-1200/kimi-k3.1-pro/parallel_1_number_20'
+        ok_dir.mkdir(parents=True)
+        (ok_dir / 'benchmark_summary.json').write_text(json.dumps({
+            'Total Requests': 20, 'Success Requests': 20, 'Concurrency': 1,
+            'TTFT (ms)': 450.5, 'TPOT (ms)': 15.2, 'Avg Latency (s)': 3.1, 'Output Throughput (tok/s)': 65.8,
+        }))
+        resp = client.post('/api/baselines/import', json={'task_id': tid})
+        assert resp.status_code == 200
+        rows = client.get('/api/perf-baselines').json()['rows']
+        assert all(r['scenario'] == '32k·并发1' and r['value'] >= 0 for r in rows)
+
+
+def test_eval_helpers_patch_cache_last_chunk_and_engine_normalization():
+    # make_run_dir must sanitize slashes in model names so directory nesting never breaks resume/retry.
+    run_dir = make_run_dir('vendor/a', 'deepseek-ai/DeepSeek-V3')
+    assert '/' not in run_dir and 'deepseek-ai_DeepSeek-V3' in run_dir
+
+    # Rate limit regex must not match unrelated numbers containing 429 (e.g. 0.429s or 429/1000).
+    assert _detect_rate_limit('elapsed 0.429s, progress 429/1000') is False
+    assert _detect_rate_limit('HTTP 429 Too Many Requests') is True
+    assert _detect_rate_limit('status_code=429') is True
+
+    # patch_cache_metrics.extract_usage picks the LAST usage chunk, not the first.
+    chunks = [{'usage': {'prompt_tokens': 10}}, {'usage': {'prompt_tokens': 10, 'prompt_tokens_details': {'cached_tokens': 8}}}]
+    assert extract_usage(chunks)['prompt_tokens_details']['cached_tokens'] == 8
+
+    # engine.normalize_spec lowercases buckets and rejects scientific notation in success.
+    spec = engine.normalize_spec({
+        'object_id': 'o1', 'model': 'm1', 'mode': 'perf', 'protocol': 'openai',
+        'options': {'perf-command': 'bench-all', 'buckets': '32K 200K', 'limit': '10'},
+    })
+    assert spec['options']['buckets'] == '32k 200k'
+    assert 'limit' not in spec['options']
+    with pytest.raises(ValueError, match='成功率'):
+        engine.normalize_spec({
+            'object_id': 'o1', 'model': 'm1', 'mode': 'perf', 'protocol': 'openai',
+            'options': {'perf-command': 'bench-all', 'success': '1e-5'},
+        })

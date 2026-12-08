@@ -445,10 +445,15 @@ def pre_check(args):
         except (TypeError, ValueError):
             errors.append(f"❌ --max_tokens 必须是正整数，当前: {args.max_tokens}")
 
-    # 需要 LLM Judge 的数据集
-    datasets_list = [d.strip() for d in args.datasets.split(',')] if args.datasets else []
+    # 需要 LLM Judge 的数据集（先通过 resolve_datasets 展开 all，保证后续依赖预检生效）
+    is_all = bool(args.datasets and args.datasets.strip().lower() == 'all')
+    if args.datasets:
+        known_ds, _ = resolve_datasets(args.datasets)
+        datasets_list = known_ds if is_all else [d.strip() for d in args.datasets.split(',')]
+    else:
+        datasets_list = []
     _judge_datasets = {'hle', 'simple_qa'}
-    if _judge_datasets & set(datasets_list) or args.datasets == 'all':
+    if _judge_datasets & set(datasets_list) or is_all:
         err = _validate_not_empty(args.judge_model, '--judge_model（LLM Judge 需要）')
         if err:
             errors.append(err)
@@ -460,7 +465,7 @@ def pre_check(args):
             errors.append(err)
 
     # tau2_bench 子集校验
-    if 'tau2_bench' in datasets_list or args.datasets == 'all':
+    if 'tau2_bench' in datasets_list or is_all:
         if args.subset_list:
             subsets = [s.strip() for s in args.subset_list.split(',')]
             valid_domains = {'airline', 'retail', 'telecom'}
@@ -472,7 +477,7 @@ def pre_check(args):
                 )
 
     # tau2_bench 依赖
-    if 'tau2_bench' in datasets_list or args.datasets == 'all':
+    if 'tau2_bench' in datasets_list or is_all:
         try:
             import tau2  # noqa: F401
         except ImportError:
@@ -603,7 +608,9 @@ def make_run_dir(provider, model_name):
     确保 eval_summary / all_eval_summary / tar.gz / HTML 落同一 run 目录，
     避免被 eval/results/*/*/eval_summary.json 这种 glob 捞到其他 run 的结果。"""
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    return f"{provider}-{model_name}-{timestamp}"
+    safe_provider = re.sub(r'[<>:"|?*\\/\s]+', '_', str(provider or 'unknown')).strip('_') or 'unknown'
+    safe_model = re.sub(r'[<>:"|?*\\/\s]+', '_', str(model_name or 'model')).strip('_') or 'model'
+    return f"{safe_provider}-{safe_model}-{timestamp}"
 
 
 def get_result_dir(provider, model_name, benchmark, run_dir=None):
@@ -670,7 +677,9 @@ def build_eval_command(args, dataset_key, run_dir=None, *, use_cached_tau2=True)
         if os.path.isdir(os.path.join(per_ds_cache, 'predictions')):
             output_dir = per_ds_cache
             use_cache_arg = per_ds_cache
-        elif os.path.isdir(os.path.join(use_cache_arg, 'predictions')):
+        elif os.path.isdir(os.path.join(use_cache_arg, 'predictions')) and (
+            not getattr(args, 'datasets', None) or len(resolve_datasets(args.datasets)[0]) <= 1
+        ):
             output_dir = use_cache_arg
         else:
             # This dataset has not started yet; do not point it at another dataset's cache.
@@ -853,7 +862,7 @@ def build_eval_command(args, dataset_key, run_dir=None, *, use_cached_tau2=True)
 # ---------------------------------------------------------------------------
 
 _RATE_LIMIT_PATTERNS = [
-    re.compile(r'429', re.IGNORECASE),
+    re.compile(r'(?:http\s*|status(?:_code)?[\s:=]+|error\s*(?:code)?[\s:=]+)429\b', re.IGNORECASE),
     re.compile(r'rate.?limit', re.IGNORECASE),
     re.compile(r'too many requests', re.IGNORECASE),
     re.compile(r'quota.?exceeded', re.IGNORECASE),
