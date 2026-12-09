@@ -4,14 +4,14 @@
 
 ## 套件组织方式（厂商套件 → 协议分组）
 
-顶层**测试套件按厂商划分**，所有厂商共享**完全一致的三大协议通用底座**（Chat Completions 31 项 / Messages 22 项 / Responses 22 项，含多模态 VLM、输入 Token 与前缀缓存命中探测及 `<think>` 透传），仅额外追加各自 2~15 项厂商专属参数：
+顶层**测试套件按厂商划分**，所有厂商共享**完全一致的三大协议通用底座**（Chat Completions 34 项 / Messages 25 项 / Responses 25 项，含多模态 VLM、输入 Token 加工探测、四档前缀缓存命中探测 `3K/16K/60K/115K` 与 `<think>` 透传），仅额外追加各自 2~15 项厂商专属参数：
 
 | 厂商套件 | ID | Chat Completions | Messages | Responses | 本厂专属追加项 |
 |---|---|---:|---:|---:|---|
-| **智谱（GLM）** | `zhipu` | 37 项 | 22 项 | 22 项 | +6 项：`request_id`、`do_sample+temperature`、`chunk_include_usage`×2、`thinking=disabled`、`clear_thinking`（流式工具带 `tool_stream=true`） |
-| **DeepSeek** | `deepseek` | 33 项 | 22 项 | 22 项 | +2 项：`prompt_cache_hit/miss_tokens`、`thinking.type=disabled` |
-| **Kimi（Moonshot）** | `kimi` | 46 项 | 22 项 | 22 项 | +15 项：Kimi K3.1 Pro 准入规范专属项 |
-| **MiniMax** | `minimax` | 32 项 | 23 项 | 22 项 | +2 项：OpenAI `reasoning_split=true`、Anthropic `output_config.effort` |
+| **智谱（GLM）** | `zhipu` | 40 项 | 25 项 | 25 项 | +6 项：`request_id`、`do_sample+temperature`、`chunk_include_usage`×2、`thinking=disabled`、`clear_thinking`（流式工具带 `tool_stream=true`） |
+| **DeepSeek** | `deepseek` | 36 项 | 25 项 | 25 项 | +2 项：`prompt_cache_hit/miss_tokens`、`thinking.type=disabled` |
+| **Kimi（Moonshot）** | `kimi` | 49 项 | 25 项 | 25 项 | +15 项：Kimi K3.1 Pro 准入规范专属项 |
+| **MiniMax** | `minimax` | 35 项 | 26 项 | 25 项 | +2 项：OpenAI `reasoning_split=true`、Anthropic `output_config.effort` |
 
 > 提示：直连厂商官方时，不同协议往往对应不同的 Base URL（页面协议面板标题会标注官方基址），请按当前测试对象地址勾选对应协议；测试聚合网关时可跨协议同测。旧版本历史任务报告仍可在“结论与历史”中只读查看。
 

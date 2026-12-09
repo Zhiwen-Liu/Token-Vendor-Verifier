@@ -13,7 +13,7 @@ DEFAULT_PROFILE = 'zhipu'
 PROFILES = {
     'zhipu': {
         'name': '智谱（GLM）',
-        'basis': '统一三大协议通用底座（Chat Completions 31 项 / Messages 22 项 / Responses 22 项，含多模态、输入 Token 与前缀缓存命中探测及 <think> 透传）+ 智谱专属 6 项（request_id、do_sample、chunk_include_usage、thinking=disabled、clear_thinking，流式工具带 tool_stream=true）。',
+        'basis': '统一三大协议通用底座（Chat Completions 34 项 / Messages 25 项 / Responses 25 项，含多模态、输入 Token 探测、四档前缀缓存命中探测与 <think> 透传）+ 智谱专属 6 项（request_id、do_sample、chunk_include_usage、thinking=disabled、clear_thinking，流式工具带 tool_stream=true）。',
         'protocol_hints': {
             'openai': '官方基址：https://open.bigmodel.cn/api/paas/v4',
             'anthropic': '官方基址：https://open.bigmodel.cn/api/anthropic/v1',
@@ -22,7 +22,7 @@ PROFILES = {
     },
     'deepseek': {
         'name': 'DeepSeek',
-        'basis': '统一三大协议通用底座（31 / 22 / 22 项）+ DeepSeek 专属 2 项（prompt_cache_hit/miss_tokens 缓存字段与 thinking.type=disabled）。',
+        'basis': '统一三大协议通用底座（34 / 25 / 25 项）+ DeepSeek 专属 2 项（prompt_cache_hit/miss_tokens 缓存字段与 thinking.type=disabled）。',
         'protocol_hints': {
             'openai': '官方基址：https://api.deepseek.com/v1',
             'anthropic': '官方基址：https://api.deepseek.com/anthropic/v1',
@@ -40,7 +40,7 @@ PROFILES = {
     },
     'minimax': {
         'name': 'MiniMax',
-        'basis': '统一三大协议通用底座（31 / 22 / 22 项）+ MiniMax 专属 2 项（OpenAI reasoning_split=true 与 Anthropic output_config.effort=low）。',
+        'basis': '统一三大协议通用底座（34 / 25 / 25 项）+ MiniMax 专属 2 项（OpenAI reasoning_split=true 与 Anthropic output_config.effort=low）。',
         'protocol_hints': {
             'openai': '官方基址：https://api.minimaxi.com/v1',
             'anthropic': '官方基址：https://api.minimaxi.com/anthropic/v1',
@@ -308,11 +308,36 @@ def _input_token_probes(protocol, *, doc_prefix=''):
             rules={'anchors': ['ANCHOR-HEAD-719', 'ANCHOR-MID-482', 'ANCHOR-TAIL-905']},
         ),
         case(
-            'prefix_cache_probe', '前缀缓存命中初步探测（冷启动 + 2 次热读）',
-            '发送带本次随机标识的 ~2500 token 固定前缀（Anthropic 自动带 cache_control），连续 3 步（冷写 + 2 次不同尾问热读），观测各协议缓存命中 Token、命中率及多实例路由稳定性。',
-            'prefix_cache_probe', category='输入计费与加工', group='advanced', protocol=protocol, steps=3,
-            doc_ref=f'{label} · Prompt / KV 前缀缓存命中探测',
+            'prefix_cache_3k', '前缀缓存命中探测 · 3K 短档（1 冷写 + 4 热读）',
+            '发送带随机标识的 ~3K token 固定前缀（Anthropic 自动带 cache_control），执行 1 次冷写 + 4 次不同尾问热读，验证起缓门槛、缓存字段透传及多副本前缀亲和稳定性。',
+            'prefix_cache_probe', category='缓存命中探测', group='advanced', protocol=protocol, steps=5,
+            doc_ref=f'{label} · Prompt / KV 前缀缓存（3K 短档 · 5 步）',
             overrides={'stream': False, limit_key: 64},
+            rules={'cache_tier': '3k', 'target_tokens': 3000},
+        ),
+        case(
+            'prefix_cache_16k', '前缀缓存命中探测 · 16K 中档（1 冷写 + 2 热读）',
+            '发送带随机标识的 ~16K token 固定前缀，执行 1 次冷写 + 2 次不同尾问热读，验证常规多轮与中等 Agent 上下文的缓存命中率及路由亲和。',
+            'prefix_cache_probe', category='缓存命中探测', group='advanced', protocol=protocol, steps=3,
+            doc_ref=f'{label} · Prompt / KV 前缀缓存（16K 中档 · 3 步）',
+            overrides={'stream': False, limit_key: 64},
+            rules={'cache_tier': '16k', 'target_tokens': 16000},
+        ),
+        case(
+            'prefix_cache_60k', '前缀缓存命中探测 · 60K 长档（1 冷写 + 2 热读）',
+            '发送带随机标识的 ~58K token 固定前缀（为 64K 窗口预留安全余量），执行 1 次冷写 + 2 次热读，验证长上下文 KV 缓存是否稳定命中或发生容量驱逐。',
+            'prefix_cache_probe', category='缓存命中探测', group='advanced', protocol=protocol, steps=3,
+            doc_ref=f'{label} · Prompt / KV 前缀缓存（60K 长档 · 3 步）',
+            overrides={'stream': False, limit_key: 64},
+            rules={'cache_tier': '60k', 'target_tokens': 58000},
+        ),
+        case(
+            'prefix_cache_115k', '前缀缓存命中探测 · 115K 超长档（1 冷写 + 2 热读）',
+            '发送带随机标识的 ~112K token 固定前缀（为 128K 窗口预留安全余量），执行 1 次冷写 + 2 次热读，探测超长上下文分级 KV 缓存卸载与命中能力。',
+            'prefix_cache_probe', category='缓存命中探测', group='advanced', protocol=protocol, steps=3,
+            doc_ref=f'{label} · Prompt / KV 前缀缓存（115K 超长档 · 3 步）',
+            overrides={'stream': False, limit_key: 64},
+            rules={'cache_tier': '115k', 'target_tokens': 112000},
         ),
         case(
             'input_token_image_cost', 'VLM 图片输入 Token 计费口径探测（2 步）',

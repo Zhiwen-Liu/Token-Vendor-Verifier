@@ -342,25 +342,25 @@ def test_secrets_redacted_without_corrupting_json(tmp_path):
 
 def test_vendor_catalogs_are_grouped_by_protocol_and_preserve_signatures():
     assert list(interface.metadata()['profiles']) == ['zhipu', 'deepseek', 'kimi', 'minimax']
-    assert len(catalog('zhipu', 'openai')) == 37
-    assert len(catalog('zhipu', 'anthropic')) == 22
-    assert len(catalog('zhipu', 'responses')) == 22
-    assert len(catalog('deepseek', 'openai')) == 33
-    assert len(catalog('deepseek', 'anthropic')) == 22
-    assert len(catalog('deepseek', 'responses')) == 22
-    assert len(catalog('kimi', 'openai')) == 46
-    assert len(catalog('kimi', 'anthropic')) == 22
-    assert len(catalog('kimi', 'responses')) == 22
-    assert len(catalog('minimax', 'openai')) == 32
-    assert len(catalog('minimax', 'anthropic')) == 23
-    assert len(catalog('minimax', 'responses')) == 22
+    assert len(catalog('zhipu', 'openai')) == 40
+    assert len(catalog('zhipu', 'anthropic')) == 25
+    assert len(catalog('zhipu', 'responses')) == 25
+    assert len(catalog('deepseek', 'openai')) == 36
+    assert len(catalog('deepseek', 'anthropic')) == 25
+    assert len(catalog('deepseek', 'responses')) == 25
+    assert len(catalog('kimi', 'openai')) == 49
+    assert len(catalog('kimi', 'anthropic')) == 25
+    assert len(catalog('kimi', 'responses')) == 25
+    assert len(catalog('minimax', 'openai')) == 35
+    assert len(catalog('minimax', 'anthropic')) == 26
+    assert len(catalog('minimax', 'responses')) == 25
     # Verify all 4 vendors share the exact same unified non-special base IDs across all 3 protocols.
     base_ids = {c['id'] for c in catalog('zhipu') if c['group'] != 'special'}
-    assert len(base_ids) == 75
+    assert len(base_ids) == 84
     for vendor in ('deepseek', 'kimi', 'minimax'):
         assert {c['id'] for c in catalog(vendor) if c['group'] != 'special'} == base_ids
     rows = catalog('zhipu')
-    assert len(rows) == 81
+    assert len(rows) == 90
     assert {c['protocol'] for c in rows} == {'openai', 'anthropic', 'responses'}
     assert all(c['doc_ref'] and c['category'] and c['id'].startswith(c['protocol'] + '__') for c in rows)
 
@@ -531,36 +531,54 @@ def test_existing_connectivity_is_reused_once_per_protocol(tmp_path, monkeypatch
 
 
 def test_prefix_cache_probe_wire_and_grading(tmp_path):
-    """Prefix cache probe builds 3-step cold+2x-warm payloads across all 3 protocols and grades hits accurately."""
+    """4-tier prefix cache probes (3k/5-step, 16k/60k/115k 3-step) build calibrated payloads across all 3 protocols and grade hits accurately."""
     from thvv.consistency.report import render as render_consistency_report
     from thvv.consistency.runner import execute_pair
     from thvv.consistency.wire import PREFIX_CACHE_TURNS, continuation, request_body
 
-    # 1. Verify wire structure & 3-step prefix byte-identity across all 3 protocols.
+    def est_tokens(text):
+        en = sum(1 for ch in text if ord(ch) < 128)
+        return round(en / 4 + (len(text) - en) * 0.75)
+
+    # 1. Verify 4-tier catalog, calibrated token scaling, and byte-identical multi-step continuation across all 3 protocols.
+    tier_expect = [
+        ('prefix_cache_3k', 5, 2200, 3800),
+        ('prefix_cache_16k', 3, 13000, 19000),
+        ('prefix_cache_60k', 3, 48000, 63000),
+        ('prefix_cache_115k', 3, 95000, 123000),
+    ]
     for proto in ('openai', 'anthropic', 'responses'):
-        item = next(c for c in catalog('zhipu', proto) if c['id'] == f'{proto}__prefix_cache_probe')
-        assert item['steps'] == 3 and item['category'] == '输入计费与加工' and item['group'] == 'advanced'
-        b1 = request_body({'model': 'test-model'}, item, nonce='run-nonce-aaa')
-        b1_other = request_body({'model': 'test-model'}, item, nonce='run-nonce-bbb')
-        assert request_body({'model': 'test-model'}, item) == request_body({'model': 'test-model'}, item)
-        b2 = continuation(proto, b1, {}, kind='prefix_cache_probe')
-        b3 = continuation(proto, b2, {}, kind='prefix_cache_probe')
-        if proto == 'anthropic':
-            assert isinstance(b1['system'], list) and b1['system'][0]['cache_control'] == {'type': 'ephemeral'}
-            assert len(b1['system'][0]['text']) > 12000
-            assert b1['system'][0]['text'] != b1_other['system'][0]['text']
-            assert b1['system'] == b2['system'] == b3['system']
-            assert [b['messages'][-1]['content'] for b in (b1, b2, b3)] == list(PREFIX_CACHE_TURNS)
-        elif proto == 'responses':
-            assert len(b1['instructions']) > 12000
-            assert b1['instructions'] != b1_other['instructions']
-            assert b1['instructions'] == b2['instructions'] == b3['instructions']
-            assert [b['input'][-1]['content'][0]['text'] for b in (b1, b2, b3)] == list(PREFIX_CACHE_TURNS)
-        else:
-            assert b1['messages'][0]['role'] == 'system' and len(b1['messages'][0]['content']) > 12000
-            assert b1['messages'][0]['content'] != b1_other['messages'][0]['content']
-            assert b1['messages'][0] == b2['messages'][0] == b3['messages'][0]
-            assert [b['messages'][-1]['content'] for b in (b1, b2, b3)] == list(PREFIX_CACHE_TURNS)
+        prev_len = 0
+        for suffix, exp_steps, min_tok, max_tok in tier_expect:
+            item = next(c for c in catalog('zhipu', proto) if c['id'] == f'{proto}__{suffix}')
+            assert item['steps'] == exp_steps and item['category'] == '缓存命中探测' and item['group'] == 'advanced'
+            b1 = request_body({'model': 'test-model'}, item, nonce='run-nonce-aaa')
+            b1_other = request_body({'model': 'test-model'}, item, nonce='run-nonce-bbb')
+            assert request_body({'model': 'test-model'}, item) == request_body({'model': 'test-model'}, item)
+            bodies = [b1]
+            for _ in range(exp_steps - 1):
+                bodies.append(continuation(proto, bodies[-1], {}, kind='prefix_cache_probe'))
+            if proto == 'anthropic':
+                assert isinstance(b1['system'], list) and b1['system'][0]['cache_control'] == {'type': 'ephemeral'}
+                prefix_text = b1['system'][0]['text']
+                assert prefix_text != b1_other['system'][0]['text']
+                assert all(b['system'] == b1['system'] for b in bodies)
+                assert [b['messages'][-1]['content'] for b in bodies] == list(PREFIX_CACHE_TURNS[:exp_steps])
+            elif proto == 'responses':
+                prefix_text = b1['instructions']
+                assert prefix_text != b1_other['instructions']
+                assert all(b['instructions'] == b1['instructions'] for b in bodies)
+                assert [b['input'][-1]['content'][0]['text'] for b in bodies] == list(PREFIX_CACHE_TURNS[:exp_steps])
+            else:
+                assert b1['messages'][0]['role'] == 'system'
+                prefix_text = b1['messages'][0]['content']
+                assert prefix_text != b1_other['messages'][0]['content']
+                assert all(b['messages'][0] == b1['messages'][0] for b in bodies)
+                assert [b['messages'][-1]['content'] for b in bodies] == list(PREFIX_CACHE_TURNS[:exp_steps])
+            tok = est_tokens(prefix_text)
+            assert min_tok <= tok <= max_tok, (proto, suffix, tok)
+            assert len(prefix_text) > prev_len
+            prev_len = len(prefix_text)
 
     def make_openai_transport(usages):
         idx = {'i': 0}
@@ -610,60 +628,79 @@ def test_prefix_cache_probe_wire_and_grading(tmp_path):
             ('', ''), out, transports=(ta, tb),
         ))
 
-    # 2. Both hit across different field names (prompt_tokens_details.cached_tokens vs prompt_cache_hit_tokens) -> consistent.
+    # 2. 3K short tier (5 steps: 1 cold + 4 warm): both hit 4/4 across different field names -> consistent.
     r_both = run_pair(
-        'openai__prefix_cache_probe',
+        'openai__prefix_cache_3k',
         make_openai_transport([
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 0}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 2432}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 2432}},
+            {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
+            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}} for _ in range(4)],
         ]),
         make_openai_transport([
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_cache_hit_tokens': 0},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_cache_hit_tokens': 2368},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_cache_hit_tokens': 2368},
+            {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_cache_hit_tokens': 0},
+            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_cache_hit_tokens': 2752} for _ in range(4)],
         ]),
-        tmp_path / 'both_hit',
+        tmp_path / 'both_hit_3k',
     )
     assert r_both['cases'][0]['comparison']['status'] == 'consistent'
 
-    # 3. A hits, B reports 0 -> B-level difference.
-    r_b_miss = run_pair(
-        'openai__prefix_cache_probe',
+    # 3. 3K 5-step routing jitter: A hits 4/4, B hits 2/4 (round-robin) -> C-level observation.
+    r_jitter_3k = run_pair(
+        'openai__prefix_cache_3k',
         make_openai_transport([
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 0}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 2432}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 2432}},
+            {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
+            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}} for _ in range(4)],
         ]),
         make_openai_transport([
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 0}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 0}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 0}},
+            {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
+            {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}},
+            {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
+            {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}},
+            {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
         ]),
-        tmp_path / 'b_miss',
+        tmp_path / 'jitter_3k',
     )
-    cmp_bm = r_b_miss['cases'][0]['comparison']
+    cmp_j = r_jitter_3k['cases'][0]['comparison']
+    assert cmp_j['status'] == 'different' and cmp_j['severity'] == 'C'
+    assert '命中 4/4' in cmp_j['differences'][0]['diagnosis'] and '命中 2/4' in cmp_j['differences'][0]['diagnosis']
+
+    # 4. 60K long tier (3 steps): A hits 2/2, B reports 0 -> B-level & report compacts huge prefix safely.
+    r_b_miss_60k = run_pair(
+        'openai__prefix_cache_60k',
+        make_openai_transport([
+            {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 0}},
+            {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 56000}},
+            {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 56000}},
+        ]),
+        make_openai_transport([
+            {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 0}},
+            {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 0}},
+            {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 0}},
+        ]),
+        tmp_path / 'b_miss_60k',
+    )
+    cmp_bm = r_b_miss_60k['cases'][0]['comparison']
     assert cmp_bm['status'] == 'different' and cmp_bm['severity'] == 'B'
     assert '缓存命中均为 0' in cmp_bm['differences'][0]['diagnosis']
-    html_bm = render_consistency_report(tmp_path / 'b_miss', {
+    html_bm = render_consistency_report(tmp_path / 'b_miss_60k', {
         'id': 'cacheprobe001', 'status': 'succeeded', 'created': '2026-12-09T00:00:00Z',
         'object': {'name': 'A', 'url': 'http://a.fixture/v1'}, 'target_b': {'name': 'B', 'url': 'http://b.fixture/v1'},
-        'spec': r_b_miss['spec'],
+        'spec': r_b_miss_60k['spec'],
     })
-    assert '命中 2/2' in html_bm and '未命中 0/2' in html_bm
+    assert '命中 2/2' in html_bm and '未命中 0/2' in html_bm and '已折叠中间' in html_bm
+    assert len(html_bm) < 120000
 
-    # 4. Responses: A hits, B omits cache field -> B-level with non-conclusive backend caveat.
+    # 5. Responses 16K tier: A hits, B omits cache field -> B-level with non-conclusive backend caveat.
     r_resp_unrep = run_pair(
-        'responses__prefix_cache_probe',
+        'responses__prefix_cache_16k',
         make_responses_transport([
-            {'input_tokens': 2600, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 0}},
-            {'input_tokens': 2600, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 2400}},
-            {'input_tokens': 2600, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 2400}},
+            {'input_tokens': 16000, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 0}},
+            {'input_tokens': 16000, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 15200}},
+            {'input_tokens': 16000, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 15200}},
         ]),
         make_responses_transport([
-            {'input_tokens': 2600, 'output_tokens': 2},
-            {'input_tokens': 2600, 'output_tokens': 2},
-            {'input_tokens': 2600, 'output_tokens': 2},
+            {'input_tokens': 16000, 'output_tokens': 2},
+            {'input_tokens': 16000, 'output_tokens': 2},
+            {'input_tokens': 16000, 'output_tokens': 2},
         ]),
         tmp_path / 'resp_unrep',
     )
@@ -671,56 +708,37 @@ def test_prefix_cache_probe_wire_and_grading(tmp_path):
     assert cmp_ru['status'] == 'different' and cmp_ru['severity'] == 'B'
     assert '未上报任何缓存用量字段' in cmp_ru['differences'][0]['diagnosis']
 
-    # 5. Anthropic: A misses, B hits (with Step 1 cache_creation) -> C-level positive superset.
+    # 6. Anthropic 115K tier: A misses, B hits (with Step 1 cache_creation) -> C-level positive superset.
     r_anth_sup = run_pair(
-        'anthropic__prefix_cache_probe',
+        'anthropic__prefix_cache_115k',
         make_anthropic_transport([
-            {'input_tokens': 2600, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
-            {'input_tokens': 2600, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
-            {'input_tokens': 2600, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
+            {'input_tokens': 112000, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
+            {'input_tokens': 112000, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
+            {'input_tokens': 112000, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
         ]),
         make_anthropic_transport([
-            {'input_tokens': 100, 'output_tokens': 2, 'cache_creation_input_tokens': 2500, 'cache_read_input_tokens': 0},
-            {'input_tokens': 100, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 2500},
-            {'input_tokens': 100, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 2500},
+            {'input_tokens': 200, 'output_tokens': 2, 'cache_creation_input_tokens': 111800, 'cache_read_input_tokens': 0},
+            {'input_tokens': 200, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 111800},
+            {'input_tokens': 200, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 111800},
         ]),
-        tmp_path / 'anth_sup',
+        tmp_path / 'anth_sup_115k',
     )
     cmp_as = r_anth_sup['cases'][0]['comparison']
     assert cmp_as['status'] == 'different' and cmp_as['severity'] == 'C'
     assert '正向兼容' in cmp_as['differences'][0]['diagnosis']
 
-    # 6. Both hit, but B only hits 1/2 warm turns (routing jitter) -> C-level observation.
-    r_jitter = run_pair(
-        'openai__prefix_cache_probe',
-        make_openai_transport([
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 0}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 2432}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 2432}},
-        ]),
-        make_openai_transport([
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 0}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 2432}},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602, 'prompt_tokens_details': {'cached_tokens': 0}},
-        ]),
-        tmp_path / 'jitter',
-    )
-    cmp_j = r_jitter['cases'][0]['comparison']
-    assert cmp_j['status'] == 'different' and cmp_j['severity'] == 'C'
-    assert '偏低' in cmp_j['differences'][0]['diagnosis']
-
     # 7. Neither reports cache fields -> consistent (no false alarm).
     r_none = run_pair(
-        'openai__prefix_cache_probe',
+        'openai__prefix_cache_16k',
         make_openai_transport([
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602},
+            {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
+            {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
+            {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
         ]),
         make_openai_transport([
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602},
-            {'prompt_tokens': 2600, 'completion_tokens': 2, 'total_tokens': 2602},
+            {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
+            {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
+            {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
         ]),
         tmp_path / 'neither',
     )

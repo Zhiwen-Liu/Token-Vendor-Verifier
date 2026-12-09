@@ -34,8 +34,23 @@ def severity_badge(sev, *, short=False):
     return '<span class="badge sev-'+sev.lower()+'">'+esc(SEVERITY_SHORT[sev] if short else SEVERITY_LABELS[sev])+'</span>'
 
 
+def _compact_preview(obj, limit=3000):
+    """Compact oversized prompt strings (e.g. 60K/115K cache prefixes) in HTML evidence previews."""
+    if isinstance(obj, str):
+        if len(obj) <= limit:
+            return obj
+        omitted = len(obj) - 900
+        return obj[:600] + f'\n... [已折叠中间 {omitted:,} 字符，完整文本保留在原始 JSON 证据中] ...\n' + obj[-300:]
+    if isinstance(obj, list):
+        return [_compact_preview(v, limit) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _compact_preview(v, limit) for k, v in obj.items()}
+    return obj
+
+
 def code(data):
-    raw = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, indent=2)
+    preview = data if isinstance(data, str) else _compact_preview(data)
+    raw = preview if isinstance(preview, str) else json.dumps(preview, ensure_ascii=False, indent=2)
     note = '<p class="muted">此处展示前 64,000 字符；完整内容保留在任务证据文件中。</p>' if len(raw)>64000 else ''
     return '<pre>'+esc(raw[:64000])+'</pre>'+note
 
@@ -107,7 +122,11 @@ SCENARIOS = {
     'input_token_baseline_slope': '分两步发送极短无 system 基线与固定 ~700 token 中英文本，拆解固定截距差与增量斜率，区分隐藏注入、分词器差异与计费倍率放大。',
     'input_token_tool_overhead': '分两步对比无 tools 与带固定 read_slot schema 的输入 Token 增量，识别将 tools 改写为冗长 Prompt 模板或静默丢弃 tools 的行为。',
     'input_token_context_fidelity': '发送含头/中/尾 3 个唯一锚点的 ~3000 token 固定文档，联合检验输入 Token 规模与三段锚点召回，区分静默截断与计费虚报。',
-    'prefix_cache_probe': '发送带本次随机标识的 ~2500 token 固定前缀（Anthropic 自动携带 cache_control），连续执行冷写 + 2 次不同尾问热读，初步探测前缀缓存命中率、字段上报与多副本路由稳定性。',
+    'prefix_cache_3k': '发送带随机标识的 ~3K token 固定前缀（Anthropic 自动带 cache_control），执行 1 冷写 + 4 热读，验证起缓门槛、字段透传与多副本前缀亲和稳定性。',
+    'prefix_cache_16k': '发送带随机标识的 ~16K token 固定前缀，执行 1 冷写 + 2 热读，验证常规多轮与中等 Agent 上下文的缓存命中与路由亲和。',
+    'prefix_cache_60k': '发送带随机标识的 ~58K token 固定前缀（64K 安全余量），执行 1 冷写 + 2 热读，验证长上下文 KV 缓存是否稳定命中或发生容量驱逐。',
+    'prefix_cache_115k': '发送带随机标识的 ~112K token 固定前缀（128K 安全余量），执行 1 冷写 + 2 热读，探测超长上下文分级 KV 缓存卸载与命中能力。',
+    'prefix_cache_probe': '发送带本次随机标识的固定长前缀，连续执行冷写 + 多次不同尾问热读，初步探测前缀缓存命中率、字段上报与多副本路由稳定性。',
     'input_token_image_cost': '分两步对比纯文本与附加内置 256×256 PNG 的输入 Token 增量，识别图片计费口径差异或误将 Base64 当文本计费。',
     'think_tag_literal': '发送要求原样输出 A<think>B</think>C 的非流式请求，检查正文是否完整保留字面量，排查网关/解析器误劫持或剥离 <think> 标签。',
     'think_tag_literal_stream': '以 stream=true 要求原样输出 A<think>B</think>C，排查流式状态机误将正文中的 <think>B</think> 拆入思考流或吞掉前置文本。',

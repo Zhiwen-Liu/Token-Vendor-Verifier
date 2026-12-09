@@ -116,31 +116,35 @@ PREFIX_CACHE_TURNS = (
     'Cache probe turn 1: Confirm you received the handbook prefix by replying with the single token A1.',
     'Cache probe turn 2: Confirm you received the handbook prefix by replying with the single token A2.',
     'Cache probe turn 3: Confirm you received the handbook prefix by replying with the single token A3.',
+    'Cache probe turn 4: Confirm you received the handbook prefix by replying with the single token A4.',
+    'Cache probe turn 5: Confirm you received the handbook prefix by replying with the single token A5.',
 )
 
 
-def build_prefix_cache_doc(nonce=None):
-    """Build a ~2.5k-token static prefix with a per-run nonce so Step 1 is genuinely cold."""
+def build_prefix_cache_doc(nonce=None, target_tokens=3000):
+    """Build a calibrated non-repetitive prefix doc (~target_tokens) with per-run nonce so Step 1 is cold."""
     run_nonce = nonce or uuid.uuid4().hex[:12]
+    # Each section averages ~140 tokens (~340 ASCII + ~72 CJK chars across common BPE tokenizers).
+    num_sections = max(8, round(int(target_tokens) / 140))
     clusters = ('cn-north-a', 'cn-east-b', 'ap-southeast-c', 'us-west-d', 'eu-central-e')
     engines = ('vllm-paged', 'sglang-radix', 'trtllm-kv', 'mooncake-store', 'hybrid-prefill')
     policies = ('prefix-hash', 'tenant-sticky', 'block-64', 'block-128', 'ephemeral-ttl')
     lines = [
-        f'TokenHub Inference Architecture Reference Manual (Session Nonce: {run_nonce}).',
+        f'TokenHub Inference Architecture Reference Manual (Session Nonce: {run_nonce}, Target Tier: ~{int(target_tokens)} tokens).',
         'Use this shared system handbook strictly as static context for short verification probes.',
     ]
-    for idx in range(1, 57):
+    for idx in range(1, num_sections + 1):
         cl = clusters[(idx * 3) % len(clusters)]
         eng = engines[(idx * 2 + 1) % len(engines)]
         pol = policies[(idx * 5 + 2) % len(policies)]
         blk = 64 if idx % 2 else 128
         mem = 48 + (idx * 7) % 192
         lines.append(
-            f'Section {idx:02d} [{cl}/{eng}]: Prefix KV-cache tiering policy={pol} block_size={blk} '
+            f'Section {idx:04d} [{cl}/{eng}]: Prefix KV-cache tiering policy={pol} block_size={blk} '
             f'hbm_budget_gb={mem}. During prefill execution, deterministic chat templates and stable '
             f'system prompt serialization allow radix-tree or hash-indexed KV blocks to be reused '
             f'across consecutive turns without recomputing attention keys and values. '
-            f'第 {idx:02d} 节技术规范：推理网关在转发多轮或同前缀请求时，需保持系统提示词字节级稳定并启用前缀亲和调度，'
+            f'第 {idx:04d} 节技术规范：推理网关在转发多轮或同前缀请求时，需保持系统提示词字节级稳定并启用前缀亲和调度，'
             f'避免动态时间戳注入或无状态轮询导致缓存命中率骤降。'
         )
     return '\n'.join(lines)
@@ -261,7 +265,8 @@ def request_body(spec, item, *, nonce=None):
                         'cache_control': {'type': 'ephemeral'}}]
         messages = [{'role': 'user', 'content': text}]
     elif kind == 'prefix_cache_probe':
-        prefix_doc = build_prefix_cache_doc(nonce or 'canonical')
+        target_tokens = int(rules.get('target_tokens', 3000))
+        prefix_doc = build_prefix_cache_doc(nonce or 'canonical', target_tokens=target_tokens)
         if protocol == 'anthropic':
             system_text = [{'type': 'text', 'text': prefix_doc, 'cache_control': {'type': 'ephemeral'}}]
             messages = [{'role': 'user', 'content': PREFIX_CACHE_TURNS[0]}]
@@ -391,12 +396,12 @@ def continuation(protocol, body, observed, kind=None):
         result = deepcopy(body)
         if protocol == 'responses':
             cur = result['input'][-1]['content'][0]['text']
-            nxt = PREFIX_CACHE_TURNS[1] if cur == PREFIX_CACHE_TURNS[0] else PREFIX_CACHE_TURNS[2]
-            result['input'][-1]['content'][0]['text'] = nxt
+            idx = PREFIX_CACHE_TURNS.index(cur) if cur in PREFIX_CACHE_TURNS else 0
+            result['input'][-1]['content'][0]['text'] = PREFIX_CACHE_TURNS[min(idx + 1, len(PREFIX_CACHE_TURNS) - 1)]
         else:
             cur = result['messages'][-1]['content']
-            nxt = PREFIX_CACHE_TURNS[1] if cur == PREFIX_CACHE_TURNS[0] else PREFIX_CACHE_TURNS[2]
-            result['messages'][-1]['content'] = nxt
+            idx = PREFIX_CACHE_TURNS.index(cur) if cur in PREFIX_CACHE_TURNS else 0
+            result['messages'][-1]['content'] = PREFIX_CACHE_TURNS[min(idx + 1, len(PREFIX_CACHE_TURNS) - 1)]
         return result
     if kind == 'input_token_baseline_slope':
         result = deepcopy(body)

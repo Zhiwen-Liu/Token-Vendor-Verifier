@@ -4,11 +4,12 @@ window.TVVInterface = function({root, api, esc, legacyProtocol, objects, objects
   const protocolOrder=['openai','anthropic','responses'];
   const protocolPaths={openai:'/chat/completions',anthropic:'/messages',responses:'/responses'};
   const groupTag={common:'基础',special:'厂商专属',advanced:'进阶'};
-  const bucketOrder=['基础协议','厂商专属','工具调用','深度思考','多模态 VLM','输入计费探测'];
+  const bucketOrder=['基础协议','厂商专属','工具调用','深度思考','多模态 VLM','输入计费探测','缓存命中探测'];
   function quickBucket(c){
     if(c.group==='common')return '基础协议';
     if(c.group==='special')return '厂商专属';
     if(c.category==='多模态 VLM')return '多模态 VLM';
+    if(c.category==='缓存命中探测')return '缓存命中探测';
     if(c.category==='输入计费与加工')return '输入计费探测';
     if(c.category==='深度思考'||c.category==='特殊标记解析')return '深度思考';
     return '工具调用';

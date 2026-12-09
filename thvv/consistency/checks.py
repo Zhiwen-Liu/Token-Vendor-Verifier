@@ -947,8 +947,11 @@ def evaluate(protocol, item, evidence):
         max_ratio = max((s['hit_ratio'] for s in warm if s['hit_ratio'] is not None), default=0.0)
         reported = any(s['reported'] for s in cache_series)
         field_name = next((s['field'] for s in cache_series if s['field']), None)
+        tier = str(rules.get('cache_tier') or '').upper()
+        tier_tag = f'（{tier} 档 · 1 冷写 + {len(warm)} 热读）' if tier else f'（1 冷写 + {len(warm)} 热读）'
         probe_data = {
             'kind': 'prefix_cache_probe',
+            'tier': rules.get('cache_tier') or '',
             'reported': reported,
             'field': field_name,
             'input_tokens': [s['input_tokens'] for s in cache_series],
@@ -962,10 +965,10 @@ def evaluate(protocol, item, evidence):
             'max_cached': max_cached,
             'max_hit_ratio': max_ratio,
         }
-        check('prefix_cache_probe', '前缀缓存命中探测（冷启动 + 2 次热读）',
+        check('prefix_cache_probe', '前缀缓存命中探测' + tier_tag,
               '观测热请求缓存命中与路由稳定性（A 命中而 B 未命中时记 B 级差异）',
               probe_data, True, fact=probe_data,
-              scope='Step 1 冷写带随机标识的 ~2500 token 固定前缀，Step 2/3 同前缀不同尾问连续热读；对比缓存命中 Token、命中率及多副本稳定性')
+              scope=f'Step 1 冷写带随机标识的固定长前缀，随后连续 {len(warm)} 次同前缀不同尾问热读；对比缓存命中 Token、命中率及多副本路由稳定性')
     if expected_steps > 1:
         check('steps', '多步骤已完成', expected_steps, len(evidence), len(evidence) == expected_steps)
     passed = all(c['status'] == 'pass' for c in checks)
