@@ -99,7 +99,7 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
         db_path = summary_path.parent / 'benchmark_data.db'
         if db_path.is_file():
             try:
-                from thvv.perf.scripts import gen_perf_dashboard
+                from tvv.perf.scripts import gen_perf_dashboard
                 rows = gen_perf_dashboard.load_rows(str(db_path))
                 if rows:
                     stats = gen_perf_dashboard.compute_stats(rows)
@@ -121,7 +121,7 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
             item['stream_percentiles'] = sp
 
     try:
-        from thvv.perf.scripts import sla_eval
+        from tvv.perf.scripts import sla_eval
     except Exception:
         return item
 
@@ -480,7 +480,7 @@ def publish_artifacts(workspace, target, secrets):
             suffix = path.suffix.lower()
             if mode == 'perf' and path.name == 'benchmark_data.db':
                 try:
-                    from thvv.perf.scripts import gen_perf_dashboard
+                    from tvv.perf.scripts import gen_perf_dashboard
                     rows = gen_perf_dashboard.load_rows(str(path))
                     if rows:
                         stats = gen_perf_dashboard.compute_stats(rows)
@@ -622,7 +622,7 @@ class Runner:
                                 shutil.copytree(ds_dir, cache_root / ds_dir.name, dirs_exist_ok=True)
                 if cache_root.is_dir() and any(cache_root.iterdir()):
                     cmd.extend(['--use_cache', str(cache_root)])
-            from thvv.prepare_linux import runtime_env
+            from tvv.prepare_linux import runtime_env
             env = runtime_env(env, self.store.directory)
             with (folder / 'run.log').open('a' if is_resume else 'w') as log:
                 if is_resume:
@@ -737,7 +737,7 @@ class Runner:
         return True
 
 def create_app(data_dir=None, run_jobs=True):
-    store = Store(data_dir or os.environ.get('THVV_WEB_DATA', engine.ROOT / '.thvv-web'))
+    store = Store(data_dir or os.environ.get('TVV_WEB_DATA', engine.ROOT / '.tvv-web'))
     try:
         auth = Auth(store)
     except Exception:
@@ -776,7 +776,7 @@ def create_app(data_dir=None, run_jobs=True):
         if not public and not auth.authenticated(request.cookies.get(COOKIE)):
             response = JSONResponse({'detail': '请先登录'}, 401) if request.url.path.startswith('/api/') else RedirectResponse('/login', 303)
         elif request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and (
-            request.headers.get('x-thvv-request') != '1' or
+            request.headers.get('x-tvv-request') != '1' or
             (request.headers.get('origin') is not None and request.headers['origin'] != str(request.base_url).rstrip('/'))
         ):
             response = JSONResponse({'detail': '请通过本地测试页面操作'}, 403)
@@ -1181,7 +1181,7 @@ def create_app(data_dir=None, run_jobs=True):
         task = store.task(task_id)
         if task['spec']['mode'] != 'consistency': raise HTTPException(404, '此任务没有接口一致性报告')
         from urllib.parse import quote
-        from thvv.consistency.report import render
+        from tvv.consistency.report import render
         try:
             html = render(task_folder(task_id)/'artifacts/consistency', task)
         except (ValueError, KeyError, OSError, TypeError):
@@ -1430,7 +1430,7 @@ def create_app(data_dir=None, run_jobs=True):
 
     def _perf_admission_table():
         try:
-            from thvv.perf.scripts import sla_eval
+            from tvv.perf.scripts import sla_eval
         except Exception:
             return None
         bands = [{'key': k, 'label': lbl} for k, lbl in sla_eval._ADMISSION_BANDS]

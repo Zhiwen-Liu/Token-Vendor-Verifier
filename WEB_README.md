@@ -1,6 +1,6 @@
 # Token Vendor Verifier 网页控制台
 
-通过网页管理测试对象、配置测试、查看历史任务和测试结果。服务运行在本机，直接调用仓库中的 THVV 脚本。
+通过网页管理测试对象、配置测试、查看历史任务和测试结果。服务运行在本机，直接调用仓库中的 TVV 脚本。
 
 ## 启动
 
@@ -12,7 +12,7 @@ bash web/start.sh
 
 首次启动会在终端提示设置 `admin` 密码（输入不回显）。浏览器打开 http://127.0.0.1:8765 ，使用该账号登录。默认仅允许本机访问，不需要额外网站托管服务。
 
-页面、后台接口、任务日志和报告下载均要求登录。会话有效期为 12 小时，到期后重新登录；右上角可退出登录，退出不会停止后台测试。密码只以加盐哈希保存到 `.thvv-web/auth.json`，登录凭据不会写入前端或浏览器本地存储。连续登录失败会短暂限制重试。
+页面、后台接口、任务日志和报告下载均要求登录。会话有效期为 12 小时，到期后重新登录；右上角可退出登录，退出不会停止后台测试。密码只以加盐哈希保存到 `.tvv-web/auth.json`，登录凭据不会写入前端或浏览器本地存储。连续登录失败会短暂限制重试。
 
 需要重新设置密码时，在项目目录运行下列命令，然后重启服务；原有登录会话会失效，测试对象和历史任务保留：
 
@@ -20,7 +20,7 @@ bash web/start.sh
 .venv-web/bin/python -m web.auth
 ```
 
-使用 `THVV_WEB_DATA` 自定义数据目录时，密码设置和启动服务必须使用相同配置。未配置密码时服务不会开放未登录访问；后台部署前需先在终端完成密码设置。
+使用 `TVV_WEB_DATA` 自定义数据目录时，密码设置和启动服务必须使用相同配置。未配置密码时服务不会开放未登录访问；后台部署前需先在终端完成密码设置。
 
 进入“测试配置”，选择测试类型和数据，在运行环境和数据分组中分别点击“仅检查”；需要安装或下载时，再点击对应的“准备缺失项”。还没有接口配置时，也可以先准备环境。网页会按选择安装评测引擎并下载数据。也可以提前安装核心引擎：
 
@@ -28,12 +28,12 @@ bash web/start.sh
 bash web/install-engine.sh
 ```
 
-评测依赖与网页依赖使用不同的虚拟环境。核心固定版本取自原框架；为满足其 `aiohttp==3.14.1` 约束，网页安装清单额外固定了兼容的 `litellm==1.90.0`。tau2、SWE-Bench、视频评分的可选依赖按所选数据集准备，原框架依赖清单保持不变。可用 `THVV_PYTHON` 指定 Python；已有引擎时可用 `THVV_ENGINE_PYTHON=/路径/环境/bin/python` 指定。使用后者时，运行环境分组的“准备缺失项”会向该指定环境安装依赖。
+评测依赖与网页依赖使用不同的虚拟环境。核心固定版本取自原框架；为满足其 `aiohttp==3.14.1` 约束，网页安装清单额外固定了兼容的 `litellm==1.90.0`。tau2、SWE-Bench、视频评分的可选依赖按所选数据集准备，原框架依赖清单保持不变。可用 `TVV_PYTHON` 指定 Python；已有引擎时可用 `TVV_ENGINE_PYTHON=/路径/环境/bin/python` 指定。使用后者时，运行环境分组的“准备缺失项”会向该指定环境安装依赖。
 
 性能数据由原项目 Git LFS 管理。按需要下载实际使用的档位，例如：
 
 ```sh
-git lfs pull --include='thvv/perf/datasets_clean/perf_zh_1k.jsonl'
+git lfs pull --include='tvv/perf/datasets_clean/perf_zh_1k.jsonl'
 ```
 
 效果数据集调用原框架生成配置，再调用 EvalScope 的数据加载器下载和验证，不执行模型推理。子集、题数范围、数据来源和本地镜像规则均沿用框架。
@@ -60,7 +60,7 @@ EvalScope 默认仍锁定 `1.9.0`。选择 TVBench 时会提示原生适配器�
 4. 等待准备结束，查看逐项结果与日志。Linux 上可自动准备 Java 8，并在具备管理员权限时安装、启动 Docker；权限要求与支持范围见下文。受限数据源若要求账户授权，需要先在该机器完成数据源登录。
 5. 保存测试对象，在测试配置中填写模型和协议，点击“检查连通性”，或直接“开始测试”执行自动检查。
 
-可提前保存的数据包括仓库的 `thvv/perf/datasets_clean/`、`thvv/eval/datasets/`，以及当前用户的 Hugging Face、ModelScope 和 EvalScope 缓存（通常在 `~/.cache/` 下；以实际环境配置为准）。迁移后重新执行检查，确认文件可读取且加载成功。缓存包含绝对路径时不能直接照搬，网页会将无法加载的项列为未就绪。
+可提前保存的数据包括仓库的 `tvv/perf/datasets_clean/`、`tvv/eval/datasets/`，以及当前用户的 Hugging Face、ModelScope 和 EvalScope 缓存（通常在 `~/.cache/` 下；以实际环境配置为准）。迁移后重新执行检查，确认文件可读取且加载成功。缓存包含绝对路径时不能直接照搬，网页会将无法加载的项列为未就绪。
 
 如果目标机器不能联网，需要在**相同操作系统、CPU 架构和 Python 版本**的联网环境准备依赖包和缓存。依赖可用 `pip download` 按 `web/requirements.txt`、`web/engine-requirements.txt` 及所选可选依赖下载，再通过 `pip install --no-index --find-links` 离线安装。当前网页的准备操作面向联网准备，没有离线包上传功能；系统组件的自动准备范围见下文。
 
@@ -76,18 +76,18 @@ EvalScope 默认仍锁定 `1.9.0`。选择 TVBench 时会提示原生适配器�
 
 - **Java**：`pycocoevalcap==1.2` 的上游要求 Java 8，框架未锁定补丁版本。复用可用的 Java 8；否则从 Azul 官方社区发行源下载适用于 Linux x86_64 / aarch64 的 Java 8 JRE，校验 SHA-256、安全解压并实际运行版本检查。安装到数据目录的 `runtimes/java-8/`，无需系统管理员权限；只为本项目的检查及评测进程设置 `JAVA_HOME` 和 `PATH`。支持 glibc Linux，安全解压需 Python 3.11.8 或更新版本；其他平台仍可使用手动安装的 Java 8。
 - **Docker**：先验证现有服务与当前账号访问权限。Ubuntu、Debian 使用 Docker 官方 APT 稳定源；CentOS、Rocky Linux、AlmaLinux、Oracle Linux、RHEL、Fedora 使用相应官方 RPM 稳定源。未安装时准备 Engine、CLI、containerd；已安装但未运行时通过 systemd 启动。不会改成开机自启，不删除旧容器、镜像或卷，不自动卸载冲突组件。框架未锁定 Docker 版本，页面显示实际服务端版本。
-- Docker 的系统安装与启动需要 root，或当前账号已有免交互 sudo 权限。网页不收集管理员密码。权限不足时，请管理员在项目目录运行 `sudo bash thvv/prepare-docker.sh`。服务安装完成后，还需确保运行网页的账号具有 Docker 访问权限，再重启该账号的登录会话和网页服务。加入 `docker` 组会赋予接近 root 的权限，这一步由管理员决定并执行，网页不会自动修改用户组或放宽套接字权限。
+- Docker 的系统安装与启动需要 root，或当前账号已有免交互 sudo 权限。网页不收集管理员密码。权限不足时，请管理员在项目目录运行 `sudo bash tvv/prepare-docker.sh`。服务安装完成后，还需确保运行网页的账号具有 Docker 访问权限，再重启该账号的登录会话和网页服务。加入 `docker` 组会赋予接近 root 的权限，这一步由管理员决定并执行，网页不会自动修改用户组或放宽套接字权限。
 - 已指定其他 Docker 主机或 context 时，准备操作不会尝试管理远端服务；容器内、无 systemd 的 Linux，以及未支持的发行版，需由宿主机管理员准备 Docker。服务验证通过不保证全部任务镜像已下载或兼容当前架构；镜像仍遵循框架运行流程。
 
 也可在部署阶段调用同一套检查/准备入口（不依赖网页）：
 
 ```sh
-python3 thvv/prepare_linux.py check java --data-dir .thvv-web
-python3 thvv/prepare_linux.py prepare java --data-dir .thvv-web
-python3 thvv/prepare_linux.py prepare docker --data-dir .thvv-web
+python3 tvv/prepare_linux.py check java --data-dir .tvv-web
+python3 tvv/prepare_linux.py prepare java --data-dir .tvv-web
+python3 tvv/prepare_linux.py prepare docker --data-dir .tvv-web
 ```
 
-自定义 `THVV_WEB_DATA` 时，命令行通过 `--data-dir` 指定同一目录。Java 的独立运行环境会自动供网页创建的任务使用；自行运行原始框架命令时，需按该目录配置 `JAVA_HOME` 和 `PATH`。
+自定义 `TVV_WEB_DATA` 时，命令行通过 `--data-dir` 指定同一目录。Java 的独立运行环境会自动供网页创建的任务使用；自行运行原始框架命令时，需按该目录配置 `JAVA_HOME` 和 `PATH`。
 
 依据：[评分组件 Java 要求](https://github.com/salaniz/pycocoevalcap#requirements)、[Azul 官方安装元数据接口](https://docs.azul.com/core/install/metadata-api)、[Docker 官方安装文档](https://docs.docker.com/engine/install/)、[Docker Linux 账号权限](https://docs.docker.com/engine/install/linux-postinstall/)。
 
@@ -108,8 +108,8 @@ python3 thvv/prepare_linux.py prepare docker --data-dir .thvv-web
 
 ## 清理
 
-- **清理依赖环境**：预览并移除本项目的 `.venv-engine`，保留网页运行环境、全部对象和历史任务，以及数据缓存。同时可清理本项目自动下载的 Java 8。外部 `THVV_ENGINE_PYTHON` 环境不自动删除，Docker 和系统已有 Java 不会卸载。
-- **清理数据缓存**：预览本项目 `thvv/eval/datasets/datasets/` 下生成的评测缓存；性能模式同时列出所选档位的工作文件和所选 Tokenizer 的魔搭 / HF 缓存。压测文件校验与仓库版本一致后恢复为 Git LFS 下载占位文件；自行修改的文件保留。包含模型权重的 Tokenizer 仓库缓存不会自动删除。
+- **清理依赖环境**：预览并移除本项目的 `.venv-engine`，保留网页运行环境、全部对象和历史任务，以及数据缓存。同时可清理本项目自动下载的 Java 8。外部 `TVV_ENGINE_PYTHON` 环境不自动删除，Docker 和系统已有 Java 不会卸载。
+- **清理数据缓存**：预览本项目 `tvv/eval/datasets/datasets/` 下生成的评测缓存；性能模式同时列出所选档位的工作文件和所选 Tokenizer 的魔搭 / HF 缓存。压测文件校验与仓库版本一致后恢复为 Git LFS 下载占位文件；自行修改的文件保留。包含模型权重的 Tokenizer 仓库缓存不会自动删除。
 - 预览列出路径、估算大小及共享缓存说明，点击“确认清理”后执行。预览 5 分钟有效，内容变化后必须重新预览；测试、下载或检查进行中不能清理。
 - 保留测试对象、密钥、历史任务和报告、手动放置的数据、Git LFS 原始对象和第三方数据集原始共享缓存。清理所列 Tokenizer 共享缓存可能影响使用同一缓存的其他项目。清理后对应检查结果失效，重新准备和检查后可再次测试。
 
@@ -125,9 +125,9 @@ python3 thvv/prepare_linux.py prepare docker --data-dir .thvv-web
 
 ## 数据与凭据
 
-运行数据保存在仓库 `.thvv-web/`，已加入忽略列表。SQLite 保存对象和任务；API 密钥及任务凭据用本机生成的密钥加密。请将整个数据目录作为一体保存，丢失 `encryption.key` 将无法解密已有密钥。
+运行数据保存在仓库 `.tvv-web/`，已加入忽略列表。SQLite 保存对象和任务；API 密钥及任务凭据用本机生成的密钥加密。请将整个数据目录作为一体保存，丢失 `encryption.key` 将无法解密已有密钥。
 
-主 API 密钥可留空。网页运行时通过 `THVV_ALLOW_EMPTY_API_KEY=1` 放行原框架的空密钥检查，普通命令行行为保持原样。是否能调用由目标端点的鉴权要求决定，裁判模型密钥仍按框架要求提供。
+主 API 密钥可留空。网页运行时通过 `TVV_ALLOW_EMPTY_API_KEY=1` 放行原框架的空密钥检查，普通命令行行为保持原样。是否能调用由目标端点的鉴权要求决定，裁判模型密钥仍按框架要求提供。
 
 运行日志中的密钥会脱敏；原框架可能在临时配置/报告中写入密钥，因此发布前清理文本及 Excel 内容，并重新生成可下载归档。原始任务工作目录在结束后清理。HTML 报告在受限制的浏览器环境中打开。
 
@@ -146,4 +146,4 @@ python3 thvv/prepare_linux.py prepare docker --data-dir .thvv-web
 
 “测试配置”现在提供接口一致性测试，按“通用能力 / 模型专属能力”组织用例，支持 Chat Completions、Messages 和 Responses。选择平台 A、平台 B 各自的测试对象、模型和供应商名称，使用同一组用例直接对比。每个用例同时请求两侧，以 A 的实测行为为基准判断 B 是否一致，用例预设断言仅作辅助；不需要先采集原厂参考；历史任务保留双方证据、配置快照及逐项结论，报告并排显示两侧的检查结果和请求响应。
 
-这是项目内独立实现的轻量模块，复用网页运行环境，不需要安装 TokenBench 或下载评测数据集。已完整纳入所提供的 DeepSeek 357 项与 GLM 322 项，保留原有用例，按“通用能力 / 模型特殊能力”展示，可搜索、筛选并批量选择。相同请求合并采集、每项独立比较；图片、PDF、长文本素材随项目提供。范围、默认值和判定限制见 [接口一致性说明](thvv/consistency/README.md)。
+这是项目内独立实现的轻量模块，复用网页运行环境，不需要安装 TokenBench 或下载评测数据集。已完整纳入所提供的 DeepSeek 357 项与 GLM 322 项，保留原有用例，按“通用能力 / 模型特殊能力”展示，可搜索、筛选并批量选择。相同请求合并采集、每项独立比较；图片、PDF、长文本素材随项目提供。范围、默认值和判定限制见 [接口一致性说明](tvv/consistency/README.md)。

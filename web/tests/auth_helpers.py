@@ -6,7 +6,7 @@ from web.auth import configure
 
 
 PASSWORD = 'local-test-password-only'
-HEADERS = {'X-THVV-Request': '1'}
+HEADERS = {'X-TVV-Request': '1'}
 
 
 def create_app(data_dir, run_jobs=True):

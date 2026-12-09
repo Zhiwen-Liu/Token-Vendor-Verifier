@@ -81,7 +81,7 @@ def test_bad_credentials_and_validation_do_not_return_passwords(client):
 
 def test_csrf_guards_cover_login_and_logout(client):
     body = {'username': 'admin', 'password': PASSWORD}
-    for headers in [{'X-THVV-Request': ''}, {'Origin': 'https://unrelated.example'}, {'Origin': 'null'}]:
+    for headers in [{'X-TVV-Request': ''}, {'Origin': 'https://unrelated.example'}, {'Origin': 'null'}]:
         assert client.post('/api/auth/login', json=body, headers=headers).status_code == 403
     assert client.post('/api/auth/login', json=body, headers={'Origin': 'http://testserver'}).status_code == 200
     assert client.post('/api/auth/logout', headers={'Origin': 'https://unrelated.example'}).status_code == 403

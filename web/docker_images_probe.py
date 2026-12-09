@@ -13,9 +13,9 @@ sys.path.insert(0, str(ROOT))
 
 
 def load_native():
-    location = ROOT / 'thvv/eval/scripts/run_eval.py'
+    location = ROOT / 'tvv/eval/scripts/run_eval.py'
     sys.path.insert(0, str(location.parent))
-    spec = importlib.util.spec_from_file_location('thvv_native_eval', location)
+    spec = importlib.util.spec_from_file_location('tvv_native_eval', location)
     native = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(native)
     return native
@@ -131,7 +131,7 @@ def main():
     output_path = sys.argv[2]
     options = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
 
-    from thvv.perf.scripts.setup_tokenizer import configure_downloads
+    from tvv.perf.scripts.setup_tokenizer import configure_downloads
     configure_downloads(os.environ)
     from web.runtime_probe import offline, OfflineCacheMiss
     offline()

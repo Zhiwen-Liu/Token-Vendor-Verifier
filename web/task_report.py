@@ -290,7 +290,7 @@ def render_eval_report(task: dict, eval_results: list[dict], baseline_rows: list
         f'<p class="muted" style="margin:10px 0 0;font-size:12px">注：基线来自导出时基线管理数据库快照，各模型精度存在 ±2–4 分正常波动。</p>'
         f'</section>'
         f'{_config_section(task)}'
-        f'<footer>由 TokenHub Vendor Verifier 生成 · 离线自包含 HTML 报告，可在任意浏览器直接打开查看。</footer>'
+        f'<footer>由 Token-Vendor-Verifier 生成 · 离线自包含 HTML 报告，可在任意浏览器直接打开查看。</footer>'
         f'</main><button type="button" id="back-to-top" class="back-top" hidden title="返回顶部">↑</button>'
         f'<script>{_BASE_JS}</script></body></html>'
     )
@@ -428,7 +428,7 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
         f'</tr></thead><tbody>{"".join(summary_rows)}</tbody></table></div></section>'
         f'{"".join(detail_cards)}'
         f'{_config_section(task)}'
-        f'<footer>由 TokenHub Vendor Verifier 生成 · 离线自包含 HTML 报告。</footer>'
+        f'<footer>由 Token-Vendor-Verifier 生成 · 离线自包含 HTML 报告。</footer>'
         f'</main><button type="button" id="back-to-top" class="back-top" hidden title="返回顶部">↑</button>'
         f'<script>{_BASE_JS}</script></body></html>'
     )

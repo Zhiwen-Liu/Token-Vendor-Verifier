@@ -3,7 +3,7 @@
 本工具包用于对大模型推理 API 进行标准的性能基准测试（吞吐、延迟、并发能力），基于
 [EvalScope](https://github.com/modelscope/evalscope) 性能测试引擎。
 
-**适用任意兼容 OpenAI Chat Completions 或 Anthropic Messages 协议的模型**。工具本身不绑定任何特定模型族或 API 端点——只需在项目级 `thvv/configs/.env` 中填写你的地址、密钥和模型名即可。
+**适用任意兼容 OpenAI Chat Completions 或 Anthropic Messages 协议的模型**。工具本身不绑定任何特定模型族或 API 端点——只需在项目级 `tvv/configs/.env` 中填写你的地址、密钥和模型名即可。
 
 > 配置文件中的 GLM-5.2 和 GLM-4.6 tokenizer **仅为示例**，使用前请替换为你的实际模型和对应的 tokenizer。
 
@@ -38,7 +38,7 @@
 └── results/                      # 压测产物（自动创建，已由 .gitignore 排除）
 ```
 
-> 运行配置统一放在项目级 `thvv/configs/`（模板 `thvv/configs/env.example`，复制为 `.env` 使用），不在本目录。
+> 运行配置统一放在项目级 `tvv/configs/`（模板 `tvv/configs/env.example`，复制为 `.env` 使用），不在本目录。
 
 ---
 
@@ -53,7 +53,7 @@ pip install -r requirements.txt
 ### 2. 配置
 
 ```bash
-cp ../configs/env.example ../configs/.env   # 即项目级 thvv/configs/
+cp ../configs/env.example ../configs/.env   # 即项目级 tvv/configs/
 ```
 
 编辑 `configs/.env`，填写必填项：
@@ -145,7 +145,7 @@ CONCURRENCY_LADDER="1 8" bash run.sh bench-all      # 自定义梯度，仍受�
 TPM_BUDGET=10000000 bash run.sh bench-all           # 额外叠加 TPM 预算（默认 0=不启用），与上限取较小者
 ```
 
-> 1m 档能否跑通还取决于被测模型上下文：TokenHub 网关 minimax-m3.1-flash（TPM 100 万）直接 429，
+> 1m 档能否跑通还取决于被测模型上下文：聚合网关 minimax-m3.1-flash（TPM 100 万）直接 429，
 > DeepSeek 原厂（实测 88 万 token 可入）正常。
 
 > 启动后进程在后台运行，会打印 PID 和日志路径。
@@ -163,7 +163,7 @@ TPM_BUDGET=10000000 bash run.sh bench-all           # 额外叠加 TPM 预算（
 后 140.7，与并发 8 的单流 140.5 对齐；1k~200k 档影响 ≤2%。
 
 为什么默认 8（= 4 组 × 2 轮）：只预热一轮时，4 条请求自己是「缓存写入者」，未必吃到命中；
-实测 tokenhub 上 `glm-5.3` 前两次请求 `cached_tokens=0`、第 3 次才命中，说明缓存生效有滞后，
+实测部分网关上 `glm-5.3` 前两次请求 `cached_tokens=0`、第 3 次才命中，说明缓存生效有滞后，
 一轮预热后首条正式请求仍可能落在未生效窗口里。第二轮在「本该命中」的状态下复核，
 把这个窗口也覆盖掉。
 
@@ -277,7 +277,7 @@ SLA判定标准 sheet：各档位 TTFT P50/P90 阈值 + Avg Rate 下限，便于
 > glm-5.4 / deepseek-v4.1-flash）走上下文分桶准入，TPS（实测/基准）与 TTFT（基准/实测）均需 ≥ `ADMISSION_RATIO`。
 > 默认 60%，可用环境变量 `ADMISSION_RATIO=0.6` / `60` / `60%` 覆盖，也可给报告脚本传
 > `--admission-ratio 70`。流水线链路：官方流水线 11768664 的 `ADMISSION_RATIO` 入参 →
-> 性能子流水线 12000371 → `thvv/perf/run.sh` → 两份报告。
+> 性能子流水线 12000371 → `tvv/perf/run.sh` → 两份报告。
 >
 > **准入模型名**：准入表按「规范化后精确匹配」，不做接入点名包含匹配。`ep-xxx`、`deepseek-v4.1-flash-1017`
 > 这类名字请用 `ADMISSION_MODEL`（流水线取 `TARGET_MODEL`）指定标准名，例如

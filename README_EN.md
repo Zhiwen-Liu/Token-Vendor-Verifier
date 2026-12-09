@@ -1,8 +1,8 @@
-# THVV — TokenHub Vendor Verifier
+# TVV — Token-Vendor-Verifier
 
 An all-in-one verification toolkit for running **performance load tests** and **quality evaluations** against large-model vendors. Performance load testing supports OpenAI / Anthropic dual-protocol endpoints, while quality evaluation works with any OpenAI-compatible endpoint. Reports and structured artifacts are produced automatically once a run completes.
 
-> Naming: THVV = TokenHub Vendor Verifier, used for capability verification and artifact archival before a vendor is onboarded.
+> Naming: TVV = Token-Vendor-Verifier, used for capability verification and artifact archival before a vendor is onboarded.
 
 ---
 
@@ -20,9 +20,9 @@ An all-in-one verification toolkit for running **performance load tests** and **
 ```
 ├── README.md / README_EN.md   # This guide (Chinese / English)
 ├── .gitignore                 # Artifacts, dataset caches and secrets are not committed (datasets via Git LFS)
-└── thvv/                      # All entrypoints live under thvv/ (cd thvv first)
+└── tvv/                      # All entrypoints live under tvv/ (cd tvv first)
     ├── quickstart.sh          # One-shot entrypoint (check / install / perf / eval)
-    ├── cli.py                 # Unified CLI: python3 thvv/cli.py perf|eval|check|install ...
+    ├── cli.py                 # Unified CLI: python3 tvv/cli.py perf|eval|check|install ...
     ├── configs/
     │   ├── env.example        # Config template (copy to .env to use)
     │   ├── env.demo           # .env demo (OpenAI + Anthropic protocols)
@@ -52,7 +52,7 @@ An all-in-one verification toolkit for running **performance load tests** and **
 ### 1. Configuration
 
 ```bash
-cd thvv
+cd tvv
 cp configs/env.example configs/.env   # Fill in API_URL / API_KEY / MODEL_NAME / PROTOCOL / TOKENIZER
 ```
 
@@ -60,7 +60,7 @@ cp configs/env.example configs/.env   # Fill in API_URL / API_KEY / MODEL_NAME /
 - `PROTOCOL` = `openai` | `anthropic` (perf supports both; eval speaks the OpenAI-compatible interface and usually needs no change)
 - Config priority: CLI args > environment variables > `configs/.env`
 
-> Besides quickstart.sh, a unified CLI is available: `python3 thvv/cli.py perf bench 1k 20 1` (equivalent passthrough, auto-loads `configs/.env` on startup)
+> Besides quickstart.sh, a unified CLI is available: `python3 tvv/cli.py perf bench 1k 20 1` (equivalent passthrough, auto-loads `configs/.env` on startup)
 
 ### 2. Environment Check / Install Dependencies
 
@@ -77,7 +77,7 @@ bash quickstart.sh perf bench-all            # All buckets × concurrency ladder
 bash quickstart.sh perf report               # Regenerate report from results/
 ```
 
-Common environment variables: `BUCKETS`, `CONCURRENCY_LADDER`, `BUCKET_COOLDOWN`, `N_<label>` (requests per bucket), `SUCCESS_RATE_MIN` (success-rate early stop), `ADMISSION_RATIO` (per-bucket admission ratio, default 0.6; also accepts `60` / `60%`), `ADMISSION_MODEL` (canonical model name used for admission matching; falls back to `TARGET_MODEL` / `MODEL_NAME`), `TEMPERATURE` (adaptive by model name by default: kimi/moonshot=1.0, others=0.0), `CLIENT` (client name stamped into the xlsx report). When `MODEL_NAME` matches a known model family the tokenizer is auto-detected; an explicit `TOKENIZER` takes precedence. See `thvv/perf/README.md` for details.
+Common environment variables: `BUCKETS`, `CONCURRENCY_LADDER`, `BUCKET_COOLDOWN`, `N_<label>` (requests per bucket), `SUCCESS_RATE_MIN` (success-rate early stop), `ADMISSION_RATIO` (per-bucket admission ratio, default 0.6; also accepts `60` / `60%`), `ADMISSION_MODEL` (canonical model name used for admission matching; falls back to `TARGET_MODEL` / `MODEL_NAME`), `TEMPERATURE` (adaptive by model name by default: kimi/moonshot=1.0, others=0.0), `CLIENT` (client name stamped into the xlsx report). When `MODEL_NAME` matches a known model family the tokenizer is auto-detected; an explicit `TOKENIZER` takes precedence. See `tvv/perf/README.md` for details.
 
 ### 4. Quality Evaluation
 
@@ -88,7 +88,7 @@ bash quickstart.sh eval bench arxivmath --limit 30 --repeats 1 --eval_batch_size
 bash quickstart.sh eval bench all            # All datasets (excludes aime25 / ~~aime26~~ / swe_bench_pro)
 ```
 
-For datasets requiring an LLM Judge (`hle` / `simple_qa`; `all` enforces this too), provide `--judge_api_key`. The judge model and base URL have defaults (`deepseek-v4-pro` @ `https://api.deepseek.com/v1`) and can be overridden via `--judge_model / --judge_base_url`. Rate limits automatically wait 60s and resume with `--use-cache`. See `thvv/eval/README.md` for details.
+For datasets requiring an LLM Judge (`hle` / `simple_qa`; `all` enforces this too), provide `--judge_api_key`. The judge model and base URL have defaults (`deepseek-v4-pro` @ `https://api.deepseek.com/v1`) and can be overridden via `--judge_model / --judge_base_url`. Rate limits automatically wait 60s and resume with `--use-cache`. See `tvv/eval/README.md` for details.
 
 ---
 
@@ -108,7 +108,7 @@ Six-chapter template, with all data sourced from evalscope on-disk outputs (revi
 Typical results directory:
 
 ```
-thvv/eval/results/<provider>-<model>-<timestamp>/
+tvv/eval/results/<provider>-<model>-<timestamp>/
 ├── all_eval_summary.json        # Overall summary (one per run root)
 ├── eval_results.tar.gz          # Packaged archive (contains all raw artifacts)
 └── arxivmath/
@@ -140,7 +140,7 @@ thvv/eval/results/<provider>-<model>-<timestamp>/
 
 ## Quality Acceptance Criteria
 
-Quality acceptance baselines are defined in [`效果验收标准.xlsx`](./thvv/eval/效果验收标准.xlsx), with per-model accuracy allowed to float within **±2-4%**:
+Quality acceptance baselines are defined in [`效果验收标准.xlsx`](./tvv/eval/效果验收标准.xlsx), with per-model accuracy allowed to float within **±2-4%**:
 
 | Dataset | kimi-k3 | kimi-k3.1-pro | glm-5.3-flash | glm-5.3 | deepseek-v4.1-flash-1017 |
 |------|:---:|:---:|:---:|:---:|:---:|
@@ -157,7 +157,7 @@ Quality acceptance baselines are defined in [`效果验收标准.xlsx`](./thvv/e
 | LIVE-CODE-BENCH | 93.18 | 94.77 | 87.46 | 91.28 | 92.8 |
 | SWE-bench_Verified_Mini_Agentic | - | 85.42 | 81.63 | 88 | 84 |
 
-> "-" means the model did not provide a result for that dataset; see `thvv/eval/效果验收标准.xlsx` for details.
+> "-" means the model did not provide a result for that dataset; see `tvv/eval/效果验收标准.xlsx` for details.
 
 ---
 

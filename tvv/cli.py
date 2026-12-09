@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""THVV — 统一 CLI 入口。
+"""TVV — 统一 CLI 入口。
 
 用法:
-  thvv perf bench 1k 20 1
-  thvv perf bench-all
-  thvv perf report
-  thvv eval bench arxivmath
-  thvv eval list
-  thvv check
-  thvv install
+  tvv perf bench 1k 20 1
+  tvv perf bench-all
+  tvv perf report
+  tvv eval bench arxivmath
+  tvv eval list
+  tvv check
+  tvv install
 
 配置方式（优先级: CLI 参数 > 环境变量 > .env 文件）:
-  1. thvv/configs/.env  — 写入 API_URL / API_KEY / MODEL_NAME / TOKENIZER / PROTOCOL
+  1. tvv/configs/.env  — 写入 API_URL / API_KEY / MODEL_NAME / TOKENIZER / PROTOCOL
   2. 环境变量            — export API_URL=... API_KEY=... MODEL_NAME=...
   3. CLI 参数            — (perf/eval 参数经由 quickstart.sh 透传)
 """
@@ -27,7 +27,7 @@ _ROOT_DIR = _PKG_DIR.parent
 
 
 def _load_env() -> None:
-    """加载 thvv/configs/.env 到环境变量（不覆盖已有的环境变量）"""
+    """加载 tvv/configs/.env 到环境变量（不覆盖已有的环境变量）"""
     env_file = _PKG_DIR / "configs" / ".env"
     if not env_file.exists():
         return
@@ -48,11 +48,11 @@ def _run_subcommand(cmd: str, args: list[str]) -> int:
     """perf / eval — 委托给 quickstart.sh
 
     对 perf 和 eval 做参数简化：
-      thvv perf 1k 20 1   → quickstart.sh perf bench 1k 20 1
-      thvv perf all       → quickstart.sh perf bench-all
-      thvv perf report    → quickstart.sh perf report
-      thvv eval arxivmath → quickstart.sh eval bench arxivmath
-      thvv eval list      → quickstart.sh eval list
+      tvv perf 1k 20 1   → quickstart.sh perf bench 1k 20 1
+      tvv perf all       → quickstart.sh perf bench-all
+      tvv perf report    → quickstart.sh perf report
+      tvv eval arxivmath → quickstart.sh eval bench arxivmath
+      tvv eval list      → quickstart.sh eval list
     """
     if cmd == "perf" and args:
         if args[0] in ("bench", "bench-all", "report", "check"):
@@ -106,25 +106,25 @@ def _check() -> int:
 
 
 def _help() -> int:
-    print("""THVV — TokenHub Vendor Verifier
+    print("""TVV — Token-Vendor-Verifier
 
-用法: thvv <command> [args...]
+用法: tvv <command> [args...]
 
 Commands:
   perf     性能压测 — 7 档中文输入 (1k~200k)
-           thvv perf <bucket> [N] [P]          单档压测 (如 thvv perf 1k 20 1)
-           thvv perf all                        全档矩阵
-           thvv perf report                     生成报告
+           tvv perf <bucket> [N] [P]          单档压测 (如 tvv perf 1k 20 1)
+           tvv perf all                        全档矩阵
+           tvv perf report                     生成报告
 
   eval     效果评测 — 18 个数据集 (ArXiv-Math/GPQA/HLE/MMLU-Pro/...)
-           thvv eval <datasets>                 评测 (如 thvv eval arxivmath)
-           thvv eval list                       列出数据集
+           tvv eval <datasets>                 评测 (如 tvv eval arxivmath)
+           tvv eval list                       列出数据集
 
   check    环境检查
   install  安装依赖
 
 配置（优先级: CLI 参数 > 环境变量 > .env 文件）:
-  cp thvv/configs/env.example thvv/configs/.env
+  cp tvv/configs/env.example tvv/configs/.env
   # 或 export API_URL=... API_KEY=... MODEL_NAME=...
 """)
     return 0
@@ -151,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"未知命令: {cmd}")
         print("可用命令: perf, eval, check, install")
-        print("详细用法: thvv --help")
+        print("详细用法: tvv --help")
         return 1
 
 

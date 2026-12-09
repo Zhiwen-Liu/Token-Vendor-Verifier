@@ -18,7 +18,7 @@ import uuid
 
 from . import engine
 from .diagnostics import failure_details
-from thvv.prepare_linux import inspect_component
+from tvv.prepare_linux import inspect_component
 
 
 DATASET_MIN_EVALSCOPE = {
@@ -160,9 +160,9 @@ def dependency_stamp():
     """Cheap filesystem signature; never import engine packages or run pip."""
     python = engine.engine_python()
     paths = [python, python.parent.parent / 'pyvenv.cfg',
-             engine.ROOT / 'thvv/eval/requirements.txt', engine.ROOT / 'thvv/perf/requirements.txt',
+             engine.ROOT / 'tvv/eval/requirements.txt', engine.ROOT / 'tvv/perf/requirements.txt',
              engine.ROOT / 'web/engine-requirements.txt', engine.ROOT / 'web/dependency_probe.py']
-    paths.extend([engine.ROOT / 'thvv/prepare_linux.py', engine.ROOT / 'thvv/prepare-docker.sh'])
+    paths.extend([engine.ROOT / 'tvv/prepare_linux.py', engine.ROOT / 'tvv/prepare-docker.sh'])
     paths.extend(python.parent.parent.glob('lib/python*/site-packages/*.dist-info/METADATA'))
     values = []
     for path in sorted(paths):
@@ -181,7 +181,7 @@ def selected_buckets(spec):
 
 def tokenizers(spec):
     """Read the pinned shell's keyword table instead of maintaining a second default."""
-    script = (engine.ROOT / 'thvv/perf/run.sh').read_text()
+    script = (engine.ROOT / 'tvv/perf/run.sh').read_text()
     model = spec.get('model', '').lower()
     selected = 'zai-org/GLM-4.6'
     for patterns, name in re.findall(r'^\s+(\*[^\n]+?)\)\s+detected="([^"]+)"', script, re.M):
@@ -552,7 +552,7 @@ class Environment:
             self.item(component, label, 'preparing', message, True)
             path = self.directory / f'{component}-report.json'
             path.unlink(missing_ok=True)
-            self.command([sys.executable, str(engine.ROOT / 'thvv/prepare_linux.py'), 'prepare', component,
+            self.command([sys.executable, str(engine.ROOT / 'tvv/prepare_linux.py'), 'prepare', component,
                           '--data-dir', str(self.directory.parent), '--output', str(path)], timeout=600)
             if path.is_file():
                 result = json.loads(path.read_text())
@@ -607,9 +607,9 @@ class Environment:
             if not core and prepare:
                 self.item('core', '评测框架核心依赖', 'preparing', '正在安装核心依赖', True)
                 env = engine.engine_env(self.directory.parent)
-                env['THVV_PYTHON'] = sys.executable
-                env['THVV_ENGINE_REQUIREMENTS'] = self.engine_requirements()
-                if os.environ.get('THVV_ENGINE_PYTHON'):
+                env['TVV_PYTHON'] = sys.executable
+                env['TVV_ENGINE_REQUIREMENTS'] = self.engine_requirements()
+                if os.environ.get('TVV_ENGINE_PYTHON'):
                     core = self.command([str(engine.engine_python()), '-m', 'pip', 'install', '-r', self.engine_requirements()], timeout=600, env=env)
                 else:
                     core = self.command(['bash', 'web/install-engine.sh'], timeout=600, env=env)
@@ -692,7 +692,7 @@ class Environment:
             resources = [('data', name, '数据集 · ' + name) for name in spec['datasets']]
             if 'msr_vtt' in spec['datasets'] and core:
                 self.check_msr_vtt_videos(prepare)
-        max_workers = int(os.environ.get('THVV_DATA_WORKERS', '0')) or max(1, min(os.cpu_count() or 2, 4))
+        max_workers = int(os.environ.get('TVV_DATA_WORKERS', '0')) or max(1, min(os.cpu_count() or 2, 4))
         tasks = []
         for kind, name, label in resources:
             key = kind + ':' + name
@@ -719,8 +719,8 @@ class Environment:
             return
         self.item(key, label, 'checking', '检查本地视频文件（Git LFS）', True, parent=parent)
         video_dirs = {
-            'test_1k': (engine.ROOT / 'thvv/eval/datasets/msr_vtt/test_1k', 1000),
-            'smoke': (engine.ROOT / 'thvv/eval/datasets/msr_vtt/smoke', 40),
+            'test_1k': (engine.ROOT / 'tvv/eval/datasets/msr_vtt/test_1k', 1000),
+            'smoke': (engine.ROOT / 'tvv/eval/datasets/msr_vtt/smoke', 40),
         }
         total_expected = sum(count for _, count in video_dirs.values())
         total_valid = 0
@@ -763,7 +763,7 @@ class Environment:
             self.item(key, label, 'missing', '请先安装 Git LFS', True, parent=parent)
             return
         lfs_env = {**engine.engine_env(self.directory.parent), 'GIT_LFS_FORCE_PROGRESS': '1'}
-        ok = self.command(['git', 'lfs', 'pull', '--include=thvv/eval/datasets/msr_vtt/', '--exclude='], timeout=1800, env=lfs_env, idle_timeout=300)
+        ok = self.command(['git', 'lfs', 'pull', '--include=tvv/eval/datasets/msr_vtt/', '--exclude='], timeout=1800, env=lfs_env, idle_timeout=300)
         if not ok:
             self.item(key, label, 'missing', 'Git LFS 拉取失败或超时，请查看日志', True, parent=parent)
             return
@@ -842,7 +842,7 @@ class Environment:
                            or registry.get(d, {}).get('requires_sandbox')]
         if not docker_datasets:
             return
-        max_workers = int(os.environ.get('THVV_DATA_WORKERS', '0')) or max(1, min(os.cpu_count() or 2, 4))
+        max_workers = int(os.environ.get('TVV_DATA_WORKERS', '0')) or max(1, min(os.cpu_count() or 2, 4))
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = {pool.submit(self._check_docker_images_item, ds, spec, prepare): ds
                        for ds in docker_datasets}
@@ -981,7 +981,7 @@ class Environment:
                 self.item(key, label, 'preparing', '正在拉取本档 Git LFS 数据', True)
                 if self.command(['git', 'lfs', 'version'], timeout=10):
                     lfs_env = {**engine.engine_env(self.directory.parent), 'GIT_LFS_FORCE_PROGRESS': '1'}
-                    self.command(['git', 'lfs', 'pull', '--include=thvv/perf/datasets_clean/perf_zh_' + bucket + '.jsonl', '--exclude='], timeout=1800, env=lfs_env, idle_timeout=300)
+                    self.command(['git', 'lfs', 'pull', '--include=tvv/perf/datasets_clean/perf_zh_' + bucket + '.jsonl', '--exclude='], timeout=1800, env=lfs_env, idle_timeout=300)
                 else:
                     self.log('请先安装 Git LFS，随后重试准备。\n')
                 ok = not engine.missing_perf_data(single)

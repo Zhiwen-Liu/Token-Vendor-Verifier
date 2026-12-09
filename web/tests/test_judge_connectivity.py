@@ -105,7 +105,7 @@ def test_non_judge_task_does_not_call_judge(tmp_path, monkeypatch):
 
 
 def test_judge_defaults_follow_framework_file(tmp_path, monkeypatch):
-    source = tmp_path / 'thvv/eval/scripts/run_eval.py'
+    source = tmp_path / 'tvv/eval/scripts/run_eval.py'
     source.parent.mkdir(parents=True)
     source.write_text("parser.add_argument('--judge_model', default=os.environ.get('JUDGE_MODEL', 'native-model'))\nparser.add_argument('--judge_base_url', default=os.environ.get('JUDGE_BASE_URL', 'https://native.example/v1'))")
     monkeypatch.setattr(engine, 'ROOT', tmp_path)

@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from thvv import prepare_linux as system
+from tvv import prepare_linux as system
 from web import cleanup, engine
 from web.environment import Environment
 
@@ -112,7 +112,7 @@ def test_docker_install_is_followed_by_same_user_recheck(tmp_path, monkeypatch, 
     result = system.prepare_component('docker', tmp_path, {})
     assert result['disposition'] == ('prepared' if accessible else None)
     assert result['ready'] is accessible and result['automatic'] is accessible
-    assert len(calls) == 1 and calls[0][0] == 'bash' and calls[0][1].endswith('thvv/prepare-docker.sh')
+    assert len(calls) == 1 and calls[0][0] == 'bash' and calls[0][1].endswith('tvv/prepare-docker.sh')
 
 
 def archive_fixture(monkeypatch, *, invalid_checksum=False, traversal=False):
@@ -142,7 +142,7 @@ def test_java_installs_verified_archive_and_is_used_by_engine(tmp_path, monkeypa
     env = engine.engine_env(tmp_path)
     assert env['JAVA_HOME'] == str(tmp_path / system.JAVA_DIRECTORY)
     assert system.inspect_component('java', env)['ready']
-    assert (tmp_path / system.JAVA_DIRECTORY / '.thvv-managed.json').is_file()
+    assert (tmp_path / system.JAVA_DIRECTORY / '.tvv-managed.json').is_file()
     assert not list((tmp_path / 'runtimes').glob('.java-download-*'))
 
 
@@ -184,13 +184,13 @@ def test_cached_docker_cannot_allow_test_after_daemon_stops(tmp_path, monkeypatc
 
 def test_cleanup_only_includes_managed_project_java(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, 'ROOT', tmp_path)
-    monkeypatch.delenv('THVV_ENGINE_PYTHON', raising=False)
+    monkeypatch.delenv('TVV_ENGINE_PYTHON', raising=False)
     data = tmp_path / 'state'
     java = data / system.JAVA_DIRECTORY
     java.mkdir(parents=True)
     (java / 'keep-unmanaged').touch()
     assert cleanup.inventory('environment', {}, [], data_dir=data)['entries'] == []
-    (java / '.thvv-managed.json').write_text('{}')
+    (java / '.tvv-managed.json').write_text('{}')
     entries = cleanup.inventory('environment', {}, [], data_dir=data)['entries']
     assert len(entries) == 1 and entries[0]['path'] == str(java)
     cleanup.execute(entries)

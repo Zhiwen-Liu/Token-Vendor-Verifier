@@ -530,7 +530,7 @@ def find_run_dirs(results_root: Path):
                 continue
             seen.add(real_key)
             parts = db.relative_to(results_root).parts
-            run_tag = parts[0]                      # 例如 "tokenhub-1k-20260519-1008-r2"
+            run_tag = parts[0]                      # 例如 "vendor-1k-20260519-1008-r2"
             parallel_dir = parts[-2]                # 例如 "parallel_10_number_500"
             m = re.match(r"parallel_(\d+)_number_(\d+)", parallel_dir)
             parallel = int(m.group(1)) if m else 0

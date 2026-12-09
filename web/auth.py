@@ -16,7 +16,7 @@ import time
 from fastapi import HTTPException
 
 
-COOKIE = 'thvv_session'
+COOKIE = 'tvv_session'
 SESSION_SECONDS = 12 * 60 * 60
 ITERATIONS = 600_000
 MAX_ATTEMPTS = 10
@@ -104,7 +104,7 @@ class Auth:
 
 def main():
     from .engine import ROOT
-    directory = Path(os.environ.get('THVV_WEB_DATA', ROOT / '.thvv-web'))
+    directory = Path(os.environ.get('TVV_WEB_DATA', ROOT / '.tvv-web'))
     if not os.isatty(0):
         raise SystemExit('请在终端中运行此命令，交互式设置密码。')
     password = getpass.getpass('设置 admin 登录密码：')

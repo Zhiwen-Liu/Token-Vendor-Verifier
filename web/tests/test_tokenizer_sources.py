@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from thvv.perf.scripts import setup_tokenizer as tokenizer
+from tvv.perf.scripts import setup_tokenizer as tokenizer
 from web import engine
 from web.diagnostics import failure_details
 
@@ -95,7 +95,7 @@ def test_missing_cache_does_not_trigger_download_and_original_hf_error_is_readab
 
 def test_warmup_short_logs_only_to_stderr_not_stdout(capsys, monkeypatch):
     """sitecustomize -> warmup_short must never pollute stdout captured by $(python3 setup_tokenizer.py --resolve)."""
-    from thvv.perf.scripts import warmup_short
+    from tvv.perf.scripts import warmup_short
     import types, sys
 
     class _DummyStrategy:

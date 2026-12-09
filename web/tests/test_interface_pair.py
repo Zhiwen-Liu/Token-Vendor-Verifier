@@ -6,9 +6,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from thvv.consistency.catalog import DEFAULT_PROFILE, normalize, plan
-from thvv.consistency.report import render
-from thvv.consistency.runner import execute_pair
+from tvv.consistency.catalog import DEFAULT_PROFILE, normalize, plan
+from tvv.consistency.report import render
+from tvv.consistency.runner import execute_pair
 from web import connectivity, engine
 from web.app import publish_artifacts
 from web.tests.auth_helpers import AuthenticatedClient, HEADERS, create_app

@@ -3,8 +3,8 @@ import asyncio
 from copy import deepcopy
 import json
 
-from thvv.consistency.report import case_explanation, finding_rows, render
-from thvv.consistency.runner import execute_pair
+from tvv.consistency.report import case_explanation, finding_rows, render
+from tvv.consistency.runner import execute_pair
 from web.tests.test_interface import transport
 from web.tests.test_interface_pair import A, B, pair_spec
 
@@ -138,7 +138,7 @@ def test_positive_superset_downgraded_to_c_and_negative_violation_stays_a(tmp_pa
     """When official A fails/unsupported while third-party B passes, classify as C (not A); negative violations stay A."""
     import httpx
     from web.tests.test_interface import response
-    from thvv.consistency.catalog import normalize
+    from tvv.consistency.catalog import normalize
 
     # 1. A rejects responses__param_json_object with 400 (unsupported), B accepts 200 and returns valid JSON -> C-level (准入).
     #    A strips </think> on responses__think_tag_literal, B preserves A<think>B</think>C -> C-level (准入).
@@ -206,7 +206,7 @@ def test_positive_superset_downgraded_to_c_and_negative_violation_stays_a(tmp_pa
 
 def test_both_valid_variants_telemetry_supersets_and_optional_stream_usage(tmp_path):
     """Audit fixes: both-valid variants -> C, richer B telemetry -> C (poorer -> B), optional stream usage -> B."""
-    from thvv.consistency.checks import classify_difference
+    from tvv.consistency.checks import classify_difference
 
     # 1. Both-valid web_search_trace / tool_choice_required / tool_name_128 -> C-level (never A).
     assert classify_difference(
@@ -259,8 +259,8 @@ def test_both_valid_variants_telemetry_supersets_and_optional_stream_usage(tmp_p
 
     # 3. OpenAI plain stream (no include_usage) missing usage on B -> B-level, while stream_include_usage stays A-level.
     import httpx
-    from thvv.consistency.catalog import normalize
-    from thvv.consistency.wire import MARKER
+    from tvv.consistency.catalog import normalize
+    from tvv.consistency.wire import MARKER
     s_stream = normalize(dict(
         mode='consistency', object_id='a', model='kimi-k3.1-pro',
         target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),

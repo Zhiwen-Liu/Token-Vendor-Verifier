@@ -2,7 +2,7 @@
 # Called only by explicit deployment preparation. Never removes existing engines/data.
 set -euo pipefail
 [[ "$(uname -s)" == Linux ]] || { echo '仅支持 Linux 自动准备 Docker'; exit 1; }
-[[ "$EUID" == 0 ]] || { echo '请使用 sudo bash thvv/prepare-docker.sh'; exit 1; }
+[[ "$EUID" == 0 ]] || { echo '请使用 sudo bash tvv/prepare-docker.sh'; exit 1; }
 [[ -d /run/systemd/system ]] || { echo '需要由使用 systemd 的宿主机准备 Docker'; exit 1; }
 
 if command -v docker >/dev/null && docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
@@ -21,18 +21,18 @@ if ! command -v dockerd >/dev/null || ! command -v docker >/dev/null; then
             apt-get install -y --no-remove ca-certificates curl
             # Reuse a configured official repository; do not overwrite administrator files.
             if ! grep -Rqs "download.docker.com/linux/$ID" /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null; then
-                [[ ! -e /etc/apt/sources.list.d/thvv-docker.sources ]] || { echo '现有 THVV Docker 源配置需要手动核对'; exit 1; }
+                [[ ! -e /etc/apt/sources.list.d/tvv-docker.sources ]] || { echo '现有 TVV Docker 源配置需要手动核对'; exit 1; }
                 install -m 0755 -d /etc/apt/keyrings
-                curl --proto '=https' --tlsv1.2 -fsSL "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/thvv-docker.asc
-                chmod 0644 /etc/apt/keyrings/thvv-docker.asc
+                curl --proto '=https' --tlsv1.2 -fsSL "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/tvv-docker.asc
+                chmod 0644 /etc/apt/keyrings/tvv-docker.asc
                 arch="$(dpkg --print-architecture)"
-                cat > /etc/apt/sources.list.d/thvv-docker.sources <<EOF
+                cat > /etc/apt/sources.list.d/tvv-docker.sources <<EOF
 Types: deb
 URIs: https://download.docker.com/linux/$ID
 Suites: $codename
 Components: stable
 Architectures: $arch
-Signed-By: /etc/apt/keyrings/thvv-docker.asc
+Signed-By: /etc/apt/keyrings/tvv-docker.asc
 EOF
             fi
             apt-get update
@@ -45,8 +45,8 @@ EOF
             [[ "$ID" == fedora ]] && distro=fedora
             dnf install -y ca-certificates curl
             if ! grep -Rqs "download.docker.com/linux/$distro" /etc/yum.repos.d; then
-                [[ ! -e /etc/yum.repos.d/thvv-docker-ce.repo ]] || { echo '现有 THVV Docker 源配置需要手动核对'; exit 1; }
-                curl --proto '=https' --tlsv1.2 -fsSL "https://download.docker.com/linux/$distro/docker-ce.repo" -o /etc/yum.repos.d/thvv-docker-ce.repo
+                [[ ! -e /etc/yum.repos.d/tvv-docker-ce.repo ]] || { echo '现有 TVV Docker 源配置需要手动核对'; exit 1; }
+                curl --proto '=https' --tlsv1.2 -fsSL "https://download.docker.com/linux/$distro/docker-ce.repo" -o /etc/yum.repos.d/tvv-docker-ce.repo
             fi
             dnf install -y docker-ce docker-ce-cli containerd.io
             ;;

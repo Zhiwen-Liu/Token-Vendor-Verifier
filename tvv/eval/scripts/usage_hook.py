@@ -2,7 +2,7 @@
 """evalscope 启动器：在不修改 evalscope 源码的前提下，逐次记录每个 Chat 请求的原始 usage。
 
 用法（由 run_eval.py 自动调用，无需手动执行）：
-    THVV_USAGE_LEDGER=<work_dir>/usage_ledger.jsonl \
+    TVV_USAGE_LEDGER=<work_dir>/usage_ledger.jsonl \
         python3 usage_hook.py eval --model ... --api-url ... [evalscope eval 的全部参数]
 
 原理：
@@ -29,11 +29,11 @@ import sys
 import threading
 import time
 
-LEDGER_ENV = 'THVV_USAGE_LEDGER'
+LEDGER_ENV = 'TVV_USAGE_LEDGER'
 LEDGER_SCHEMA = 2
 
-_call_ctx = contextvars.ContextVar('thvv_usage_call_ctx', default=None)
-_sample_ctx = contextvars.ContextVar('thvv_usage_sample_ctx', default=None)
+_call_ctx = contextvars.ContextVar('tvv_usage_call_ctx', default=None)
+_sample_ctx = contextvars.ContextVar('tvv_usage_sample_ctx', default=None)
 _write_lock = threading.Lock()
 
 
@@ -50,9 +50,9 @@ def _install_sample_context():
     try:
         from evalscope.evaluator.evaluator import DefaultEvaluator
     except Exception as e:  # pragma: no cover
-        sys.stderr.write(f'[thvv usage_hook] 未能加载 DefaultEvaluator，按题归属不可用: {e}\n')
+        sys.stderr.write(f'[tvv usage_hook] 未能加载 DefaultEvaluator，按题归属不可用: {e}\n')
         return
-    if getattr(DefaultEvaluator, '_thvv_sample_patched', False):
+    if getattr(DefaultEvaluator, '_tvv_sample_patched', False):
         return
     orig = DefaultEvaluator._process_work_item
 
@@ -77,7 +77,7 @@ def _install_sample_context():
             _sample_ctx.reset(token)
 
     DefaultEvaluator._process_work_item = _process_work_item
-    DefaultEvaluator._thvv_sample_patched = True
+    DefaultEvaluator._tvv_sample_patched = True
 
 
 def install(ledger_path):
@@ -85,10 +85,10 @@ def install(ledger_path):
     try:
         from evalscope.models.openai_compatible import OpenAICompatibleAPI
     except Exception as e:  # pragma: no cover
-        sys.stderr.write(f'[thvv usage_hook] 未能加载 OpenAICompatibleAPI，跳过 usage 记录: {e}\n')
+        sys.stderr.write(f'[tvv usage_hook] 未能加载 OpenAICompatibleAPI，跳过 usage 记录: {e}\n')
         return False
 
-    if getattr(OpenAICompatibleAPI, '_thvv_usage_patched', False):
+    if getattr(OpenAICompatibleAPI, '_tvv_usage_patched', False):
         return True
 
     os.makedirs(os.path.dirname(os.path.abspath(ledger_path)), exist_ok=True)
@@ -150,7 +150,7 @@ def install(ledger_path):
     OpenAICompatibleAPI.generate = generate
     OpenAICompatibleAPI.generate_async = generate_async
     OpenAICompatibleAPI.on_response = on_response
-    OpenAICompatibleAPI._thvv_usage_patched = True
+    OpenAICompatibleAPI._tvv_usage_patched = True
     return True
 
 

@@ -5,9 +5,9 @@ from copy import deepcopy
 import httpx
 import pytest
 
-from thvv.consistency.checks import compare
-from thvv.consistency.report import render
-from thvv.consistency.runner import execute_pair
+from tvv.consistency.checks import compare
+from tvv.consistency.report import render
+from tvv.consistency.runner import execute_pair
 from web.tests.test_interface import response, transport
 from web.tests.test_interface_pair import A, B, pair_spec
 

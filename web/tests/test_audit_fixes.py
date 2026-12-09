@@ -7,13 +7,13 @@ import time
 import httpx
 import pytest
 
-from thvv.consistency.catalog import normalize as normalize_iface
-from thvv.consistency.checks import classify_difference, evaluate
-from thvv.consistency.report import render
-from thvv.consistency.runner import execute_pair
-from thvv.consistency.wire import capture, stream_result
-from thvv.eval.scripts.run_eval import _detect_rate_limit, make_run_dir
-from thvv.perf.scripts.patch_cache_metrics import extract_usage
+from tvv.consistency.catalog import normalize as normalize_iface
+from tvv.consistency.checks import classify_difference, evaluate
+from tvv.consistency.report import render
+from tvv.consistency.runner import execute_pair
+from tvv.consistency.wire import capture, stream_result
+from tvv.eval.scripts.run_eval import _detect_rate_limit, make_run_dir
+from tvv.perf.scripts.patch_cache_metrics import extract_usage
 from web import cleanup, engine, runtime_probe, system_stats
 from web.tests.auth_helpers import AuthenticatedClient as TestClient, create_app
 from web.tests.test_interface import response as mock_response

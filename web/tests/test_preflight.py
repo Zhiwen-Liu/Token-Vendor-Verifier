@@ -13,7 +13,7 @@ from web.diagnostics import failure_details
 from web import dependency_probe
 from web.runtime_probe import offline, OfflineCacheMiss
 
-HEADERS = {'X-THVV-Request': '1'}
+HEADERS = {'X-TVV-Request': '1'}
 SPEC = {'mode': 'eval', 'model': 'test-model', 'datasets': ['arxivmath'], 'options': {}}
 
 
@@ -149,7 +149,7 @@ def test_tokenizer_defaults_follow_native_bucket_rules():
 
 def test_perf_data_distinguishes_lfs_pointers_empty_and_loaded_data(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, 'ROOT', tmp_path)
-    folder = tmp_path / 'thvv/perf/datasets_clean'
+    folder = tmp_path / 'tvv/perf/datasets_clean'
     folder.mkdir(parents=True)
     path = folder / 'perf_zh_1k.jsonl'
     spec = {'mode': 'perf', 'options': {'bucket': '1k'}}
@@ -214,7 +214,7 @@ def test_optional_version_mismatch_is_not_ready_even_if_module_importable(monkey
 
 
 def test_version_check_uses_native_requirements_not_only_web_copy(tmp_path, monkeypatch):
-    for name, content in {'thvv/eval/requirements.txt': 'evalscope==1.10.0\n', 'thvv/perf/requirements.txt': 'evalscope>=0.13.0\n', 'web/engine-requirements.txt': 'evalscope==1.9.0\n'}.items():
+    for name, content in {'tvv/eval/requirements.txt': 'evalscope==1.10.0\n', 'tvv/perf/requirements.txt': 'evalscope>=0.13.0\n', 'web/engine-requirements.txt': 'evalscope==1.9.0\n'}.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)

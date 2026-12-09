@@ -7,11 +7,11 @@ import shutil
 import httpx
 import pytest
 
-from thvv.consistency import VERSION
-from thvv.consistency.catalog import DEFAULT_PROFILE, catalog, normalize, signature
-from thvv.consistency.checks import evaluate
-from thvv.consistency.runner import execute, save
-from thvv.consistency.wire import MARKER, capture, request_body, stream_result
+from tvv.consistency import VERSION
+from tvv.consistency.catalog import DEFAULT_PROFILE, catalog, normalize, signature
+from tvv.consistency.checks import evaluate
+from tvv.consistency.runner import execute, save
+from tvv.consistency.wire import MARKER, capture, request_body, stream_result
 from web import connectivity, engine, interface
 from web.app import publish_artifacts
 from web.tests.auth_helpers import AuthenticatedClient, HEADERS, create_app
@@ -232,7 +232,7 @@ def transport(protocol='openai', *, mutate=None, seen=None):
         elif 'primary color of the image from the previous turn' in serialized:
             data = response(protocol, 'blue')
         elif 'image_url' in serialized or '"type": "image"' in serialized:
-            from thvv.consistency.wire import BLUE_PNG_B64, GREEN_PNG_B64
+            from tvv.consistency.wire import BLUE_PNG_B64, GREEN_PNG_B64
             color = 'blue' if BLUE_PNG_B64 in serialized else 'green' if GREEN_PNG_B64 in serialized else 'red'
             data = response(protocol, color)
         else:
@@ -394,7 +394,7 @@ def test_case_limits_and_output_tokens_rejection():
 
 
 def test_signature_includes_effective_request_template(monkeypatch):
-    from thvv.consistency import wire
+    from tvv.consistency import wire
     item = catalog()[0]
     s = spec()
     before = signature(s, item)
@@ -532,9 +532,9 @@ def test_existing_connectivity_is_reused_once_per_protocol(tmp_path, monkeypatch
 
 def test_prefix_cache_probe_wire_and_grading(tmp_path):
     """4-tier prefix cache probes (3k/5-step, 16k/60k/115k 3-step) build calibrated payloads across all 3 protocols and grade hits accurately."""
-    from thvv.consistency.report import render as render_consistency_report
-    from thvv.consistency.runner import execute_pair
-    from thvv.consistency.wire import PREFIX_CACHE_TURNS, continuation, request_body
+    from tvv.consistency.report import render as render_consistency_report
+    from tvv.consistency.runner import execute_pair
+    from tvv.consistency.wire import PREFIX_CACHE_TURNS, continuation, request_body
 
     def est_tokens(text):
         en = sum(1 for ch in text if ord(ch) < 128)

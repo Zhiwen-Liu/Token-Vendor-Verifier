@@ -12,7 +12,7 @@ from web.app import publish_artifacts, redact
 from web import connectivity, engine
 from web.environment import Environment
 
-HEADERS = {'X-THVV-Request': '1'}
+HEADERS = {'X-TVV-Request': '1'}
 
 
 @pytest.fixture
@@ -140,7 +140,7 @@ def test_simultaneous_starts_create_exactly_one_task(client, monkeypatch):
 
 def test_invalid_and_browser_cross_site_requests_do_not_leak_keys(client):
     c, _ = client
-    assert c.post('/api/objects', headers={'X-THVV-Request': ''}, json={'name': 'x', 'url': 'http://localhost'}).status_code == 403
+    assert c.post('/api/objects', headers={'X-TVV-Request': ''}, json={'name': 'x', 'url': 'http://localhost'}).status_code == 403
     assert c.get('/api/objects', headers={'Host': 'deployment.example'}).status_code == 200
     bad = c.post('/api/objects', json={'name': 'x', 'url': 'http://localhost', 'api_key': ['sensitive-test-value']})
     assert bad.status_code == 422 and 'sensitive-test-value' not in bad.text
@@ -154,7 +154,7 @@ def test_native_command_mapping_and_workspace_isolation(tmp_path):
     assert cmd[-4:] == ['bench', '1k', '20', '3']
     assert env['API_URL'] == 'http://localhost:9900/v1/messages'
     assert env['WARMUP_NUM'] == '0'
-    assert env['THVV_ALLOW_EMPTY_API_KEY'] == '1'
+    assert env['TVV_ALLOW_EMPTY_API_KEY'] == '1'
     assert not (tmp_path / 'work/configs/.env').exists()
     assert (tmp_path / 'work/perf/run.sh').is_file()
     task['spec'] = {'mode': 'eval', 'model': 'test', 'protocol': 'openai', 'datasets': ['arxivmath'], 'options': {}}

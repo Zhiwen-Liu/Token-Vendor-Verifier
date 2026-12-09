@@ -1,1 +1,1 @@
-"""Local web interface for THVV."""
+"""Local web interface for TVV."""

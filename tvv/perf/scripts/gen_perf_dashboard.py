@@ -530,7 +530,7 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
     if fail_items:
         P.append(render_failure_details(fail_items))
 
-    P.append('<div class="footer">由 THVV · TokenHub Vendor Verifier 生成</div>')
+    P.append('<div class="footer">由 TVV · Token-Vendor-Verifier 生成</div>')
     P.append("</body></html>")
     return "\n".join(P)
 

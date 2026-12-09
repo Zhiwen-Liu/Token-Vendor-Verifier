@@ -4,9 +4,9 @@ import json
 
 import httpx
 
-from thvv.consistency.catalog import DEFAULT_PROFILE, catalog, normalize, plan
-from thvv.consistency.runner import execute_pair
-from thvv.consistency.wire import RED_PNG_DATA_URL, request_body
+from tvv.consistency.catalog import DEFAULT_PROFILE, catalog, normalize, plan
+from tvv.consistency.runner import execute_pair
+from tvv.consistency.wire import RED_PNG_DATA_URL, request_body
 from web import interface
 from web.tests.test_interface import response, sse, transport
 from web.tests.test_interface_pair import A, B
@@ -182,7 +182,7 @@ def test_input_token_repeat_stability_catches_fluctuation_and_handles_anthropic_
 
 
 def test_input_token_baseline_slope_distinguishes_injection_vs_multiplier_vs_template(tmp_path):
-    from thvv.consistency.report import render
+    from tvv.consistency.report import render
     s = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
                        target_b=dict(object_id='b', model='glm-5.4-b'),
                        case_ids=['openai__input_token_baseline_slope'], options={'profile': 'zhipu'}))
@@ -682,7 +682,7 @@ def test_input_token_repeat_stability_catches_fluctuation_and_handles_anthropic_
 
 
 def test_input_token_baseline_slope_distinguishes_injection_vs_multiplier_vs_template(tmp_path):
-    from thvv.consistency.report import render
+    from tvv.consistency.report import render
     s = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
                        target_b=dict(object_id='b', model='glm-5.4-b'),
                        case_ids=['openai__input_token_baseline_slope'], options={'profile': 'zhipu'}))
@@ -816,7 +816,7 @@ def test_think_tag_literal_detects_hijacked_swallowed_and_streaming_corruption(t
 def test_stop_sequence_in_reasoning_png_size_and_anthropic_thinking_budget(tmp_path):
     import base64
     import struct
-    from thvv.consistency.wire import RED_PNG_B64, GREEN_PNG_B64, BLUE_PNG_B64
+    from tvv.consistency.wire import RED_PNG_B64, GREEN_PNG_B64, BLUE_PNG_B64
 
     # 1. Built-in VLM PNGs are 256x256 (large enough for ViT patches) and compact.
     for b64 in (RED_PNG_B64, GREEN_PNG_B64, BLUE_PNG_B64):
@@ -896,7 +896,7 @@ def test_stop_sequence_in_reasoning_png_size_and_anthropic_thinking_budget(tmp_p
 
 
 def test_kimi_k3_preflight_cases_verify_stop_isolation_dynamic_tools_and_128_name(tmp_path):
-    from thvv.consistency.wire import LONG_TOOL_NAME_128
+    from tvv.consistency.wire import LONG_TOOL_NAME_128
 
     # 1. stop_not_in_reasoning: detects B prematurely stopping inside reasoning_content as A-level failure.
     s_stop = normalize(dict(mode='consistency', object_id='a', model='kimi-k3',
@@ -1037,7 +1037,7 @@ def test_anthropic_url_normalization_404_fallback_and_explicit_override(tmp_path
 
 def test_openai_stream_choices_nested_usage_matches_top_level_usage(tmp_path):
     """Kimi official SSE emits usage under choices[0].usage; it must parse identically to top-level chunk.usage."""
-    from thvv.consistency.wire import MARKER
+    from tvv.consistency.wire import MARKER
     s = normalize(dict(mode='consistency', object_id='a', model='kimi-k3.1-pro',
                        target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
                        case_ids=['openai__stream_basic', 'openai__stream_include_usage'],
@@ -1074,7 +1074,7 @@ def test_openai_stream_choices_nested_usage_matches_top_level_usage(tmp_path):
 
 def test_tolerant_ok_history_anthropic_null_delta_usage_and_openai_reasoning_alias(tmp_path):
     """Verify OK/history punctuation tolerance, Anthropic null delta usage merge, and OpenAI reasoning alias."""
-    from thvv.consistency.wire import normalize as wire_normalize, stream_result
+    from tvv.consistency.wire import normalize as wire_normalize, stream_result
 
     # 1. OK. vs OK and spaced history markers compare consistent & pass; wrong text still fails as A.
     s_txt = normalize(dict(

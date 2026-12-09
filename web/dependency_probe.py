@@ -31,7 +31,7 @@ def package_version(req, native=()):
 
 def check_core(evalscope_target=None):
     native = {}
-    for path in ('thvv/eval/requirements.txt', 'thvv/perf/requirements.txt'):
+    for path in ('tvv/eval/requirements.txt', 'tvv/perf/requirements.txt'):
         for req in requirements(ROOT / path):
             native.setdefault(req.name.lower(), []).append(req)
     versions = []

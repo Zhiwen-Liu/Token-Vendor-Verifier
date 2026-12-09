@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-# THVV — 一键启动脚本（perf 性能压测 / eval 效果评测）
+# TVV — 一键启动脚本（perf 性能压测 / eval 效果评测）
 # ============================================================
 # 用法：
 #   bash quickstart.sh check                    # 环境检查
@@ -244,7 +244,7 @@ cmd_eval() {
 main() {
     local sub="${1:-}"
     if [[ -z "$sub" ]]; then
-        echo "THVV — 用法:"
+        echo "TVV — 用法:"
         echo "  bash quickstart.sh check                    环境检查"
         echo "  bash quickstart.sh install                  安装依赖"
         echo "  bash quickstart.sh perf bench <bucket> [N] [P]  单档压测"
@@ -263,7 +263,7 @@ main() {
         perf)    cmd_perf "$@" ;;
         eval)    cmd_eval "$@" ;;
         -h|--help|help)
-            echo "THVV — 一键启动脚本"
+            echo "TVV — 一键启动脚本"
             echo ""
             echo "用法: bash quickstart.sh <command> [args...]"
             echo ""

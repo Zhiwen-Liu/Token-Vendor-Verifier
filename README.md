@@ -1,8 +1,8 @@
-# THVV — TokenHub Vendor Verifier
+# TVV — Token-Vendor-Verifier
 
 对大模型供应商做**性能压测**与**效果评测**的一体化验证工具集。性能压测支持 OpenAI / Anthropic 双协议端点，效果评测支持任意 OpenAI 兼容端点，跑完自动产出报告与结构化产物。
 
-> 命名：THVV = TokenHub Vendor Verifier，用于供应商引入前的能力验证与产物归档。
+> 命名：TVV = Token-Vendor-Verifier，用于供应商引入前的能力验证与产物归档。
 
 ---
 
@@ -23,9 +23,9 @@
 ├── WEB_README.md              # 网页部署、环境准备与使用说明
 ├── web/                       # 本地网页控制台及服务
 ├── 启动测试网页.command       # macOS 双击启动网页
-└── thvv/                      # 原框架命令行入口（先 cd thvv 再操作）
+└── tvv/                      # 原框架命令行入口（先 cd tvv 再操作）
     ├── quickstart.sh          # 一键入口（check / install / perf / eval）
-    ├── cli.py                 # 统一 CLI：python3 thvv/cli.py perf|eval|check|install ...
+    ├── cli.py                 # 统一 CLI：python3 tvv/cli.py perf|eval|check|install ...
     ├── configs/
     │   ├── env.example        # 配置模板（复制为 .env 使用）
     │   ├── env.demo           # .env 演示样例（OpenAI + Anthropic 双协议）
@@ -65,7 +65,7 @@ bash web/start.sh
 ### 1. 配置
 
 ```bash
-cd thvv
+cd tvv
 cp configs/env.example configs/.env   # 填写 API_URL / API_KEY / MODEL_NAME / PROTOCOL / TOKENIZER
 ```
 
@@ -73,7 +73,7 @@ cp configs/env.example configs/.env   # 填写 API_URL / API_KEY / MODEL_NAME / 
 - `PROTOCOL` = `openai` | `anthropic`（perf 支持双协议；eval 走 OpenAI 兼容接口，一般无需设置）
 - 配置优先级：CLI 参数 > 环境变量 > `configs/.env`
 
-> 除 quickstart.sh 外，也可用统一 CLI：`python3 thvv/cli.py perf bench 1k 20 1`（等价透传，启动时自动加载 `configs/.env`）
+> 除 quickstart.sh 外，也可用统一 CLI：`python3 tvv/cli.py perf bench 1k 20 1`（等价透传，启动时自动加载 `configs/.env`）
 
 ### 2. 环境检查 / 安装依赖
 
@@ -90,7 +90,7 @@ bash quickstart.sh perf bench-all            # 全档位 × 并发梯度（可�
 bash quickstart.sh perf report               # 从 results/ 重新生成报告
 ```
 
-常用环境变量：`BUCKETS`、`CONCURRENCY_LADDER`、`BUCKET_COOLDOWN`、`N_<label>`（单档请求数）、`SUCCESS_RATE_MIN`（成功率早停）、`ADMISSION_RATIO`（分桶准入比例，默认 0.6，可写 `60` / `60%`）、`ADMISSION_MODEL`（准入判定用的标准模型名，缺省回退 `TARGET_MODEL` / `MODEL_NAME`）、`TEMPERATURE`（默认按模型名自适应：kimi/moonshot=1.0，其余=0.0）、`CLIENT`（xlsx 报告署名）。`MODEL_NAME` 命中常见模型族时 tokenizer 自动识别，`TOKENIZER` 显式设置优先。详见 `thvv/perf/README.md`。
+常用环境变量：`BUCKETS`、`CONCURRENCY_LADDER`、`BUCKET_COOLDOWN`、`N_<label>`（单档请求数）、`SUCCESS_RATE_MIN`（成功率早停）、`ADMISSION_RATIO`（分桶准入比例，默认 0.6，可写 `60` / `60%`）、`ADMISSION_MODEL`（准入判定用的标准模型名，缺省回退 `TARGET_MODEL` / `MODEL_NAME`）、`TEMPERATURE`（默认按模型名自适应：kimi/moonshot=1.0，其余=0.0）、`CLIENT`（xlsx 报告署名）。`MODEL_NAME` 命中常见模型族时 tokenizer 自动识别，`TOKENIZER` 显式设置优先。详见 `tvv/perf/README.md`。
 
 ### 4. 效果评测
 
@@ -101,7 +101,7 @@ bash quickstart.sh eval bench arxivmath --limit 30 --repeats 1 --eval_batch_size
 bash quickstart.sh eval bench all            # 全部（默认不含 aime25 / ~~aime26~~ / swe_bench_pro，需显式指定）
 ```
 
-需 LLM Judge 的数据集（hle / simple_qa，`all` 同样强制）需提供 `--judge_api_key`；judge 模型与地址有默认值（`deepseek-v4-pro` @ `https://api.deepseek.com/v1`），可用 `--judge_model / --judge_base_url` 覆盖。限流自动等待 60s 并注入 `--use-cache` 续跑。详见 `thvv/eval/README.md`。
+需 LLM Judge 的数据集（hle / simple_qa，`all` 同样强制）需提供 `--judge_api_key`；judge 模型与地址有默认值（`deepseek-v4-pro` @ `https://api.deepseek.com/v1`），可用 `--judge_model / --judge_base_url` 覆盖。限流自动等待 60s 并注入 `--use-cache` 续跑。详见 `tvv/eval/README.md`。
 
 ---
 
@@ -121,7 +121,7 @@ bash quickstart.sh eval bench all            # 全部（默认不含 aime25 / ~~
 典型结果目录：
 
 ```
-thvv/eval/results/<provider>-<model>-<timestamp>/
+tvv/eval/results/<provider>-<model>-<timestamp>/
 ├── all_eval_summary.json        # 总汇总（仅 run 根一份）
 ├── eval_results.tar.gz          # 打包归档（含全部原始产物）
 └── arxivmath/
@@ -152,7 +152,7 @@ thvv/eval/results/<provider>-<model>-<timestamp>/
 
 ## 效果验收标准
 
-效果验收基线见 [`效果验收标准.xlsx`](./thvv/eval/效果验收标准.xlsx)，各模型精度可在 **±2-4%** 上下浮动：
+效果验收基线见 [`效果验收标准.xlsx`](./tvv/eval/效果验收标准.xlsx)，各模型精度可在 **±2-4%** 上下浮动：
 
 | 数据集 | kimi-k3 | kimi-k3.1-pro | glm-5.3-flash | glm-5.3-flashx | glm-5.3 | glm-5.4 | deepseek-v4.1-flash-1017 |
 |------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
@@ -169,7 +169,7 @@ thvv/eval/results/<provider>-<model>-<timestamp>/
 | LIVE-CODE-BENCH | 93.18 | 94.77 | 89.65 | 89.48 | 91.73 | 92.41 | 92.8 |
 | SWE-bench_Verified_Mini_Agentic | - | 85.42 | 83.67 | 85.71 | 85.37 | 91.67 | 84 |
 
-> "-" 表示该模型未提供该数据集结果；详细数据见 `thvv/eval/效果验收标准.xlsx`。
+> "-" 表示该模型未提供该数据集结果；详细数据见 `tvv/eval/效果验收标准.xlsx`。
 > 智谱三个模型为 2026-11-19 基线（构建 498 / 499 / 500），取报告「有效题通过率」原文。
 > glm-5.4 为 2026-11-30 原厂基线（流水线 11771278 构建 517），同样取「有效题通过率」原文；LongBench 取 short。
 

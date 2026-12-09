@@ -128,7 +128,7 @@ def install_java(directory):
         checked = inspect_component('java', runtime_env({**os.environ, 'JAVA_HOME': str(home)}, staging))
         if not checked['ready']:
             raise ValueError('下载的 Java 无法在当前系统运行，未替换已有环境')
-        (home / '.thvv-managed.json').write_text(json.dumps({'source': url, 'sha256': digest, 'version': checked['version']}))
+        (home / '.tvv-managed.json').write_text(json.dumps({'source': url, 'sha256': digest, 'version': checked['version']}))
         destination, previous = parent / 'java-8', staging / 'previous'
         if destination.exists():
             destination.rename(previous)
@@ -159,7 +159,7 @@ def prepare_component(component, directory, env):
         if os.geteuid() != 0:
             sudo = shutil.which('sudo')
             if not sudo or subprocess.run([sudo, '-n', 'true'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-                return {**result, 'automatic': False, 'detail': '安装或启动 Docker 需要管理员权限；请管理员运行 sudo bash thvv/prepare-docker.sh，然后重新检查'}
+                return {**result, 'automatic': False, 'detail': '安装或启动 Docker 需要管理员权限；请管理员运行 sudo bash tvv/prepare-docker.sh，然后重新检查'}
         command = ['bash', str(Path(__file__).with_name('prepare-docker.sh'))]
         if os.geteuid() != 0:
             command = [sudo, '-n', '--', *command]
@@ -174,7 +174,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['check', 'prepare'])
     parser.add_argument('component', choices=['java', 'docker'])
-    parser.add_argument('--data-dir', type=Path, default=Path(os.environ.get('THVV_WEB_DATA', Path(__file__).resolve().parents[1] / '.thvv-web')))
+    parser.add_argument('--data-dir', type=Path, default=Path(os.environ.get('TVV_WEB_DATA', Path(__file__).resolve().parents[1] / '.tvv-web')))
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     env = runtime_env(os.environ, args.data_dir)

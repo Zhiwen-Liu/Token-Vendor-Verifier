@@ -77,7 +77,7 @@ def test_check_only_reports_missing_resources_without_preparing(tmp_path, monkey
 
 def test_environment_signature_changes_when_installed_metadata_changes(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, 'ROOT', tmp_path)
-    monkeypatch.delenv('THVV_ENGINE_PYTHON', raising=False)
+    monkeypatch.delenv('TVV_ENGINE_PYTHON', raising=False)
     before = dependency_stamp()
     metadata = tmp_path / '.venv-engine/lib/python3.13/site-packages/fixture-1.dist-info/METADATA'
     metadata.parent.mkdir(parents=True)
@@ -138,7 +138,7 @@ def test_confirmed_environment_cleanup_preserves_objects_and_history(tmp_path, m
     catalog = engine.registry()
     monkeypatch.setattr(engine, 'registry', lambda: catalog)
     monkeypatch.setattr(engine, 'ROOT', tmp_path)
-    monkeypatch.delenv('THVV_ENGINE_PYTHON', raising=False)
+    monkeypatch.delenv('TVV_ENGINE_PYTHON', raising=False)
     target = tmp_path / '.venv-engine'
     target.mkdir()
     (target / 'fixture').write_text('dependency')
@@ -163,7 +163,7 @@ def test_confirmed_environment_cleanup_preserves_objects_and_history(tmp_path, m
 
 def test_cleanup_blocks_active_tasks_and_preserves_changed_preview(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, 'ROOT', tmp_path)
-    path = tmp_path / 'thvv/eval/datasets/datasets'
+    path = tmp_path / 'tvv/eval/datasets/datasets'
     path.mkdir(parents=True)
     (path / 'data.arrow').write_text('fixture')
     active = [True]
@@ -188,10 +188,10 @@ def test_cleanup_blocks_active_tasks_and_preserves_changed_preview(tmp_path, mon
 
 def test_cleanup_rejects_external_environments_and_symlinks(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, 'ROOT', tmp_path)
-    monkeypatch.setenv('THVV_ENGINE_PYTHON', '/external/python')
+    monkeypatch.setenv('TVV_ENGINE_PYTHON', '/external/python')
     with pytest.raises(ValueError, match='外部'):
         cleanup.inventory('environment', SPEC, [])
-    monkeypatch.delenv('THVV_ENGINE_PYTHON')
+    monkeypatch.delenv('TVV_ENGINE_PYTHON')
     outside = tmp_path / 'outside'
     outside.mkdir()
     (outside / 'keep').write_text('keep')
@@ -224,7 +224,7 @@ def test_cleanup_restores_only_unmodified_lfs_files(tmp_path, monkeypatch):
     content = b'fixture data\n' * 100
     pointer = ('version https://git-lfs.github.com/spec/v1\noid sha256:' + hashlib.sha256(content).hexdigest() + '\nsize ' + str(len(content)) + '\n').encode()
     monkeypatch.setattr(cleanup.subprocess, 'check_output', lambda *args, **kwargs: pointer)
-    path = tmp_path / 'thvv/perf/datasets_clean/perf_zh_1k.jsonl'
+    path = tmp_path / 'tvv/perf/datasets_clean/perf_zh_1k.jsonl'
     path.parent.mkdir(parents=True)
     path.write_bytes(content)
     spec = {'mode': 'perf', 'options': {'bucket': '1k'}}
@@ -258,6 +258,6 @@ def test_perf_data_lfs_pull_enables_forced_progress_output(tmp_path, monkeypatch
     lfs_calls = [c for c in recorded if c[0][:3] == ['git', 'lfs', 'pull']]
     assert len(lfs_calls) == 1
     args, timeout, call_env, idle_timeout = lfs_calls[0]
-    assert '--include=thvv/perf/datasets_clean/perf_zh_200k.jsonl' in args
+    assert '--include=tvv/perf/datasets_clean/perf_zh_200k.jsonl' in args
     assert timeout >= 1800 and idle_timeout == 300
     assert (call_env or {}).get('GIT_LFS_FORCE_PROGRESS') == '1'

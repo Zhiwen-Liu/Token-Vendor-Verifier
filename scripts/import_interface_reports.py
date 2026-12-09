@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import sys
 
-ROOT = Path(__file__).resolve().parents[1] / 'thvv/consistency/fixtures'
+ROOT = Path(__file__).resolve().parents[1] / 'tvv/consistency/fixtures'
 PROTOCOLS = {'chat': 'openai', 'messages': 'anthropic', 'responses': 'responses'}
 NAMES = {
     'arith-17x23':'整数计算：17 × 23', 'json-object-ok-value-8':'嵌套 JSON：布尔值与数值',

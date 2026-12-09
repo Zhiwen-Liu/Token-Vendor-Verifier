@@ -1,4 +1,4 @@
-"""Translate the approved web controls into native THVV invocations."""
+"""Translate the approved web controls into native TVV invocations."""
 from __future__ import annotations
 
 import ast
@@ -10,8 +10,8 @@ import shutil
 import sys
 from urllib.parse import urlsplit, urlunsplit
 
-from thvv.perf.scripts.setup_tokenizer import configure_downloads
-from thvv.prepare_linux import runtime_env
+from tvv.perf.scripts.setup_tokenizer import configure_downloads
+from tvv.prepare_linux import runtime_env
 
 ROOT = Path(__file__).resolve().parents[1]
 BUCKETS = ['1k', '9k', '16k', '32k', '64k', '128k', '200k', '512k', '1m']
@@ -33,7 +33,7 @@ _registry_cache = {'stamp': None, 'value': None}
 
 
 def registry():
-    script = ROOT / 'thvv/eval/scripts/run_eval.py'
+    script = ROOT / 'tvv/eval/scripts/run_eval.py'
     try:
         stat = script.stat()
         stamp = (stat.st_mtime_ns, stat.st_size)
@@ -58,7 +58,7 @@ def judge_defaults():
     """Read the native CLI fallbacks without importing its runtime dependencies."""
     names = {'--judge_model': 'model', '--judge_base_url': 'url'}
     result = {}
-    tree = ast.parse((ROOT / 'thvv/eval/scripts/run_eval.py').read_text())
+    tree = ast.parse((ROOT / 'tvv/eval/scripts/run_eval.py').read_text())
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == 'add_argument' and node.args
@@ -140,7 +140,7 @@ def anthropic_fallback_url(address):
 
 
 def engine_python():
-    return Path(os.environ.get('THVV_ENGINE_PYTHON', ROOT / '.venv-engine/bin/python')).absolute()
+    return Path(os.environ.get('TVV_ENGINE_PYTHON', ROOT / '.venv-engine/bin/python')).absolute()
 
 
 def engine_env(data_dir=None):
@@ -148,12 +148,12 @@ def engine_env(data_dir=None):
     env.pop('DATASET_DIR', None)
     env.pop('PYTHONPATH', None)
     env.pop('PYTHONHOME', None)
-    for key in ['API_URL', 'API_KEY', 'MODEL_NAME', 'TOKENHUB_URL', 'TOKENHUB_KEY', 'TOKENHUB_MODEL', 'PROVIDER', 'PROTOCOL', 'TOKENIZER', 'TEMPERATURE', 'DATASET_TOKENIZER', 'TPM_BUDGET', 'WARMUP_TOKEN_BUDGET', 'TARGET_MODEL', 'CLIENT', 'EVAL_DATASET_DIR', 'JUDGE_API_KEY', 'JUDGE_MODEL', 'JUDGE_BASE_URL', 'PROVIDER_OVERRIDE', 'datasets', *PERF_ENV.values(), *('N_' + b for b in BUCKETS)]:
+    for key in ['API_URL', 'API_KEY', 'MODEL_NAME', 'PROVIDER', 'PROTOCOL', 'TOKENIZER', 'TEMPERATURE', 'DATASET_TOKENIZER', 'TPM_BUDGET', 'WARMUP_TOKEN_BUDGET', 'TARGET_MODEL', 'CLIENT', 'EVAL_DATASET_DIR', 'JUDGE_API_KEY', 'JUDGE_MODEL', 'JUDGE_BASE_URL', 'PROVIDER_OVERRIDE', 'datasets', *PERF_ENV.values(), *('N_' + b for b in BUCKETS)]:
         env.pop(key, None)
     env['PATH'] = str(engine_python().parent) + os.pathsep + env.get('PATH', '')
     env['PYTHONUNBUFFERED'] = '1'
-    env['THVV_ALLOW_EMPTY_API_KEY'] = '1'
-    env = runtime_env(env, data_dir or os.environ.get('THVV_WEB_DATA', ROOT / '.thvv-web'))
+    env['TVV_ALLOW_EMPTY_API_KEY'] = '1'
+    env = runtime_env(env, data_dir or os.environ.get('TVV_WEB_DATA', ROOT / '.tvv-web'))
     return configure_downloads(env)
 
 
@@ -163,7 +163,7 @@ def readiness():
 
 def normalize_spec(data):
     if data['mode'] == 'consistency':
-        from thvv.consistency.catalog import normalize
+        from tvv.consistency.catalog import normalize
         return normalize(data)
     if data.get('protocol') == 'responses':
         raise ValueError('Responses 当前仅用于接口一致性测试')
@@ -186,7 +186,7 @@ def normalize_spec(data):
         if not 0 <= float(options['success']) <= 100:
             raise ValueError('成功率阈值须在 0–100 之间')
     if 'admission-ratio' in options:
-        from thvv.perf.scripts.sla_eval import parse_admission_ratio
+        from tvv.perf.scripts.sla_eval import parse_admission_ratio
         if parse_admission_ratio(options['admission-ratio']) is None:
             raise ValueError('分桶准入比例无效，请填写 (0,1] 小数或 (0,100]% 百分数（如 0.6 或 60%）')
     if 'admission-model' in options and any(ord(c) < 32 for c in options['admission-model']):
@@ -232,7 +232,7 @@ def prepare_run(task, workspace, secrets):
     if task['spec']['mode'] == 'consistency':
         if workspace.is_symlink() or (workspace / 'consistency').is_symlink():
             raise ValueError('任务工作目录不能是符号链接')
-        from thvv.consistency.runner import save
+        from tvv.consistency.runner import save
         workspace.mkdir(parents=True, exist_ok=True)
         dest = workspace / 'consistency'
         dest.mkdir(exist_ok=True)
@@ -249,7 +249,7 @@ def prepare_run(task, workspace, secrets):
         env['TVV_INTERFACE_KEY'] = secrets.get('api_key', '')
         env['TVV_INTERFACE_KEY_B'] = secrets.get('api_key_b', '')
         env['PYTHONUNBUFFERED'] = '1'
-        return [sys.executable, '-m', 'thvv.consistency.runner', str(dest)], env
+        return [sys.executable, '-m', 'tvv.consistency.runner', str(dest)], env
     if workspace.is_symlink():
         raise ValueError('任务工作目录不能是符号链接')
     for mode in ('perf', 'eval'):
@@ -257,11 +257,11 @@ def prepare_run(task, workspace, secrets):
         if dest.is_symlink():
             raise ValueError('任务工作目录无效')
         dest.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(ROOT / 'thvv' / mode / 'scripts', dest / 'scripts', ignore=shutil.ignore_patterns('__pycache__'), dirs_exist_ok=True)
-        shutil.copy2(ROOT / 'thvv' / mode / 'run.sh', dest / 'run.sh')
-        shutil.copy2(ROOT / 'thvv' / mode / 'requirements.txt', dest / 'requirements.txt')
+        shutil.copytree(ROOT / 'tvv' / mode / 'scripts', dest / 'scripts', ignore=shutil.ignore_patterns('__pycache__'), dirs_exist_ok=True)
+        shutil.copy2(ROOT / 'tvv' / mode / 'run.sh', dest / 'run.sh')
+        shutil.copy2(ROOT / 'tvv' / mode / 'requirements.txt', dest / 'requirements.txt')
         for name in ('datasets', 'datasets_clean', 'references'):
-            source = ROOT / 'thvv' / mode / name
+            source = ROOT / 'tvv' / mode / name
             if source.exists():
                 link = dest / name
                 if not link.exists() and not link.is_symlink():
@@ -282,7 +282,7 @@ def prepare_run(task, workspace, secrets):
             if key in opts:
                 cmd.extend([flag, opts[key]])
         if 'msr_vtt' in spec['datasets']:
-            video_dir = ROOT / 'thvv/eval/datasets/msr_vtt/test_1k'
+            video_dir = ROOT / 'tvv/eval/datasets/msr_vtt/test_1k'
             if video_dir.is_dir():
                 cmd.extend(['--dataset_hub', 'huggingface', '--msr_vtt_video_dir', str(video_dir)])
     else:
@@ -308,7 +308,7 @@ def missing_perf_data(spec):
     buckets = [opts.get('bucket')] if opts.get('perf-command', 'bench') == 'bench' else opts.get('buckets', ' '.join(BUCKETS[:-1])).split()
     missing = []
     for bucket in buckets:
-        p = ROOT / 'thvv/perf/datasets_clean' / f'perf_zh_{bucket}.jsonl'
+        p = ROOT / 'tvv/perf/datasets_clean' / f'perf_zh_{bucket}.jsonl'
         if not p.is_file():
             missing.append(bucket)
         else:

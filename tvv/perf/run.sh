@@ -97,9 +97,9 @@ fi
 DATASET_DIR="${DATASET_DIR:-$_DEFAULT_DATASET_DIR}"
 
 # 统一变量名：API_URL / API_KEY / MODEL_NAME
-API_URL="${API_URL:-${TOKENHUB_URL:-}}"
-API_KEY="${API_KEY:-${TOKENHUB_KEY:-}}"
-MODEL_NAME="${MODEL_NAME:-${TOKENHUB_MODEL:-}}"
+API_URL="${API_URL:-}"
+API_KEY="${API_KEY:-}"
+MODEL_NAME="${MODEL_NAME:-}"
 
 # 协议：openai（OpenAI Chat Completions）或 anthropic（Anthropic Messages，Claude 系列）
 # 两者均基于 evalscope perf 引擎，通过 --api 选择对应 plugin
@@ -143,7 +143,7 @@ validate_conn() {
                 fi ;;
         esac
     fi
-    if [[ -z "${API_KEY:-}" && "${THVV_ALLOW_EMPTY_API_KEY:-0}" != "1" ]]; then
+    if [[ -z "${API_KEY:-}" && "${TVV_ALLOW_EMPTY_API_KEY:-0}" != "1" ]]; then
         echo "[fail] API_KEY 未设置，请检查 configs/.env（或环境变量）。" >&2
         bad=1
     fi
@@ -561,7 +561,7 @@ cmd_bench_all() {
     # 注意：该预算按「单条 token × 并发」折算并发上限，等价于假设每条请求耗时 60 秒；
     # 实测单条远快于 60 秒时，真实 TPM 会是预览值的 60/耗时 倍，不能当作硬限流使用。
     # 需要严格限流请直接用 evalscope 的 --rate（每秒请求数）。
-    # 按被测网关实际 TPM 设置，例如 TokenHub minimax-m3.1-flash 为 100 万。
+    # 按被测网关实际 TPM 设置，例如 minimax-m3.1-flash 为 100 万。
     local tpm_budget="${TPM_BUDGET:-0}"
     local cooldown="${BUCKET_COOLDOWN:-120}"
     # 成功率早停阈值（百分比，默认 0=关闭；设为非 0 值如 99.9 开启）

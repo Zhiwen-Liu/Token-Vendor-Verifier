@@ -42,7 +42,7 @@ def _install(cap: int) -> None:
     from evalscope.perf.core.strategies.multi_turn import MultiTurnStrategy
 
     for cls in (MultiTurnStrategy, ClosedLoopStrategy):
-        if getattr(cls, '_thvv_warmup_short', False):
+        if getattr(cls, '_tvv_warmup_short', False):
             continue
         orig = cls._run_phase
 
@@ -71,7 +71,7 @@ def _install(cap: int) -> None:
                 args_obj.max_tokens = old
 
         cls._run_phase = _run_phase
-        cls._thvv_warmup_short = True
+        cls._tvv_warmup_short = True
 
     print(
         f'[warmup-short] 预热阶段 max_tokens={cap}（只 prefill，正式测量不受影响；'

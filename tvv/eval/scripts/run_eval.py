@@ -55,7 +55,7 @@ import perf_stats  # noqa: E402  吞吐（TPM/TPS）变化统计（纯标准库�
 
 # evalscope 启动器：逐次记录每个 Chat 请求的原始 usage 到 <work_dir>/usage_ledger.jsonl
 _USAGE_HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'usage_hook.py')
-_USAGE_LEDGER_ENV = 'THVV_USAGE_LEDGER'
+_USAGE_LEDGER_ENV = 'TVV_USAGE_LEDGER'
 
 
 def _evalscope_launcher():
@@ -386,7 +386,7 @@ def pre_check(args):
     err = _validate_url(args.base_url, '--base_url')
     if err:
         errors.append(err)
-    err = (None if os.environ.get('THVV_ALLOW_EMPTY_API_KEY') == '1'
+    err = (None if os.environ.get('TVV_ALLOW_EMPTY_API_KEY') == '1'
            else _validate_not_empty(args.api_key, '--api_key'))
     if err:
         errors.append(err)
@@ -1178,7 +1178,7 @@ def _format_duration(seconds):
 # ---------------------------------------------------------------------------
 
 def _generate_v2_report(output_dir, model_name, success, dataset_label):
-    """生成 v2 效果评测报告（六章模版，THVV 对外唯一报告形态）。
+    """生成 v2 效果评测报告（六章模版，TVV 对外唯一报告形态）。
 
     数据源为 evalscope 落盘产物：reviews/、skipped_samples.jsonl、
     logs/eval_log.log（跳过兜底）、reports/*.json、configs/task_config.yaml。

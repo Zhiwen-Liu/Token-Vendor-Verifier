@@ -1,6 +1,6 @@
 
 (()=>{
-  const root=document.getElementById('thvv-concept');
+  const root=document.getElementById('tvv-concept');
   const q=s=>root.querySelector(s),qa=s=>[...root.querySelectorAll(s)];
   // Metadata transcribed from SUPPORTED_DATASETS in run_eval.py at 6e7a150.
   const datasets=[
@@ -237,7 +237,7 @@
   function showError(error){if(leavingSession)return;const message=String(error?.message||error);q('#web-error').textContent=message;q('#web-error').hidden=false;feedback(message,'error');}
   async function api(path,method='GET',body){
     if(leavingSession)throw new Error('请重新登录');
-    const response=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json','X-THVV-Request':'1'},body:body===undefined?undefined:JSON.stringify(body)});
+    const response=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json','X-TVV-Request':'1'},body:body===undefined?undefined:JSON.stringify(body)});
     if(response.status===401){leaveSession();throw new Error('请重新登录');}
     const text=await response.text();
     let data={};
@@ -247,7 +247,7 @@
   }
   function save(){
     for(const id of fields)state.fields[id]=q('#'+id).value;
-    try{localStorage.setItem('thvv-test-form',JSON.stringify({mode:state.mode,datasets:state.datasets,all:state.all,fields:state.fields,connectionId:state.connectionId,interface:interfaceUI.snapshot()}));}catch{}
+    try{localStorage.setItem('tvv-test-form',JSON.stringify({mode:state.mode,datasets:state.datasets,all:state.all,fields:state.fields,connectionId:state.connectionId,interface:interfaceUI.snapshot()}));}catch{}
   }
   function renderConnections(){
     let items=state.connections.map(c=>({value:c.id,label:c.name,sub:c.url+(c.has_api_key?' · 已保存密钥':'')}));
@@ -914,7 +914,7 @@
   root.addEventListener('input',e=>{if(e.target.id==='web-history-search'){renderHistory();return;}if(fields.includes(e.target.id)||e.target.id==='web-judge-key'){update();invalidateChecks();}});
   async function init(){
     try{
-      const saved=JSON.parse(localStorage.getItem('thvv-test-form')||'null');
+      const saved=JSON.parse(localStorage.getItem('tvv-test-form')||'null');
       if(saved){state.mode=['consistency','eval','perf'].includes(saved.mode)?saved.mode:'consistency';state.datasets=Array.isArray(saved.datasets)?saved.datasets:[];state.all=!!saved.all;state.connectionId=saved.connectionId||'';for(const id of fields)if(typeof saved.fields?.[id]==='string')q('#'+id).value=saved.fields[id];}
       syncAllDropdowns();
       render();

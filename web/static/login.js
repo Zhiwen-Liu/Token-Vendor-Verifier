@@ -12,7 +12,7 @@
     try{
       const response=await fetch('/api/auth/login',{
         method:'POST',credentials:'same-origin',
-        headers:{'Content-Type':'application/json','X-THVV-Request':'1'},
+        headers:{'Content-Type':'application/json','X-TVV-Request':'1'},
         body:JSON.stringify({username:form.elements.username.value.trim(),password:form.elements.password.value})
       });
       const text=await response.text();

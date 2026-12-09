@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 import sys
 
-from thvv.consistency import VERSION
-from thvv.consistency.catalog import DEFAULTS, DEFAULT_PROFILE, PROFILES, PROTOCOLS, catalog, plan, signature
+from tvv.consistency import VERSION
+from tvv.consistency.catalog import DEFAULTS, DEFAULT_PROFILE, PROFILES, PROTOCOLS, catalog, plan, signature
 
 
 def metadata():

@@ -130,7 +130,7 @@ def build_prefix_cache_doc(nonce=None, target_tokens=3000):
     engines = ('vllm-paged', 'sglang-radix', 'trtllm-kv', 'mooncake-store', 'hybrid-prefill')
     policies = ('prefix-hash', 'tenant-sticky', 'block-64', 'block-128', 'ephemeral-ttl')
     lines = [
-        f'TokenHub Inference Architecture Reference Manual (Session Nonce: {run_nonce}, Target Tier: ~{int(target_tokens)} tokens).',
+        f'Token-Vendor-Verifier Inference Architecture Reference Manual (Session Nonce: {run_nonce}, Target Tier: ~{int(target_tokens)} tokens).',
         'Use this shared system handbook strictly as static context for short verification probes.',
     ]
     for idx in range(1, num_sections + 1):

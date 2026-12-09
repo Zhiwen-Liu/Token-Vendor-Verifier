@@ -75,7 +75,7 @@
 
 **暂不支持：Video-Holmes**。EvalScope 1.9.x 未内置该数据集（视频幻觉检测），如需接入需自定义 adapter 并提供数据集源。
 
-**已知限制（TokenHub 网关冒烟实测）**：
+**已知限制（网关冒烟实测）**：
 
 | 数据集 | 视频源 | 网关表现 |
 |--------|--------|----------|
@@ -83,9 +83,9 @@
 | `videomme_v2` | url（YouTube）→ ❌ 400；archive → ✅ 但下载 ~1.9G | 已默认切 archive，全量可跑但首跑下载慢 |
 | `msr_vtt` | 本地视频目录（`eval/datasets/msr_vtt/test_1k`，已入库 Git LFS） | ✅ 用 `--dataset_hub huggingface` + `--msr_vtt_video_dir` 可跑 |
 
-> 视频数据集的 `url` 源多为 YouTube/Google Drive，TokenHub 网关（`tokenhub.tencentmaas.com`）无法访问这些外部链接，返回 `400 400001`。优先用 `archive` 源（本地 MP4 → base64）或提供本地视频目录。
+> 视频数据集的 `url` 源多为 YouTube/Google Drive，聚合网关无法访问这些外部链接，返回 `400 400001`。优先用 `archive` 源（本地 MP4 → base64）或提供本地视频目录。
 >
-> **MSR-VTT 视频样本集已入库 Git LFS**（`thvv/eval/datasets/msr_vtt/`）：`test_1k/`（1000 个评测视频）+ `smoke/`（40 个冒烟视频，train_7k/train_9k 各 20），附 `test_1k.json` / `smoke.json` 清单（含 caption）。数据源默认是 ModelScope 的 `validation` 集（video_id 与本地 `test_1k` 不重叠），跑本地视频必须切 HF 源 `VLM2Vec/MSR-VTT`（`test_1k` 集，video_id 一一对应）。评分依赖 `pycocoevalcap`（CIDEr/BLEU/METEOR/ROUGE），见 `requirements.txt`。
+> **MSR-VTT 视频样本集已入库 Git LFS**（`tvv/eval/datasets/msr_vtt/`）：`test_1k/`（1000 个评测视频）+ `smoke/`（40 个冒烟视频，train_7k/train_9k 各 20），附 `test_1k.json` / `smoke.json` 清单（含 caption）。数据源默认是 ModelScope 的 `validation` 集（video_id 与本地 `test_1k` 不重叠），跑本地视频必须切 HF 源 `VLM2Vec/MSR-VTT`（`test_1k` 集，video_id 一一对应）。评分依赖 `pycocoevalcap`（CIDEr/BLEU/METEOR/ROUGE），见 `requirements.txt`。
 
 **使用示例：**
 

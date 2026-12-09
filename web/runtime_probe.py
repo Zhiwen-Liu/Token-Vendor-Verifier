@@ -13,7 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from web.diagnostics import failure_details
-from thvv.perf.scripts.setup_tokenizer import configure_downloads, resolve_tokenizer
+from tvv.perf.scripts.setup_tokenizer import configure_downloads, resolve_tokenizer
 
 
 class OfflineCacheMiss(BaseException):
@@ -36,9 +36,9 @@ def offline():
 
 
 def load_native():
-    location = ROOT / 'thvv/eval/scripts/run_eval.py'
+    location = ROOT / 'tvv/eval/scripts/run_eval.py'
     sys.path.insert(0, str(location.parent))
-    spec = importlib.util.spec_from_file_location('thvv_native_eval', location)
+    spec = importlib.util.spec_from_file_location('tvv_native_eval', location)
     native = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(native)
     return native
@@ -90,7 +90,7 @@ def _clear_invalid_caches(adapter, hint_paths=()):
     import shutil
 
     allowed_roots = [
-        (ROOT / 'thvv/eval/datasets').resolve(),
+        (ROOT / 'tvv/eval/datasets').resolve(),
     ]
     base_dir = getattr(adapter, 'dataset_dir', None) or getattr(adapter, 'local_path', None) or getattr(adapter, 'cache_dir', None)
     if base_dir:
@@ -127,7 +127,7 @@ def load_data(name, options, prepare=False):
         sys.argv += ['--limit', options['limit']]
     # Mirror engine.py: msr_vtt must use huggingface hub + local video dir
     if name == 'msr_vtt':
-        video_dir = ROOT / 'thvv/eval/datasets/msr_vtt/test_1k'
+        video_dir = ROOT / 'tvv/eval/datasets/msr_vtt/test_1k'
         if video_dir.is_dir():
             sys.argv += ['--dataset_hub', 'huggingface', '--msr_vtt_video_dir', str(video_dir)]
     args = native.parse_args()

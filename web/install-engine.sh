@@ -6,4 +6,4 @@ if [[ ! -x .venv-engine/bin/python ]]; then
     choose_python
     "$runtime" -m venv .venv-engine
 fi
-.venv-engine/bin/python -m pip install -r "${THVV_ENGINE_REQUIREMENTS:-web/engine-requirements.txt}"
+.venv-engine/bin/python -m pip install -r "${TVV_ENGINE_REQUIREMENTS:-web/engine-requirements.txt}"
