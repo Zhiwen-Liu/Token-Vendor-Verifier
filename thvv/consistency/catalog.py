@@ -13,7 +13,7 @@ DEFAULT_PROFILE = 'zhipu'
 PROFILES = {
     'zhipu': {
         'name': '智谱（GLM）',
-        'basis': '统一三大协议通用底座（Chat Completions 30 项 / Messages 21 项 / Responses 21 项，含多模态、输入 Token 加工探测与 <think> 透传）+ 智谱专属 6 项（request_id、do_sample、chunk_include_usage、thinking=disabled、clear_thinking，流式工具带 tool_stream=true）。',
+        'basis': '统一三大协议通用底座（Chat Completions 31 项 / Messages 22 项 / Responses 22 项，含多模态、输入 Token 与前缀缓存命中探测及 <think> 透传）+ 智谱专属 6 项（request_id、do_sample、chunk_include_usage、thinking=disabled、clear_thinking，流式工具带 tool_stream=true）。',
         'protocol_hints': {
             'openai': '官方基址：https://open.bigmodel.cn/api/paas/v4',
             'anthropic': '官方基址：https://open.bigmodel.cn/api/anthropic/v1',
@@ -22,7 +22,7 @@ PROFILES = {
     },
     'deepseek': {
         'name': 'DeepSeek',
-        'basis': '统一三大协议通用底座（30 / 21 / 21 项）+ DeepSeek 专属 2 项（prompt_cache_hit/miss_tokens 缓存字段与 thinking.type=disabled）。',
+        'basis': '统一三大协议通用底座（31 / 22 / 22 项）+ DeepSeek 专属 2 项（prompt_cache_hit/miss_tokens 缓存字段与 thinking.type=disabled）。',
         'protocol_hints': {
             'openai': '官方基址：https://api.deepseek.com/v1',
             'anthropic': '官方基址：https://api.deepseek.com/anthropic/v1',
@@ -40,7 +40,7 @@ PROFILES = {
     },
     'minimax': {
         'name': 'MiniMax',
-        'basis': '统一三大协议通用底座（30 / 21 / 21 项）+ MiniMax 专属 2 项（OpenAI reasoning_split=true 与 Anthropic output_config.effort=low）。',
+        'basis': '统一三大协议通用底座（31 / 22 / 22 项）+ MiniMax 专属 2 项（OpenAI reasoning_split=true 与 Anthropic output_config.effort=low）。',
         'protocol_hints': {
             'openai': '官方基址：https://api.minimaxi.com/v1',
             'anthropic': '官方基址：https://api.minimaxi.com/anthropic/v1',
@@ -306,6 +306,13 @@ def _input_token_probes(protocol, *, doc_prefix=''):
             doc_ref=f'{label} · 长上下文保真与输入 Token 对照',
             overrides={'stream': False, limit_key: 2048},
             rules={'anchors': ['ANCHOR-HEAD-719', 'ANCHOR-MID-482', 'ANCHOR-TAIL-905']},
+        ),
+        case(
+            'prefix_cache_probe', '前缀缓存命中初步探测（冷启动 + 2 次热读）',
+            '发送带本次随机标识的 ~2500 token 固定前缀（Anthropic 自动带 cache_control），连续 3 步（冷写 + 2 次不同尾问热读），观测各协议缓存命中 Token、命中率及多实例路由稳定性。',
+            'prefix_cache_probe', category='输入计费与加工', group='advanced', protocol=protocol, steps=3,
+            doc_ref=f'{label} · Prompt / KV 前缀缓存命中探测',
+            overrides={'stream': False, limit_key: 64},
         ),
         case(
             'input_token_image_cost', 'VLM 图片输入 Token 计费口径探测（2 步）',

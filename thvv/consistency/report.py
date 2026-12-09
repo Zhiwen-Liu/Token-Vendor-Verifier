@@ -107,6 +107,7 @@ SCENARIOS = {
     'input_token_baseline_slope': '分两步发送极短无 system 基线与固定 ~700 token 中英文本，拆解固定截距差与增量斜率，区分隐藏注入、分词器差异与计费倍率放大。',
     'input_token_tool_overhead': '分两步对比无 tools 与带固定 read_slot schema 的输入 Token 增量，识别将 tools 改写为冗长 Prompt 模板或静默丢弃 tools 的行为。',
     'input_token_context_fidelity': '发送含头/中/尾 3 个唯一锚点的 ~3000 token 固定文档，联合检验输入 Token 规模与三段锚点召回，区分静默截断与计费虚报。',
+    'prefix_cache_probe': '发送带本次随机标识的 ~2500 token 固定前缀（Anthropic 自动携带 cache_control），连续执行冷写 + 2 次不同尾问热读，初步探测前缀缓存命中率、字段上报与多副本路由稳定性。',
     'input_token_image_cost': '分两步对比纯文本与附加内置 256×256 PNG 的输入 Token 增量，识别图片计费口径差异或误将 Base64 当文本计费。',
     'think_tag_literal': '发送要求原样输出 A<think>B</think>C 的非流式请求，检查正文是否完整保留字面量，排查网关/解析器误劫持或剥离 <think> 标签。',
     'think_tag_literal_stream': '以 stream=true 要求原样输出 A<think>B</think>C，排查流式状态机误将正文中的 <think>B</think> 拆入思考流或吞掉前置文本。',
@@ -179,6 +180,7 @@ CHECK_NAMES = {
     'final_usage': '流式末尾用量块', 'cache_fields': '缓存用量字段（观测）', 'thinking_signature': '思考块与 signature', 'reasoning_item': '思考输出项（reasoning）',
     'input_token_stability': '重复请求输入 Token 稳定性', 'input_token_slope': '输入 Token 基线与增量斜率',
     'input_token_tool_overhead': '工具定义输入 Token 增量', 'input_token_image_cost': 'VLM 图片输入 Token 增量',
+    'prefix_cache_probe': '前缀缓存命中探测',
     'anchors': '长上下文头/中/尾锚点召回', 'long_input_tokens': '长上下文有效输入 Token',
     'think_tag_literal': '特殊标签 <think> 字面透传',
     'usage_position': '流式用量出现位置', 'max_tokens_cap': '输出 Token 上限约束',
@@ -250,6 +252,36 @@ def actual_text(check):
         delta = actual.get('delta')
         delta_s = f'{delta:+d}' if isinstance(delta, int) else str(delta)
         return f"纯文本 {base_v} → 带图 {with_i}（增量 {delta_s}）"
+    if field == 'prefix_cache_probe' and isinstance(actual, dict):
+        reported = bool(actual.get('reported'))
+        warm_hits = int(actual.get('warm_hits') or 0)
+        warm_total = int(actual.get('warm_total') or 2)
+        lats = actual.get('latencies_ms') or []
+        lat_str = '→'.join(f'{v}ms' for v in lats if v is not None)
+        if not reported:
+            base = '未上报缓存字段（不代表底层未缓存，可结合性能压测 TTFT 确认）'
+            return f'{base} · 耗时 {lat_str}' if lat_str else base
+        reads = actual.get('cached_tokens') or []
+        writes = actual.get('cache_write_tokens') or []
+        ins = actual.get('input_tokens') or []
+        in_ref = next((v for v in ins[1:] if isinstance(v, int)), ins[0] if ins else None)
+        parts = []
+        if warm_hits > 0:
+            max_c = int(actual.get('max_cached') or 0)
+            max_r = actual.get('max_hit_ratio')
+            pct = f'（{max_r * 100:.1f}%）' if isinstance(max_r, (int, float)) else ''
+            denom = f' / {in_ref}' if isinstance(in_ref, int) else ''
+            parts.append(f'命中 {warm_hits}/{warm_total} · 最高 {max_c}{denom}{pct}')
+        else:
+            parts.append(f'未命中 0/{warm_total}')
+        if writes and isinstance(writes[0], int) and writes[0] > 0:
+            parts.append(f'冷写 {writes[0]}')
+        if actual.get('field'):
+            parts.append(f"字段 {actual['field']}")
+        parts.append('各步命中 ' + str(['—' if r is None else r for r in reads]))
+        if lat_str:
+            parts.append(f'耗时 {lat_str}')
+        return ' · '.join(parts)
     if field == 'anchors' and isinstance(actual, dict) and 'hits' in actual:
         hits = actual['hits']
         return '；'.join(f"{k}:{'命中' if v else '缺失'}" for k, v in hits.items())
@@ -329,7 +361,7 @@ def side_summary(side):
 
 def observation(side):
     checks=side.get('checks',[])
-    primary=[c for c in checks if field_id(c['id']) in {'think_tag_literal','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','result','json','schema','tool_schema','text','tools','tool_name_128','tool_finish_chunk','thinking_signature','reasoning_item','final_usage','cache_fields','web_search_trace','web_search_links','no_tool_calls','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','image_order','request_id','usage_position'}]
+    primary=[c for c in checks if field_id(c['id']) in {'think_tag_literal','prefix_cache_probe','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','result','json','schema','tool_schema','text','tools','tool_name_128','tool_finish_chunk','thinking_signature','reasoning_item','final_usage','cache_fields','web_search_trace','web_search_links','no_tool_calls','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','image_order','request_id','usage_position'}]
     if primary:
         c=primary[-1]
         return check_name(c)+'：'+short(actual_text(c))

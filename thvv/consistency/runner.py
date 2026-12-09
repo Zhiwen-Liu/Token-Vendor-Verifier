@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import signal
 import sys
+import uuid
 
 from .catalog import plan, signature
 from .checks import compare, evaluate
@@ -59,7 +60,7 @@ async def execute(spec, url, key, output, reference=None, transport=None):
             cached = cache.get(cache_key)
             if cached:
                 row['evidence'] = cached['evidence']; row['reused_from'] = cached['id']
-            body = wire.request_body(spec, item)
+            body = wire.request_body(spec, item, nonce=uuid.uuid4().hex[:12])
             for step in range(0 if cached else item['steps']):
                 report['requests_sent'] += 1
                 persist()
@@ -125,7 +126,7 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
             row.update(evaluate(item['protocol'],item,row['evidence']))
             save(output/(item['id']+'.'+side+'.json'),row,keys)
             return
-        body = wire.request_body(side_spec, item)
+        body = wire.request_body(side_spec, item, nonce=uuid.uuid4().hex[:12])
         try:
             for step in range(item['steps']):
                 report['requests_sent'] += 1; persist()

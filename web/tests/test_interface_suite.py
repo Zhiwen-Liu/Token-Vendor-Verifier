@@ -22,18 +22,18 @@ def all_vendor_protocol_spec(profile=DEFAULT_PROFILE, protocol='openai'):
 def test_all_four_vendor_suites_pass_across_all_protocols(tmp_path):
     assert interface.readiness()['ready']
     matrix = [
-        ('zhipu', 'openai', 36, 45),
-        ('zhipu', 'anthropic', 21, 29),
-        ('zhipu', 'responses', 21, 28),
-        ('deepseek', 'openai', 32, 40),
-        ('deepseek', 'anthropic', 21, 29),
-        ('deepseek', 'responses', 21, 28),
-        ('kimi', 'openai', 45, 53),
-        ('kimi', 'anthropic', 21, 29),
-        ('kimi', 'responses', 21, 28),
-        ('minimax', 'openai', 31, 39),
-        ('minimax', 'anthropic', 22, 30),
-        ('minimax', 'responses', 21, 28),
+        ('zhipu', 'openai', 37, 48),
+        ('zhipu', 'anthropic', 22, 32),
+        ('zhipu', 'responses', 22, 31),
+        ('deepseek', 'openai', 33, 43),
+        ('deepseek', 'anthropic', 22, 32),
+        ('deepseek', 'responses', 22, 31),
+        ('kimi', 'openai', 46, 56),
+        ('kimi', 'anthropic', 22, 32),
+        ('kimi', 'responses', 22, 31),
+        ('minimax', 'openai', 32, 42),
+        ('minimax', 'anthropic', 23, 33),
+        ('minimax', 'responses', 22, 31),
     ]
     for profile, protocol, expected_cases, expected_requests in matrix:
         s = all_vendor_protocol_spec(profile, protocol)

@@ -4,7 +4,7 @@ import json
 from .wire import MARKER, NESTED_TOOL_SCHEMA, RESULTS, json_value
 
 MISSING = object()
-INPUT_TOKEN_PROBES = {'input_token_repeat', 'input_token_baseline_slope', 'input_token_tool_overhead', 'input_token_image_cost'}
+INPUT_TOKEN_PROBES = {'input_token_repeat', 'input_token_baseline_slope', 'input_token_tool_overhead', 'input_token_image_cost', 'prefix_cache_probe'}
 SEVERITY_RANK = {'A': 0, 'B': 1, 'C': 2}
 SEVERITY_LABELS = {
     'A': 'A 级 · 严重（影响使用）',
@@ -169,6 +169,10 @@ def classify_difference(key, left, right, *, reference_facts=None, result_facts=
     if (field.startswith('usage.') and isinstance(left_obs, dict) and left_obs.get('optional_in_stream')
             and isinstance(right_obs, dict) and right_obs.get('type') == 'missing'):
         return 'B'
+    if field == 'prefix_cache_probe':
+        a_hit = isinstance(left_obs, dict) and bool(left_obs.get('hit'))
+        b_hit = isinstance(right_obs, dict) and bool(right_obs.get('hit'))
+        return 'B' if (a_hit and not b_hit) else 'C'
     if field == 'input_token_stability':
         a_stable = isinstance(left_obs, dict) and bool(left_obs.get('stable'))
         b_stable = isinstance(right_obs, dict) and bool(right_obs.get('stable'))
@@ -224,10 +228,102 @@ def effective_input_tokens(protocol, usage):
     return v if type(v) is int and v >= 0 else None
 
 
+def extract_cache_usage(protocol, usage):
+    """Extract normalized prefix-cache read/write token counts across OpenAI/Responses/Anthropic."""
+    if not isinstance(usage, dict):
+        return {'read': None, 'write': None, 'field': None, 'reported': False}
+    if protocol == 'anthropic':
+        read_candidates = [
+            ('cache_read_input_tokens', ['cache_read_input_tokens']),
+            ('prompt_tokens_details.cached_tokens', ['prompt_tokens_details', 'cached_tokens']),
+        ]
+        write_candidates = [
+            ('cache_creation_input_tokens', ['cache_creation_input_tokens']),
+        ]
+    elif protocol == 'responses':
+        read_candidates = [
+            ('input_tokens_details.cached_tokens', ['input_tokens_details', 'cached_tokens']),
+            ('prompt_tokens_details.cached_tokens', ['prompt_tokens_details', 'cached_tokens']),
+            ('prompt_cache_hit_tokens', ['prompt_cache_hit_tokens']),
+            ('cache_read_input_tokens', ['cache_read_input_tokens']),
+        ]
+        write_candidates = [
+            ('cache_creation_input_tokens', ['cache_creation_input_tokens']),
+        ]
+    else:
+        read_candidates = [
+            ('prompt_tokens_details.cached_tokens', ['prompt_tokens_details', 'cached_tokens']),
+            ('prompt_cache_hit_tokens', ['prompt_cache_hit_tokens']),
+            ('cache_read_input_tokens', ['cache_read_input_tokens']),
+        ]
+        write_candidates = [
+            ('prompt_tokens_details.cache_write_tokens', ['prompt_tokens_details', 'cache_write_tokens']),
+            ('cache_creation_input_tokens', ['cache_creation_input_tokens']),
+        ]
+    read_val, read_field = None, None
+    for name, path in read_candidates:
+        v = at(usage, path)
+        if type(v) is int and v >= 0:
+            read_val, read_field = v, name
+            break
+    write_val, write_field = None, None
+    for name, path in write_candidates:
+        v = at(usage, path)
+        if type(v) is int and v >= 0:
+            write_val, write_field = v, name
+            break
+    return {
+        'read': read_val,
+        'write': write_val,
+        'field': read_field or write_field,
+        'reported': read_val is not None or write_val is not None,
+    }
+
+
+def _format_cache_probe_side(obs):
+    if not isinstance(obs, dict):
+        return '无观测数据'
+    reported = bool(obs.get('reported'))
+    warm_hits = int(obs.get('warm_hits') or 0)
+    warm_total = int(obs.get('warm_total') or 2)
+    if not reported:
+        return '未上报缓存字段'
+    if warm_hits <= 0:
+        return f'未命中 0/{warm_total}（缓存字段上报为 0）'
+    max_c = int(obs.get('max_cached') or 0)
+    max_r = obs.get('max_hit_ratio')
+    pct = f' / {max_r * 100:.1f}%' if isinstance(max_r, (int, float)) else ''
+    return f'命中 {warm_hits}/{warm_total}（最高 {max_c} tokens{pct}）'
+
+
 def _compare_fact(left_obs, right_obs):
     """Compare observed facts; supports tolerance-based diagnostics for input-token probes."""
     if isinstance(left_obs, dict) and isinstance(right_obs, dict) and left_obs.get('kind') == right_obs.get('kind'):
         kind = left_obs.get('kind')
+        if kind == 'prefix_cache_probe':
+            a_hit, b_hit = bool(left_obs.get('hit')), bool(right_obs.get('hit'))
+            a_rep, b_rep = bool(left_obs.get('reported')), bool(right_obs.get('reported'))
+            a_wh, b_wh = int(left_obs.get('warm_hits') or 0), int(right_obs.get('warm_hits') or 0)
+            a_ratio = float(left_obs.get('max_hit_ratio') or 0.0)
+            b_ratio = float(right_obs.get('max_hit_ratio') or 0.0)
+            a_desc, b_desc = _format_cache_probe_side(left_obs), _format_cache_probe_side(right_obs)
+            if a_hit and not b_hit:
+                if not b_rep:
+                    return False, f'平台 A 热请求命中前缀缓存（{a_desc}），平台 B 未上报任何缓存用量字段（不代表底层一定未缓存，建议核查字段透传并结合性能压测 TTFT 确认）'
+                return False, f'平台 A 热请求命中前缀缓存（{a_desc}），平台 B 热请求缓存命中均为 0（可能未开启前缀缓存、网关注入了动态内容或缺少前缀亲和路由）'
+            if not a_hit and b_hit:
+                return False, f'正向兼容：平台 A 未观测到前缀缓存命中（{a_desc}），平台 B 热请求成功命中缓存（{b_desc}），不阻断准入'
+            if a_hit and b_hit:
+                if a_wh == b_wh and abs(a_ratio - b_ratio) <= 0.25:
+                    return True, None
+                if a_wh > b_wh or (a_ratio - b_ratio) > 0.25:
+                    return False, f'双方均命中前缀缓存，但平台 B 命中稳定性或命中率偏低（A：{a_desc}；B：{b_desc}；可能与块对齐粒度或多副本路由亲和有关）'
+                return False, f'正向观测：双方均命中前缀缓存且平台 B 命中更稳定或命中率更高（A：{a_desc}；B：{b_desc}），不阻断准入'
+            if a_rep == b_rep:
+                return True, None
+            if b_rep and not a_rep:
+                return False, '正向观测：双方均未命中缓存，平台 B 额外上报了缓存用量字段（0），不阻断准入'
+            return False, '观测提示：双方均未命中缓存，平台 A 上报了缓存字段（0）而平台 B 未上报（不代表底层一定未缓存，可结合性能压测 TTFT 核验）'
         if kind == 'input_token_repeat':
             a_stable, b_stable = bool(left_obs.get('stable')), bool(right_obs.get('stable'))
             a_vals, b_vals = left_obs.get('values') or [], right_obs.get('values') or []
@@ -351,6 +447,7 @@ def evaluate(protocol, item, evidence):
     kind = item['kind']
     rules = item.get('rules') or {}
     input_tokens_series = []
+    cache_series = []
     for index, ev in enumerate(evidence):
         prefix = f'step{index + 1}.'
         status = ev['status']
@@ -441,6 +538,18 @@ def evaluate(protocol, item, evidence):
                   '（字段缺失）' if value is MISSING else value, usage_ok, fact=usage_fact)
         eff_in = effective_input_tokens(protocol, observed['usage'])
         input_tokens_series.append(eff_in)
+        if kind == 'prefix_cache_probe':
+            cu = extract_cache_usage(protocol, observed['usage'])
+            hit_ratio = round(cu['read'] / eff_in, 4) if (type(cu['read']) is int and type(eff_in) is int and eff_in > 0) else None
+            cache_series.append({
+                'input_tokens': eff_in,
+                'read': cu['read'],
+                'write': cu['write'],
+                'field': cu['field'],
+                'reported': cu['reported'],
+                'hit_ratio': hit_ratio,
+                'elapsed_ms': ev.get('elapsed_ms'),
+            })
 
         text = observed['text'].strip()
         if kind in INPUT_TOKEN_PROBES:
@@ -830,6 +939,33 @@ def evaluate(protocol, item, evidence):
               fact={'kind': 'tolerance_delta', 'base': t_text, 'with_feature': t_img, 'delta': delta,
                     'abs_tol': 20, 'rel_tol': 0.15, 'feature': '256×256 图片输入'},
               scope='对比纯文本与附加 256×256 PNG 的输入 Token 增量，识别图片计费口径差异或 Base64 误按文本计费')
+    elif kind == 'prefix_cache_probe' and len(cache_series) == expected_steps:
+        warm = cache_series[1:]
+        warm_reads = [s['read'] for s in warm]
+        warm_hits = sum(1 for r in warm_reads if type(r) is int and r > 0)
+        max_cached = max((r for r in warm_reads if type(r) is int), default=0)
+        max_ratio = max((s['hit_ratio'] for s in warm if s['hit_ratio'] is not None), default=0.0)
+        reported = any(s['reported'] for s in cache_series)
+        field_name = next((s['field'] for s in cache_series if s['field']), None)
+        probe_data = {
+            'kind': 'prefix_cache_probe',
+            'reported': reported,
+            'field': field_name,
+            'input_tokens': [s['input_tokens'] for s in cache_series],
+            'cached_tokens': [s['read'] for s in cache_series],
+            'cache_write_tokens': [s['write'] for s in cache_series],
+            'hit_ratios': [s['hit_ratio'] for s in cache_series],
+            'latencies_ms': [s['elapsed_ms'] for s in cache_series],
+            'warm_hits': warm_hits,
+            'warm_total': len(warm),
+            'hit': warm_hits > 0,
+            'max_cached': max_cached,
+            'max_hit_ratio': max_ratio,
+        }
+        check('prefix_cache_probe', '前缀缓存命中探测（冷启动 + 2 次热读）',
+              '观测热请求缓存命中与路由稳定性（A 命中而 B 未命中时记 B 级差异）',
+              probe_data, True, fact=probe_data,
+              scope='Step 1 冷写带随机标识的 ~2500 token 固定前缀，Step 2/3 同前缀不同尾问连续热读；对比缓存命中 Token、命中率及多副本稳定性')
     if expected_steps > 1:
         check('steps', '多步骤已完成', expected_steps, len(evidence), len(evidence) == expected_steps)
     passed = all(c['status'] == 'pass' for c in checks)

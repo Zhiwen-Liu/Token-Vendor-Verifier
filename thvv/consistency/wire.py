@@ -7,6 +7,7 @@ import re
 import struct
 import time
 from urllib.parse import urlsplit, urlunsplit
+import uuid
 import zlib
 
 import httpx
@@ -111,6 +112,39 @@ def _build_fidelity_payload():
 
 FIDELITY_PAYLOAD_TEXT = _build_fidelity_payload()
 
+PREFIX_CACHE_TURNS = (
+    'Cache probe turn 1: Confirm you received the handbook prefix by replying with the single token A1.',
+    'Cache probe turn 2: Confirm you received the handbook prefix by replying with the single token A2.',
+    'Cache probe turn 3: Confirm you received the handbook prefix by replying with the single token A3.',
+)
+
+
+def build_prefix_cache_doc(nonce=None):
+    """Build a ~2.5k-token static prefix with a per-run nonce so Step 1 is genuinely cold."""
+    run_nonce = nonce or uuid.uuid4().hex[:12]
+    clusters = ('cn-north-a', 'cn-east-b', 'ap-southeast-c', 'us-west-d', 'eu-central-e')
+    engines = ('vllm-paged', 'sglang-radix', 'trtllm-kv', 'mooncake-store', 'hybrid-prefill')
+    policies = ('prefix-hash', 'tenant-sticky', 'block-64', 'block-128', 'ephemeral-ttl')
+    lines = [
+        f'TokenHub Inference Architecture Reference Manual (Session Nonce: {run_nonce}).',
+        'Use this shared system handbook strictly as static context for short verification probes.',
+    ]
+    for idx in range(1, 57):
+        cl = clusters[(idx * 3) % len(clusters)]
+        eng = engines[(idx * 2 + 1) % len(engines)]
+        pol = policies[(idx * 5 + 2) % len(policies)]
+        blk = 64 if idx % 2 else 128
+        mem = 48 + (idx * 7) % 192
+        lines.append(
+            f'Section {idx:02d} [{cl}/{eng}]: Prefix KV-cache tiering policy={pol} block_size={blk} '
+            f'hbm_budget_gb={mem}. During prefill execution, deterministic chat templates and stable '
+            f'system prompt serialization allow radix-tree or hash-indexed KV blocks to be reused '
+            f'across consecutive turns without recomputing attention keys and values. '
+            f'第 {idx:02d} 节技术规范：推理网关在转发多轮或同前缀请求时，需保持系统提示词字节级稳定并启用前缀亲和调度，'
+            f'避免动态时间戳注入或无状态轮询导致缓存命中率骤降。'
+        )
+    return '\n'.join(lines)
+
 
 def _solid_png_b64(r, g, b, size=256):
     def chunk(kind, data):
@@ -161,7 +195,7 @@ def _text_part(protocol, text):
     return {'type': 'input_text' if protocol == 'responses' else 'text', 'text': text}
 
 
-def request_body(spec, item):
+def request_body(spec, item, *, nonce=None):
     protocol, kind = item['protocol'], item['kind']
     rules = item.get('rules') or {}
     text = 'Reply with the single word OK without punctuation or explanation.'
@@ -213,6 +247,8 @@ def request_body(spec, item):
         text = 'Reply with the single word OK. Do not call any tool.'
     elif kind == 'input_token_context_fidelity':
         text = FIDELITY_PAYLOAD_TEXT
+    elif kind == 'prefix_cache_probe':
+        text = PREFIX_CACHE_TURNS[0]
     elif kind in {'think_tag_literal', 'think_tag_literal_stream'}:
         text = 'Reply with exactly this line and nothing else: A<think>B</think>C'
 
@@ -224,6 +260,17 @@ def request_body(spec, item):
         system_text = [{'type': 'text', 'text': 'You are a helpful assistant. Follow formatting instructions strictly.',
                         'cache_control': {'type': 'ephemeral'}}]
         messages = [{'role': 'user', 'content': text}]
+    elif kind == 'prefix_cache_probe':
+        prefix_doc = build_prefix_cache_doc(nonce or 'canonical')
+        if protocol == 'anthropic':
+            system_text = [{'type': 'text', 'text': prefix_doc, 'cache_control': {'type': 'ephemeral'}}]
+            messages = [{'role': 'user', 'content': PREFIX_CACHE_TURNS[0]}]
+        elif protocol == 'responses':
+            system_text = prefix_doc
+            messages = [{'role': 'user', 'content': [{'type': 'input_text', 'text': PREFIX_CACHE_TURNS[0]}]}]
+        else:
+            system_text = prefix_doc
+            messages = [{'role': 'user', 'content': PREFIX_CACHE_TURNS[0]}]
     elif kind == 'history':
         messages = [
             {'role': 'user', 'content': 'Remember first code AX739516.'},
@@ -340,6 +387,17 @@ def _clean_assistant_message(native):
 def continuation(protocol, body, observed, kind=None):
     if kind == 'input_token_repeat':
         return deepcopy(body)
+    if kind == 'prefix_cache_probe':
+        result = deepcopy(body)
+        if protocol == 'responses':
+            cur = result['input'][-1]['content'][0]['text']
+            nxt = PREFIX_CACHE_TURNS[1] if cur == PREFIX_CACHE_TURNS[0] else PREFIX_CACHE_TURNS[2]
+            result['input'][-1]['content'][0]['text'] = nxt
+        else:
+            cur = result['messages'][-1]['content']
+            nxt = PREFIX_CACHE_TURNS[1] if cur == PREFIX_CACHE_TURNS[0] else PREFIX_CACHE_TURNS[2]
+            result['messages'][-1]['content'] = nxt
+        return result
     if kind == 'input_token_baseline_slope':
         result = deepcopy(body)
         key = 'input' if protocol == 'responses' else 'messages'
