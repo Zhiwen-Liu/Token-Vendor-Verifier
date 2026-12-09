@@ -194,9 +194,26 @@
     const detail=percent===null?(p.active?'等待框架更新进度':'未取得完成数量'):percent+'%';
     return '<div class="th-task-progress'+(compact?' th-progress-compact':'')+'" data-active="'+!!p.active+'"><div class="th-progress-heading"><strong>'+esc(label)+'</strong><span>'+esc(count?count+' · '+detail:detail)+'</span></div><progress max="100"'+(percent!==null?' value="'+percent+'"':!p.active?' value="0"':'')+' aria-label="'+esc(label)+'" aria-valuetext="'+esc(count||detail)+'"></progress>'+(compact?'':'<p class="th-note">已用 '+esc(duration(p.elapsed_seconds))+(p.active?' · 显示当前阶段进度，阶段切换时重新计数；没有完成数量时仅显示进行中。':'')+'</p>')+'</div>';
   }
+  function providerExtra(provider,objName,model){
+    const p=(provider||'').trim();
+    if(!p||p.toLowerCase()==='unknown')return '';
+    const hay=((objName||'')+' '+(model||'')).toLowerCase();
+    const norm=s=>s.toLowerCase().replace(/[\s_\-./:：（）()]+/g,'');
+    if(norm(hay).includes(norm(p)))return '';
+    const tokens=p.toLowerCase().split(/[\s_\-./:：（）()]+/).filter(Boolean);
+    if(tokens.length&&tokens.every(tok=>hay.includes(tok)))return '';
+    return p;
+  }
+  function taskModelLabel(t){
+    const mA=(t.spec?.model||'').trim(),mB=(t.spec?.target_b?.model||'').trim();
+    return t.target_b&&mB&&mB!==mA?mA+' ↔ '+mB:mA||'未命名模型';
+  }
+  function taskTargetSummary(t){
+    return t.target_b?(t.object.name+' ↔ '+t.target_b.name):t.object.name;
+  }
   function renderTaskAvailability(){
     const task=activeTask();q('#web-active-task').hidden=!task;
-    if(task){q('#web-active-task-name').textContent=task.object.name+' · '+task.spec.model+' · '+task.id.slice(0,8);q('#web-active-task-progress').innerHTML=taskProgressMarkup(task);}
+    if(task){q('#web-active-task-name').textContent=taskModelLabel(task)+' · '+taskTargetSummary(task)+' · '+task.id.slice(0,8);q('#web-active-task-progress').innerHTML=taskProgressMarkup(task);}
     environmentButtons();
   }
   function feedback(message,kind='success'){
@@ -380,10 +397,33 @@
     const countEl=q('#web-history-count');
     if(countEl)countEl.textContent=search?'显示 '+filtered.length+' / '+tabTasks.length+' 条':'共 '+tabTasks.length+' 条';
     const emptyMsg=search?'没有匹配的'+tabLabels[state.historyTab]+'任务。':'暂无'+tabLabels[state.historyTab]+'任务。';
+    const protoLabels={openai:'Chat',anthropic:'Messages',responses:'Responses'};
     q('#web-history-rows').innerHTML=filtered.length?filtered.map(t=>{
-        const dsNames=t.spec.mode==='consistency'?[t.spec.options.operation==='direct'?'双平台直接对比':t.spec.options.operation==='record'?'原厂参考采集':'与原厂对比',t.spec.case_ids.length+' 个用例',...(t.target_b?['B：'+t.target_b.name]:[])]:t.spec.mode==='eval'?t.spec.datasets.map(id=>{const d=datasets.find(d=>d.id===id);return d?d.name:id;}):[t.spec.options?.['perf-command']==='bench-all'?'全档位压测':(t.spec.options?.bucket||'')+'档压测'];
+        let dsNames=[];
+        if(t.spec.mode==='consistency'){
+          const op=t.spec.options?.operation;
+          dsNames.push(op==='direct'?'双平台对比':op==='record'?'原厂参考采集':'与原厂对比');
+          const protos=Array.isArray(t.spec.protocols)&&t.spec.protocols.length?t.spec.protocols:(t.spec.protocol?[t.spec.protocol]:[]);
+          protos.forEach(p=>dsNames.push(protoLabels[p]||p));
+          if(t.spec.case_ids?.length)dsNames.push(t.spec.case_ids.length+' 个用例');
+        }else if(t.spec.mode==='eval'){
+          dsNames=t.spec.datasets.map(id=>{const d=datasets.find(d=>d.id===id);return d?d.name:id;});
+        }else{
+          const opts=t.spec.options||{};
+          if(opts['perf-command']==='bench-all'){
+            const bs=(opts.buckets||'').trim().split(/\s+/).filter(Boolean);
+            dsNames.push(bs.length?'多档压测':'全档位压测');
+            if(bs.length>0&&bs.length<=4)bs.forEach(b=>dsNames.push(b));
+            else if(bs.length>4)dsNames.push(bs[0]+'~'+bs[bs.length-1]+' · '+bs.length+' 档');
+            else dsNames.push('默认 8 档');
+            if(opts.ladder)dsNames.push('并发 '+opts.ladder.trim().replace(/\s+/g,'/'));
+          }else{
+            dsNames.push((opts.bucket||'单')+' 档压测');
+            if(opts.parallel)dsNames.push('并发 '+opts.parallel);
+            if(opts.number)dsNames.push(opts.number+' 请求');
+          }
+        }
         const dsTags=dsNames.map(n=>'<span class="th-dataset-tag">'+esc(n)+'</span>').join('');
-        const typeName=t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='perf'?'性能压测':'效果评测';
         const displayStatus=t.paused?'已暂停':(statusNames[t.status]||t.status);
         const statusKey=t.paused?'paused':t.status;
         const statusBadge='<span class="th-task-badge" data-status="'+esc(statusKey)+'">'+esc(displayStatus)+'</span>';
@@ -396,8 +436,17 @@
         const importBtn=t.spec.mode!=='consistency'&&t.status==='succeeded'?'<button type="button" class="th-task-action" data-import-task="'+t.id+'">刷入基线</button>':'';
         const stopBtn=isActive?'<button type="button" class="th-task-action th-task-delete" data-stop-task="'+t.id+'">终止</button>':'';
         const deleteBtn='<button type="button" class="th-task-action th-task-delete" data-delete-task="'+t.id+'"'+(isActive?' disabled':'')+'>删除</button>';
-        const provider=t.spec.mode==='consistency'?'<small class="th-note" style="display:block">供应商：'+esc(t.spec.options['provider-name']||'unknown')+'</small>':'';
-        return '<tr><td><strong>'+esc(t.object.name)+'</strong><small class="th-note" style="display:block">'+esc(t.spec.model)+' · '+esc(t.id.slice(0,8))+'</small>'+provider+'</td><td><span class="th-small">'+esc(typeName)+'</span><div class="th-dataset-tags">'+dsTags+'</div></td><td>'+statusBadge+progress+'</td><td><small class="th-note">'+esc(displayDate(t.created))+(t.finished?'<br>'+esc(displayDate(t.finished)):'')+'</small></td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-view-task="'+t.id+'">查看</button><button type="button" class="th-task-action" data-replay-task="'+t.id+'">重放</button>'+continueBtn+retryFailedBtn+importBtn+pauseBtn+resumeBtn+stopBtn+deleteBtn+'</div></td></tr>';
+        const extraA=providerExtra(t.spec.options?.['provider-name'],t.object?.name,t.spec?.model);
+        const sideLabel=(name,extra)=>esc(name)+(extra?'<span class="th-small">（'+esc(extra)+'）</span>':'');
+        let targetLine='';
+        if(t.target_b){
+          const extraB=providerExtra(t.spec.target_b?.provider_name,t.target_b?.name,t.spec.target_b?.model||t.spec?.model);
+          targetLine='<div class="th-task-pair"><span class="th-side-tag is-a">A</span><span>'+sideLabel(t.object.name,extraA)+'</span><span class="th-task-vs">↔</span><span class="th-side-tag is-b">B</span><span>'+sideLabel(t.target_b.name,extraB)+'</span></div>';
+        }else{
+          targetLine='<div class="th-task-pair"><span class="th-side-tag is-obj">对象</span><span>'+sideLabel(t.object.name,extraA)+'</span></div>';
+        }
+        const taskCell='<div class="th-task-head"><strong class="th-task-model">'+esc(taskModelLabel(t))+'</strong><span class="th-task-id">#'+esc(t.id.slice(0,8))+'</span></div>'+targetLine;
+        return '<tr><td>'+taskCell+'</td><td><div class="th-dataset-tags" style="margin-top:0">'+dsTags+'</div></td><td>'+statusBadge+progress+'</td><td><small class="th-note">'+esc(displayDate(t.created))+(t.finished?'<br>'+esc(displayDate(t.finished)):'')+'</small></td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-view-task="'+t.id+'">查看</button><button type="button" class="th-task-action" data-replay-task="'+t.id+'">重放</button>'+continueBtn+retryFailedBtn+importBtn+pauseBtn+resumeBtn+stopBtn+deleteBtn+'</div></td></tr>';
       }).join(''):'<tr><td colspan="5">'+esc(emptyMsg)+'</td></tr>';
   }
   async function loadTasks(){
@@ -634,8 +683,9 @@
   }
   function renderTask(){
     const t=currentTask;if(!t)return;
-    q('#web-task-title').textContent=t.target_b?t.object.name+' ↔ '+t.target_b.name+' · 接口一致性':t.object.name+' · '+t.spec.model+' · '+(t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测');
-    q('#web-task-meta').textContent=t.object.name+' · '+t.id.slice(0,8)+' · 创建于 '+displayDate(t.created)+(t.finished?' · 结束于 '+displayDate(t.finished):'');
+    const modeLabel=t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测';
+    q('#web-task-title').textContent=taskModelLabel(t)+' · '+taskTargetSummary(t)+' · '+modeLabel;
+    q('#web-task-meta').textContent='#'+t.id.slice(0,8)+' · '+(t.target_b?'A '+t.object.name+' / B '+t.target_b.name:'对象 '+t.object.name)+' · 创建于 '+displayDate(t.created)+(t.finished?' · 结束于 '+displayDate(t.finished):'');
     q('#web-task-status').textContent=t.paused?'已暂停':(statusNames[t.status]||t.status);q('#web-task-error').hidden=!t.error;q('#web-task-error').textContent=t.error||'';
     const stopEl=q('#web-task-stop');if(stopEl)stopEl.remove();
     const pauseEl=q('#web-task-pause');if(pauseEl)pauseEl.remove();
