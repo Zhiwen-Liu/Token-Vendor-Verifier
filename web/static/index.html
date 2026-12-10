@@ -137,6 +137,7 @@
           <label class="th-field th-wide"><span id="th-model-label">模型名称</span><input type="text" id="th-model" data-native="MODEL_NAME" placeholder="填写本次要测试的模型名" autocomplete="off"></label>
           <label class="th-field" id="th-protocol-field">接口协议<div class="th-dropdown" id="th-protocol-wrap"><button type="button" class="th-dropdown-btn" id="th-protocol-btn" data-placeholder>沿用框架默认</button><div class="th-dropdown-menu" id="th-protocol-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="" aria-selected="true">沿用框架默认</button><button type="button" class="th-dropdown-item" data-dropdown-value="openai">OpenAI 兼容</button><button type="button" class="th-dropdown-item" data-dropdown-value="anthropic">Anthropic 原生</button></div></div><input type="hidden" id="th-protocol" data-native="PROTOCOL" value=""></label>
           <label class="th-field" id="th-provider-field"><span id="th-provider-label">供应商名称</span><input type="text" id="th-provider-name" data-native="PROVIDER" placeholder="留空默认 unknown"></label>
+          <label class="th-field" id="th-channel-field">指定渠道（可选）<input type="text" id="th-channel" placeholder="留空不指定；如 12" autocomplete="off"></label>
         </div>
         </section>
         <section id="interface-target-b-card" class="th-target-card" aria-labelledby="interface-target-b-heading" hidden>
@@ -148,6 +149,7 @@
           <div class="th-fields th-target-fields" style="margin-top:12px">
             <label class="th-field">模型名称<input id="interface-model-b" type="text" placeholder="填写平台 B 的模型名，可与 A 不同" autocomplete="off"><small class="th-default">无内置默认模型，需填写或使用已配置的模型名。</small></label>
             <label class="th-field">供应商名称<input id="interface-provider-b" type="text" placeholder="留空默认 unknown"><small class="th-default">用于标记任务和报告；留空默认 unknown，不影响请求路由。</small></label>
+            <label class="th-field">指定渠道（可选）<input id="interface-channel-b" type="text" placeholder="留空不指定；如 12" autocomplete="off"><small class="th-default">留空不指定；填写后请求时在平台 B 密钥后追加 -渠道号，仅填写时生效。</small></label>
           </div>
         </section>
         </div>

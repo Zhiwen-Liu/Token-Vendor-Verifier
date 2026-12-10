@@ -549,7 +549,9 @@ def render(directory, task):
     for side,label in [('a','基准'),('b','对比')] if paired else [('a','平台')]:
         t=targets.get(side,{})
         obj_name=t.get('name') or t.get('object_name') or ''
-        parts.append('<div class="target-compact"><span class="letter '+side+'">'+side.upper()+'</span><div class="target-info"><div class="target-main"><strong>'+esc(t.get('provider_name') or 'unknown')+'</strong><span class="target-model">'+esc(t.get('model',''))+'</span><span class="target-role">'+label+'</span></div><div class="target-sub">'+(esc(obj_name)+' · ' if obj_name else '')+'<span class="endpoint">'+esc(t.get('url',''))+'</span></div></div></div>')
+        ch=t.get('channel') or ((spec.get('options') or {}).get('channel') if side=='a' else (spec.get('target_b') or {}).get('channel')) or ''
+        ch_tag=('<span class="target-role">渠道 '+esc(ch)+'</span>') if ch else ''
+        parts.append('<div class="target-compact"><span class="letter '+side+'">'+side.upper()+'</span><div class="target-info"><div class="target-main"><strong>'+esc(t.get('provider_name') or 'unknown')+'</strong><span class="target-model">'+esc(t.get('model',''))+'</span>'+ch_tag+'<span class="target-role">'+label+'</span></div><div class="target-sub">'+(esc(obj_name)+' · ' if obj_name else '')+'<span class="endpoint">'+esc(t.get('url',''))+'</span></div></div></div>')
     parts.append('</div>')
     parts.append('<div class="hero-metrics"><div class="kpi-bar">')
     for label,n,kind in stats:

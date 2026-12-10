@@ -909,11 +909,20 @@ def selected_ids(data):
                              for id in data.get('case_ids', [])))
 
 
+def _normalize_channel(raw, label='渠道号'):
+    ch = str(raw or '').strip().lstrip('-')
+    if not ch:
+        return ''
+    if len(ch) > 128 or not re.fullmatch(r'[0-9A-Za-z_.:-]+', ch):
+        raise ValueError(f'{label}仅支持字母、数字及 - _ . : 字符（最多 128 位）')
+    return ch
+
+
 def normalize(data):
     options = data.get('options', {})
     if 'output-tokens' in options:
         raise ValueError('输出上限已由各用例定义，请移除全局 output-tokens 参数')
-    if set(options) - {'operation', 'profile', 'reference', 'timeout', 'provider-name'}:
+    if set(options) - {'operation', 'profile', 'reference', 'timeout', 'provider-name', 'channel'}:
         raise ValueError('包含未支持的接口测试参数')
     operation = options.get('operation', 'direct')
     profile = options.get('profile', DEFAULT_PROFILE)
@@ -928,6 +937,9 @@ def normalize(data):
     if not re.fullmatch(r'[\w.-]+', provider):
         raise ValueError('供应商名称仅支持文字、数字、点、连字符和下划线')
     normalized['provider-name'] = provider
+    channel = _normalize_channel(options.get('channel'), '渠道号')
+    if channel:
+        normalized['channel'] = channel
     for key, default, high in [('timeout', DEFAULTS['timeout'], 900)]:
         raw = str(options.get(key, default))
         if not raw.isdigit() or not 1 <= int(raw) <= high:
@@ -950,6 +962,9 @@ def normalize(data):
         if not re.fullmatch(r'[\w.-]+', second_provider):
             raise ValueError('平台 B 供应商名称仅支持文字、数字、点、连字符和下划线')
         target_b = dict(object_id=second['object_id'], model=second_model, provider_name=second_provider)
+        second_channel = _normalize_channel(second.get('channel'), '平台 B 渠道号')
+        if second_channel:
+            target_b['channel'] = second_channel
     protocols = [p for p in PROTOCOLS if any(available[id]['protocol'] == p for id in ids)]
     result = dict(mode='consistency', object_id=data.get('object_id', ''), model=model, protocols=protocols,
                   datasets=[], all=False, case_ids=ids, options=normalized, rules_version=VERSION)

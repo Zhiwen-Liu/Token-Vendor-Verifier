@@ -161,6 +161,26 @@ def readiness():
     return {'ready': engine_python().exists() and (engine_python().parent / 'evalscope').is_file(), 'python': str(engine_python())}
 
 
+def normalize_channel(value):
+    """Normalize optional manual channel ID; leading '-' is accepted and stripped."""
+    ch = str(value or '').strip().lstrip('-')
+    if not ch:
+        return ''
+    if len(ch) > 128 or not re.fullmatch(r'[0-9A-Za-z_.:-]+', ch):
+        raise ValueError('渠道号仅支持字母、数字及 - _ . : 字符（最多 128 位）')
+    return ch
+
+
+def apply_channel(api_key, channel):
+    """Append '-<channel>' to api_key only when channel is explicitly provided."""
+    ch = normalize_channel(channel)
+    if not ch:
+        return api_key or ''
+    if not api_key:
+        raise ValueError('当前测试对象未保存 API 密钥，无法通过密钥追加渠道号')
+    return f'{api_key}-{ch}'
+
+
 def normalize_spec(data):
     if data['mode'] == 'consistency':
         from tvv.consistency.catalog import normalize
@@ -173,9 +193,15 @@ def normalize_spec(data):
         raise ValueError('请填写有效模型名称')
     result['model'] = model
     options = {k: str(v).strip() for k, v in data.get('options', {}).items() if v is not None and str(v).strip()}
-    allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', *PERF_ENV, *EVAL_FLAGS, *('n-' + b for b in BUCKETS)}
+    allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', 'channel', *PERF_ENV, *EVAL_FLAGS, *('n-' + b for b in BUCKETS)}
     if options.keys() - allowed:
         raise ValueError('包含未支持的测试参数')
+    if 'channel' in options:
+        ch = normalize_channel(options['channel'])
+        if ch:
+            options['channel'] = ch
+        else:
+            options.pop('channel', None)
     for key in ['number', 'parallel', 'limit', 'repeats', 'batch', 'timeout', 'warmup', 'warmup-max-tokens', 'cooldown', *('n-' + b for b in BUCKETS)]:
         if key in options:
             if not options[key].isdigit() or int(options[key]) < (0 if key in ('warmup', 'warmup-max-tokens', 'cooldown') else 1):
@@ -221,7 +247,7 @@ def normalize_spec(data):
             raise ValueError('请选择框架支持的数据集')
         if 'swe_bench_pro' in chosen and 'sandbox' not in options:
             raise ValueError('SWE-Bench Pro 需要 Sandbox 配置')
-        options = {k: v for k, v in options.items() if k in ({'provider-name'} | set(EVAL_FLAGS))}
+        options = {k: v for k, v in options.items() if k in ({'provider-name', 'channel'} | set(EVAL_FLAGS))}
     else:
         command = options.get('perf-command', 'bench')
         if command not in ('bench', 'bench-all'):
@@ -236,7 +262,7 @@ def normalize_spec(data):
             bad_ladder = [v for v in options['ladder'].split() if not v.isdigit() or int(v) < 1]
             if bad_ladder:
                 raise ValueError(f"并发梯度含无效数值：{'、'.join(bad_ladder)}（应为空格或逗号分隔的正整数）")
-        perf_allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', *PERF_ENV, *('n-' + b for b in BUCKETS)}
+        perf_allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', 'channel', *PERF_ENV, *('n-' + b for b in BUCKETS)}
         options = {k: v for k, v in options.items() if k in perf_allowed}
     result.update(options=options, datasets=chosen, all=bool(data.get('all')))
     return result
@@ -261,8 +287,9 @@ def prepare_run(task, workspace, secrets):
         env = dict(os.environ)
         env.pop('PYTHONHOME', None)
         env['PYTHONPATH'] = str(ROOT)
-        env['TVV_INTERFACE_KEY'] = secrets.get('api_key', '')
-        env['TVV_INTERFACE_KEY_B'] = secrets.get('api_key_b', '')
+        spec = task['spec']
+        env['TVV_INTERFACE_KEY'] = apply_channel(secrets.get('api_key', ''), spec.get('options', {}).get('channel'))
+        env['TVV_INTERFACE_KEY_B'] = apply_channel(secrets.get('api_key_b', ''), (spec.get('target_b') or {}).get('channel'))
         env['PYTHONUNBUFFERED'] = '1'
         return [sys.executable, '-m', 'tvv.consistency.runner', str(dest)], env
     if workspace.is_symlink():
@@ -286,7 +313,8 @@ def prepare_run(task, workspace, secrets):
     env = engine_env()
     spec, obj = task['spec'], task['object']
     resolved_api_url = task.get('resolved_url') or endpoint(protocol_base_url(obj, spec['protocol']), spec['protocol'])
-    env.update(API_URL=resolved_api_url, MODEL_NAME=spec['model'], API_KEY=secrets.get('api_key', ''), PROTOCOL=spec['protocol'])
+    effective_key = apply_channel(secrets.get('api_key', ''), spec.get('options', {}).get('channel'))
+    env.update(API_URL=resolved_api_url, MODEL_NAME=spec['model'], API_KEY=effective_key, PROTOCOL=spec['protocol'])
     opts = spec['options']
     if spec['mode'] == 'eval':
         env['API_URL'] = obj['url']

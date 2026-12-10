@@ -498,3 +498,115 @@ def test_logs_endpoint_and_environment_snapshot_format_progress(tmp_path):
     assert '\x1b' not in snap['log']
     assert snap['log'].count('Downloading LFS objects:') == 1 and '100% (5/5)' in snap['log']
     assert snap['groups']['data']['log'] == snap['log']
+
+
+def test_manual_channel_key_suffix_and_validation(tmp_path):
+    from web.engine import apply_channel, normalize_channel, normalize_spec, prepare_run
+    from web.app import _redact_secrets, redact
+
+    assert normalize_channel('') == ''
+    assert normalize_channel('  ') == ''
+    assert normalize_channel('---') == ''
+    assert normalize_channel('12') == '12'
+    assert normalize_channel('-12') == '12'
+    assert normalize_channel('cn_node:01-a') == 'cn_node:01-a'
+
+    assert apply_channel('sk-base', '') == 'sk-base'
+    assert apply_channel('sk-base', None) == 'sk-base'
+    assert apply_channel('sk-base', '12') == 'sk-base-12'
+    assert apply_channel('sk-base', '-12') == 'sk-base-12'
+    assert apply_channel('', '') == ''
+
+    with pytest.raises(ValueError):
+        normalize_channel('12 34')
+    with pytest.raises(ValueError):
+        normalize_channel('12/bad')
+    with pytest.raises(ValueError):
+        apply_channel('', '12')
+
+    # Perf spec & prepare_run: optional channel only takes effect when filled
+    spec_plain = normalize_spec({
+        'object_id': 'obj-1', 'model': 'GLM-5.4', 'mode': 'perf', 'protocol': 'openai',
+        'datasets': [], 'all': False, 'options': {'perf-command': 'bench', 'bucket': '1k'},
+    })
+    assert 'channel' not in spec_plain['options']
+    _, env_plain = prepare_run({'spec': spec_plain, 'object': {'url': 'https://v.example/v1'}}, tmp_path / 'w1', {'api_key': 'sk-base'})
+    assert env_plain['API_KEY'] == 'sk-base'
+
+    spec_ch = normalize_spec({
+        'object_id': 'obj-1', 'model': 'GLM-5.4', 'mode': 'perf', 'protocol': 'openai',
+        'datasets': [], 'all': False, 'options': {'perf-command': 'bench', 'bucket': '1k', 'channel': '-42'},
+    })
+    assert spec_ch['options']['channel'] == '42'
+    _, env_ch = prepare_run({'spec': spec_ch, 'object': {'url': 'https://v.example/v1'}}, tmp_path / 'w2', {'api_key': 'sk-base'})
+    assert env_ch['API_KEY'] == 'sk-base-42'
+
+    # Consistency spec & prepare_run: independent optional channel for A and B
+    spec_pair = normalize_spec({
+        'object_id': 'obj-a', 'model': 'GLM-5.4', 'mode': 'consistency', 'protocol': 'openai',
+        'case_ids': ['openai__basic_chat'],
+        'options': {'operation': 'direct', 'profile': 'zhipu', 'provider-name': 'a', 'channel': '11'},
+        'target_b': {'object_id': 'obj-b', 'model': 'GLM-5.4', 'provider_name': 'b', 'channel': '-22'},
+    })
+    assert spec_pair['options']['channel'] == '11'
+    assert spec_pair['target_b']['channel'] == '22'
+    _, env_pair = prepare_run(
+        {'spec': spec_pair, 'object': {'url': 'https://a.example/v1'}, 'target_b': {'url': 'https://b.example/v1'}},
+        tmp_path / 'w3', {'api_key': 'sk-alpha-key', 'api_key_b': 'sk-beta-key'},
+    )
+    assert env_pair['TVV_INTERFACE_KEY'] == 'sk-alpha-key-11'
+    assert env_pair['TVV_INTERFACE_KEY_B'] == 'sk-beta-key-22'
+
+    # Redaction strips full key+channel cleanly (never leaves '-11' or raw key)
+    rs = _redact_secrets({'spec': spec_pair, 'secrets': {'api_key': 'sk-alpha-key', 'api_key_b': 'sk-beta-key'}})
+    cleaned = redact('A=Bearer sk-alpha-key-11 B=Bearer sk-beta-key-22 base=sk-alpha-key', rs)
+    assert 'sk-alpha-key' not in cleaned and 'sk-beta-key' not in cleaned
+    assert '[REDACTED]-11' not in cleaned and '[REDACTED]-22' not in cleaned
+
+
+def test_manual_channel_connectivity_and_replay_no_double_append(tmp_path, monkeypatch):
+    from web import connectivity as conn_mod
+
+    seen_keys = []
+
+    def fake_check(url, model, protocol, key):
+        seen_keys.append(key)
+        return {'ready': True, 'status': 200, 'url': url + '/chat/completions', 'message': 'ok'}
+
+    monkeypatch.setattr(conn_mod, 'check', fake_check)
+    app = create_app(tmp_path, run_jobs=False)
+    with TestClient(app, headers=HEADERS) as client:
+        obj = client.post('/api/objects', json={
+            'name': 'kerapi', 'url': 'https://kerapi.example/v1', 'api_key': 'sk-origin-secret',
+        }).json()
+
+        # Connectivity without channel -> base key
+        r1 = client.post('/api/connectivity', json={'object_id': obj['id'], 'model': 'GLM-5.3-Flash', 'protocol': 'openai'})
+        assert r1.status_code == 200 and seen_keys[-1] == 'sk-origin-secret'
+
+        # Connectivity with channel -> base key + '-18'
+        r2 = client.post('/api/connectivity', json={'object_id': obj['id'], 'model': 'GLM-5.3-Flash', 'protocol': 'openai', 'channel': '18'})
+        assert r2.status_code == 200 and seen_keys[-1] == 'sk-origin-secret-18'
+
+        # Create a historical task with channel='18' and base secret stored cleanly
+        tid = 'chreplay00001234567890abcdef'
+        app.state.store.execute(
+            'INSERT INTO tasks(id,payload,secrets,status,created) VALUES(?,?,?,?,?)',
+            (tid, json.dumps({
+                'spec': {
+                    'object_id': obj['id'], 'model': 'GLM-5.3-Flash', 'mode': 'perf', 'protocol': 'openai',
+                    'datasets': [], 'all': False,
+                    'options': {'perf-command': 'bench', 'bucket': '1k', 'channel': '18'},
+                },
+                'object': {'id': obj['id'], 'name': 'kerapi', 'url': 'https://kerapi.example/v1'},
+                'framework_commit': '6e7a150',
+            }), app.state.store.encrypt({'api_key': 'sk-origin-secret'}), 'succeeded', '2026-12-10T12:00:00+00:00'),
+        )
+
+        # Replay connectivity switching channel 18 -> 25 must NOT double-append
+        r3 = client.post('/api/connectivity', json={'object_id': obj['id'], 'replay_id': tid, 'model': 'GLM-5.3-Flash', 'protocol': 'openai', 'channel': '25'})
+        assert r3.status_code == 200 and seen_keys[-1] == 'sk-origin-secret-25'
+
+        # Replay connectivity clearing channel -> back to raw base key
+        r4 = client.post('/api/connectivity', json={'object_id': obj['id'], 'replay_id': tid, 'model': 'GLM-5.3-Flash', 'protocol': 'openai', 'channel': ''})
+        assert r4.status_code == 200 and seen_keys[-1] == 'sk-origin-secret'

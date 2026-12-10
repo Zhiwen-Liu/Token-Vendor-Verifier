@@ -98,7 +98,7 @@ _OPT_LABELS = {
     'success': '成功率早停阈值（%）', 'warmup': '预热请求数', 'warmup-max-tokens': '预热 max_tokens',
     'admission-model': '准入判定模型', 'admission-ratio': '分桶准入比例', 'tokenizer': 'Tokenizer',
     'limit': '每数据集题数上限', 'repeats': '重复次数', 'batch': '同时评测题数',
-    'provider-name': '供应商名称', 'judge-model': '裁判模型', 'judge-url': '裁判基础地址',
+    'provider-name': '供应商名称', 'channel': '指定渠道', 'judge-model': '裁判模型', 'judge-url': '裁判基础地址',
     'sandbox': 'Sandbox 配置', 'timeout': '超时（秒）',
 }
 
@@ -279,6 +279,7 @@ def render_eval_report(task: dict, eval_results: list[dict], baseline_rows: list
         f'<div class="meta-bar">'
         f'<div><span>模型</span><strong>{_esc(model)}</strong></div>'
         f'<div><span>测试对象</span><strong>{_esc(obj.get("name") or provider or "—")}</strong></div>'
+        + (f'<div><span>指定渠道</span><code>{_esc((spec.get("options") or {}).get("channel"))}</code></div>' if (spec.get('options') or {}).get('channel') else '') +
         f'<div><span>接口地址</span><code>{_esc(obj.get("url") or "—")}</code></div>'
         f'</div>'
         f'<div class="kpi-grid">{kpi_html}</div>'
@@ -417,6 +418,7 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
         f'<div class="meta-bar">'
         f'<div><span>模型</span><strong>{_esc(model)}</strong></div>'
         f'<div><span>测试对象</span><strong>{_esc(obj.get("name") or "—")}</strong></div>'
+        + (f'<div><span>指定渠道</span><code>{_esc((spec.get("options") or {}).get("channel"))}</code></div>' if (spec.get('options') or {}).get('channel') else '') +
         f'<div><span>接口地址</span><code>{_esc(obj.get("url") or "—")}</code></div>'
         f'</div>'
         f'<div class="kpi-grid">{kpi_html}</div>'

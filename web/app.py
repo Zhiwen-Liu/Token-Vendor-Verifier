@@ -313,6 +313,7 @@ class ComparisonTargetInput(BaseModel):
     object_id: str = ''
     model: str = Field(min_length=1, max_length=300)
     provider_name: str = ''
+    channel: str = Field(default='', max_length=128)
 
 
 class TaskInput(BaseModel):
@@ -336,6 +337,7 @@ class ConnectionCheckInput(BaseModel):
     model: str = Field(min_length=1, max_length=300)
     protocol: Literal['openai', 'anthropic', 'responses'] = 'openai'
     side: Literal['a', 'b'] = 'a'
+    channel: str = Field(default='', max_length=128)
 
 
 class InterfacePlanInput(TaskInput):
@@ -515,6 +517,24 @@ class Store:
             return snap
 
 
+def _redact_secrets(task):
+    secrets = dict(task.get('secrets') or {})
+    spec = task.get('spec') or {}
+    ch_a = (spec.get('options') or {}).get('channel')
+    if ch_a and secrets.get('api_key'):
+        try:
+            secrets['api_key_effective'] = engine.apply_channel(secrets['api_key'], ch_a)
+        except ValueError:
+            pass
+    ch_b = (spec.get('target_b') or {}).get('channel')
+    if ch_b and secrets.get('api_key_b'):
+        try:
+            secrets['api_key_b_effective'] = engine.apply_channel(secrets['api_key_b'], ch_b)
+        except ValueError:
+            pass
+    return secrets
+
+
 def redact(text, secrets):
     text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', text)
     text = re.sub(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)', '', text)
@@ -603,7 +623,7 @@ class Runner:
             folder = self.store.directory / 'tasks' / row['id']
             if (folder / 'work').exists():
                 try:
-                    publish_artifacts(folder / 'work', folder / 'artifacts', task['secrets'])
+                    publish_artifacts(folder / 'work', folder / 'artifacts', _redact_secrets(task))
                 except Exception:
                     pass
         self.store.execute("UPDATE tasks SET status='interrupted',finished=?,error=? WHERE status='running'", (now(), "服务重启，原任务已中断；已采集证据保留，请在历史任务查看可用的恢复操作"))
@@ -659,6 +679,7 @@ class Runner:
         is_resume = workspace.exists() and (workspace / 'eval').exists()
         folder.mkdir(parents=True, exist_ok=True)
         status, error, code = 'failed', '', None
+        redact_secrets = _redact_secrets(task)
         try:
             cmd, env = engine.prepare_run(task, workspace, task['secrets'])
             if is_resume and task['spec']['mode'] == 'eval':
@@ -692,10 +713,10 @@ class Runner:
                         return
                     self.process = subprocess.Popen(cmd, cwd=workspace, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True)
                 for line in self.process.stdout:
-                    log.write(redact(line, task['secrets']))
+                    log.write(redact(line, redact_secrets))
                     log.flush()
                 code = self.process.wait()
-            publish_artifacts(workspace, folder / 'artifacts', task['secrets'])
+            publish_artifacts(workspace, folder / 'artifacts', redact_secrets)
             status = 'succeeded' if code == 0 else 'failed'
             artifacts_dir = folder / 'artifacts'
             task_mode = task['spec']['mode']
@@ -714,7 +735,7 @@ class Runner:
             if status == 'failed' and not error:
                 error = '框架执行失败，请查看运行日志'
         except Exception as exc:
-            error = redact(str(exc), task['secrets'])
+            error = redact(str(exc), redact_secrets)
         finally:
             if status == 'succeeded':
                 shutil.rmtree(workspace, ignore_errors=True)
@@ -968,7 +989,8 @@ def create_app(data_dir=None, run_jobs=True):
         if not model or any(ord(c) < 32 for c in model):
             raise ValueError('请填写有效模型名称')
         obj, secrets = resolve_object(data.object_id, data.replay_id, data.side)
-        return connectivity.check(engine.protocol_base_url(obj, data.protocol), model, data.protocol, secrets.get('api_key', ''))
+        effective_key = engine.apply_channel(secrets.get('api_key', ''), data.channel)
+        return connectivity.check(engine.protocol_base_url(obj, data.protocol), model, data.protocol, effective_key)
 
     def judge_check(options, key):
         if not key or not key.strip():
@@ -1064,12 +1086,14 @@ def create_app(data_dir=None, run_jobs=True):
         return collect_all(active_pids=pids)
 
     def validate_start(spec, obj, secrets, target_b=None):
+        effective_key_a = engine.apply_channel(secrets.get('api_key', ''), spec.get('options', {}).get('channel'))
         if spec['mode'] == 'consistency':
             if environment.busy(): raise HTTPException(409, '环境操作正在进行，请结束后再开始测试')
             if not interface.readiness()['ready']: raise HTTPException(409, '接口模块依赖版本不符，请按 web/requirements.txt 准备网页环境')
-            targets = [('平台 A', obj, spec['model'], secrets.get('api_key', ''))]
+            targets = [('平台 A', obj, spec['model'], effective_key_a)]
             if target_b is not None:
-                targets.append(('平台 B', target_b, spec['target_b']['model'], secrets.get('api_key_b', '')))
+                effective_key_b = engine.apply_channel(secrets.get('api_key_b', ''), (spec.get('target_b') or {}).get('channel'))
+                targets.append(('平台 B', target_b, spec['target_b']['model'], effective_key_b))
             for label, target, model, key in targets:
                 for protocol in interface.plan(spec)['protocols']:
                     connection = connectivity.check(engine.protocol_base_url(target, protocol), model, protocol, key)
@@ -1086,7 +1110,7 @@ def create_app(data_dir=None, run_jobs=True):
             raise HTTPException(409, '压测数据尚未下载：' + '、'.join(missing) + '。请按 WEB_README.md 下载对应 Git LFS 数据')
         if environment.busy() or not environment.validated(spec):
             raise HTTPException(409, '请先完成运行环境和当前数据的检查；依赖变更后重查环境，数据检查超过 5 分钟后重查数据')
-        connection = connectivity.check(engine.protocol_base_url(obj, spec['protocol']), spec['model'], spec['protocol'], secrets.get('api_key', ''))
+        connection = connectivity.check(engine.protocol_base_url(obj, spec['protocol']), spec['model'], spec['protocol'], effective_key_a)
         if not connection['ready']:
             raise HTTPException(409, '开始前连通性检查失败：' + connection['message'])
         if needs_judge:

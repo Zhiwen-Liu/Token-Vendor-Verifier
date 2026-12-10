@@ -102,8 +102,12 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
     output = Path(output); output.mkdir(parents=True, exist_ok=True)
     selected = plan(spec)
     second = {**spec, 'model': spec['target_b']['model']}
-    targets = dict(a={**target_a, 'model': spec['model'], 'provider_name': spec['options']['provider-name']},
-                   b={**target_b, 'model': second['model'], 'provider_name': spec['target_b']['provider_name']})
+    targets = dict(
+        a={**target_a, 'model': spec['model'], 'provider_name': spec['options']['provider-name'],
+           **({'channel': spec['options']['channel']} if spec['options'].get('channel') else {})},
+        b={**target_b, 'model': second['model'], 'provider_name': spec['target_b']['provider_name'],
+           **({'channel': spec['target_b']['channel']} if spec['target_b'].get('channel') else {})},
+    )
     report = dict(schema='tvv-interface/v2', rules_version=spec['rules_version'], spec=spec,
                   created=datetime.now(timezone.utc).isoformat(), operation='direct', profile=selected['profile'],
                   targets=targets, cases=[], requests_sent=0, planned_requests=selected['requests_max'], status='running')

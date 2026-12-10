@@ -22,8 +22,8 @@ window.TVVInterface = function({root, api, esc, legacyProtocol, objects, objects
   function activeProfile(){return resolveProfile(q('#interface-profile').value);}
   function selectedCatalog(){return meta?.catalogs[activeProfile()]||[];}
   function protocols(){return [...new Set(selectedCatalog().filter(c=>ids.includes(c.id)).map(c=>c.protocol))];}
-  function targetB(){return {object_id:targetId,model:q('#interface-model-b').value.trim(),provider_name:q('#interface-provider-b').value.trim()};}
-  function snapshot(){return {case_ids:ids,target_b:targetB(),options:{operation:'direct',profile:activeProfile(),timeout:q('#interface-timeout').value,'provider-name':q('#th-provider-name').value.trim()}};}
+  function targetB(){const ch=q('#interface-channel-b').value.trim();return {object_id:targetId,model:q('#interface-model-b').value.trim(),provider_name:q('#interface-provider-b').value.trim(),...(ch?{channel:ch}:{})};}
+  function snapshot(){const ch=q('#th-channel').value.trim();return {case_ids:ids,target_b:targetB(),options:{operation:'direct',profile:activeProfile(),timeout:q('#interface-timeout').value,'provider-name':q('#th-provider-name').value.trim(),...(ch?{channel:ch}:{})}};}
   function syncTargets(){
     const pinned=replayTargetB(),rows=pinned?[pinned]:objects();
     if(pinned)targetId=pinned.id;
@@ -139,7 +139,8 @@ window.TVVInterface = function({root, api, esc, legacyProtocol, objects, objects
     q('#interface-profile').value=resolveProfile(saved.options?.profile);
     if(saved.options?.timeout!==undefined)q('#interface-timeout').value=saved.options.timeout;
     if(saved.options?.['provider-name']!==undefined)q('#th-provider-name').value=saved.options['provider-name'];
-    targetId=saved.target_b?.object_id||'';q('#interface-model-b').value=saved.target_b?.model||'';q('#interface-provider-b').value=saved.target_b?.provider_name||'';
+    if(saved.options?.channel!==undefined)q('#th-channel').value=saved.options.channel;
+    targetId=saved.target_b?.object_id||'';q('#interface-model-b').value=saved.target_b?.model||'';q('#interface-provider-b').value=saved.target_b?.provider_name||'';q('#interface-channel-b').value=saved.target_b?.channel||'';
     ids=Array.isArray(saved.case_ids)?saved.case_ids.map(id=>id.includes('__')?id:(saved.protocol||legacyProtocol()||'openai')+'__'+id):[];
     lastCatalog='';previewKey='';update();
   }
@@ -150,7 +151,7 @@ window.TVVInterface = function({root, api, esc, legacyProtocol, objects, objects
     if(e.target.id==='interface-target-b')targetId=e.target.value;
     changed();
   });
-  panel.addEventListener('input',e=>{if(['interface-model-b','interface-provider-b','interface-timeout'].includes(e.target.id))changed();});
+  panel.addEventListener('input',e=>{if(['interface-model-b','interface-provider-b','interface-channel-b','interface-timeout'].includes(e.target.id))changed();});
   }
   q('#interface-search').addEventListener('input',()=>{expandedProtocols.clear();renderCases();});
   q('#interface-panel').addEventListener('click',e=>{
