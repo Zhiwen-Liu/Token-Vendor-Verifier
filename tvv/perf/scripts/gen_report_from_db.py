@@ -520,7 +520,9 @@ def find_run_dirs(results_root: Path):
     """扫描 results/ 下含 benchmark_data.db 的子目录（支持 _group_* 软链），返回 (run_dir, db_path, vendor, bucket, parallel, model_name)"""
     runs = []
     seen = set()
-    for dirpath, _dirnames, filenames in os.walk(results_root, followlinks=True):
+    for dirpath, dirnames, filenames in os.walk(results_root, followlinks=True):
+        # 优先扫描真实 run 目录，避免 _group_* 软链先入 seen 导致 run_tag 变成 "_group_*" 而被 --filter 过滤掉
+        dirnames.sort(key=lambda d: (d.startswith("_group_"), d))
         if "benchmark_data.db" not in filenames:
             continue
         db = Path(dirpath) / "benchmark_data.db"
@@ -530,6 +532,8 @@ def find_run_dirs(results_root: Path):
                 continue
             seen.add(real_key)
             parts = db.relative_to(results_root).parts
+            if parts and parts[0].startswith("_group_") and len(parts) >= 2:
+                parts = parts[1:]
             run_tag = parts[0]                      # 例如 "vendor-1k-20260519-1008-r2"
             parallel_dir = parts[-2]                # 例如 "parallel_10_number_500"
             m = re.match(r"parallel_(\d+)_number_(\d+)", parallel_dir)

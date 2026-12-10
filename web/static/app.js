@@ -167,8 +167,18 @@
         btn.dataset.state=on?'all':'none';
         btn.setAttribute('aria-pressed',String(on));
       });
-      q('#th-selection-summary').textContent=all?(invalidTokens.length?'⚠️ 输入长度列表含无效档位：'+invalidTokens.join('、'):'执行框架多档压测 · '+effectiveList.length+' 档'):bucket?'单档压测：'+bucket:'请选择压测输入长度';
-      q('#th-selection-detail').textContent=all?(invalidTokens.length?'当前仅支持：'+buckets.join(' ')+'（注意是 9k 而非 8k）。':'输入长度、并发梯度和请求数按上方框架规则执行。'):'请求数 '+(q('#th-number').value||'500（代码默认）')+' · 并发 '+(q('#th-parallel').value||'10（代码默认）')+' · 预热 '+(q('#th-warmup').value||'8（代码默认）');
+      const defaultCap={'1k':128,'9k':128,'16k':128,'32k':128,'64k':64,'128k':32,'200k':16,'512k':8,'1m':8};
+      const rawLadder=q('#th-ladder').value.trim();
+      const customLadder=rawLadder?rawLadder.split(/[\s,，、;/|]+/).filter(Boolean).map(Number).filter(n=>Number.isInteger(n)&&n>=1):[];
+      const planParts=effectiveList.filter(b=>buckets.includes(b)).map(b=>{
+        let ps=customLadder.length?[...new Set(customLadder)]:[1,8,32,64,128,...(b==='200k'?[16]:[])].filter(p=>p<=(defaultCap[b]||128));
+        ps.sort((a,c)=>a-c);
+        return {b,ps};
+      });
+      const totalStages=planParts.reduce((s,x)=>s+x.ps.length,0);
+      const planPreview=planParts.map(x=>x.b+'('+x.ps.join('/')+')').join(' · ');
+      q('#th-selection-summary').textContent=all?(invalidTokens.length?'⚠️ 输入长度列表含无效档位：'+invalidTokens.join('、'):'执行框架多档压测 · '+effectiveList.length+' 档 · 共 '+totalStages+' 个阶段'):bucket?'单档压测：'+bucket:'请选择压测输入长度';
+      q('#th-selection-detail').textContent=all?(invalidTokens.length?'当前仅支持：'+buckets.join(' ')+'（注意是 9k 而非 8k）。':'预计阶段：'+planPreview):'请求数 '+(q('#th-number').value||'500（代码默认）')+' · 并发 '+(q('#th-parallel').value||'10（代码默认）')+' · 预热 '+(q('#th-warmup').value||'8（代码默认）');
     }else{
       q('#th-selection-summary').textContent=chosen.length?'已选择 '+chosen.length+' 个数据集':'请选择评测数据集';
       const r=q('#th-repeats').value,b=q('#th-batch').value,l=q('#th-limit').value;

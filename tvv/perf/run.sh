@@ -602,12 +602,19 @@ cmd_bench_all() {
             continue
         fi
 
-        # 并发上限 = 档位能力约定（bucket_max_parallel），若启用 TPM 预算则取更小者
+        # 并发上限：
+        # - 用户留空梯度（使用默认 1 8 32 64 128）时，按档位能力约定（bucket_max_parallel）收敛；
+        # - 用户显式指定 CONCURRENCY_LADDER 时，尊重用户输入的并发梯度，不被默认上限静默裁掉；
+        # - 若显式启用 TPM_BUDGET (>0)，仍按 TPM 预算收敛。
         local once_tokens=$(bucket_tokens "$label")
-        local max_par
-        if ! max_par=$(bucket_max_parallel "$label"); then
+        local default_max_par
+        if ! default_max_par=$(bucket_max_parallel "$label"); then
             tlog "❌ [$label] 未知档位，可用档位: 1k 9k 16k 32k 64k 128k 200k 512k 1m（1m 不在默认 bench-all 内，需 BUCKETS 显式指定），跳过"
             continue
+        fi
+        local max_par="$default_max_par"
+        if [[ -n "$ladder_user" ]]; then
+            max_par=999999
         fi
         local tpm_par=999999
         if [[ "$tpm_budget" -gt 0 ]]; then
@@ -640,7 +647,9 @@ cmd_bench_all() {
         fi
 
         tlog ""
-        tlog "========== [$idx/$total] bucket=$label  并发梯度: ${cur_conc[*]}（单条 ${once_tokens} token，并发上限 ${max_par}）(早停阈值: 成功率<${sr_min}%) =========="
+        local cap_note="并发上限 ${max_par}"
+        [[ -n "$ladder_user" && "$tpm_budget" -le 0 ]] && cap_note="用户显式指定梯度（默认建议上限 ${default_max_par}）"
+        tlog "========== [$idx/$total] bucket=$label  并发梯度: ${cur_conc[*]}（单条 ${once_tokens} token，${cap_note}）(早停阈值: 成功率<${sr_min}%) =========="
 
         local tok; tok=$(bucket_tokenizer "$label")
         if [[ "$tok" != "$resolved_tok" || -z "$resolved_tok_path" ]]; then

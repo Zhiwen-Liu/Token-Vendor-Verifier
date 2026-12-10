@@ -233,7 +233,7 @@
             <label class="th-field">档间冷却时间（秒）<input type="number" id="th-cooldown" data-native="BUCKET_COOLDOWN" step="1" placeholder="框架默认：120"></label>
             <label class="th-field">成功率早停阈值（%）<input type="number" id="th-success" data-native="SUCCESS_RATE_MIN" step="any" placeholder="框架默认：0，关闭早停"></label>
           </div>
-          <div class="th-rules"><p>默认不测 1m 档；可在输入长度列表中显式指定。</p><p>未指定并发梯度时，200k 档额外补充并发 16。</p><p>各输入长度的并发上限：1k / 9k / 16k / 32k → 128；64k → 64；128k → 32；200k → 16；512k / 1m → 8。</p><p>请求数由框架按并发档位决定，不为每个组合预填统一值。</p></div>
+          <div class="th-rules"><p>默认不测 1m 档；可在输入长度列表中显式指定。</p><p>留空并发梯度时，按默认梯度（1 8 32 64 128，200k 补 16）并应用默认档位上限（1k–32k → 128；64k → 64；128k → 32；200k → 16；512k/1m → 8）。</p><p>显式填写并发梯度时，按你填写的全部并发档位完整执行，不被默认上限裁剪。</p><p>请求数由框架按并发档位决定，不为每个组合预填统一值。</p></div>
           <details class="th-advanced"><summary>按输入长度覆盖请求数（可选）</summary><div class="th-fields" id="th-bucket-numbers"></div><p class="th-note">留空沿用框架规则：并发 1 / 4 / 8 / 16 / 32 / 64 / 128，分别运行 20 / 40 / 60 / 80 / 120 / 200 / 400 次请求；其他并发为 100 次。</p></details>
         </div>
         <details class="th-advanced"><summary>高级设置</summary><div class="th-fields">

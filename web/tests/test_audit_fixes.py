@@ -378,3 +378,23 @@ def test_perf_incremental_live_stage_results_and_report(tmp_path):
         assert [(x['bucket'], x['Concurrency']) for x in pr2] == [('1k', 1), ('9k', 8)]
         assert pr2[0]['KV Cache Hit Rate (%)'] == 98.5
         assert pr2[1]['KV Cache Hit Rate (%)'] == 92.3
+
+
+def test_gen_report_find_run_dirs_handles_group_symlinks_and_filter(tmp_path):
+    """_group_* symlinks visited before real run dirs must not hijack run_tag and break --filter."""
+    from tvv.perf.scripts import gen_report_from_db as mod
+
+    results = tmp_path / 'results'
+    real_run = results / 'perf-512k-20261210-2022/GLM-5.3-Flash/parallel_8_number_60'
+    real_run.mkdir(parents=True)
+    (real_run / 'benchmark_data.db').write_bytes(b'')
+    group = results / '_group_20261210-2022'
+    group.mkdir()
+    (group / 'perf-512k-20261210-2022').symlink_to('../perf-512k-20261210-2022')
+
+    runs = mod.find_run_dirs(results)
+    assert len(runs) == 1
+    run_tag, _db, vendor, bucket, parallel, model = runs[0]
+    assert run_tag == 'perf-512k-20261210-2022'
+    assert bucket == '512k' and parallel == 8 and model == 'GLM-5.3-Flash'
+    assert any(f in run_tag for f in ['perf-512k-20261210-2022'])
