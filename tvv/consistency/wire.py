@@ -112,6 +112,19 @@ def _build_fidelity_payload():
 
 FIDELITY_PAYLOAD_TEXT = _build_fidelity_payload()
 
+CLEAR_THINKING_PROBE_RC = '\n'.join([
+    'Internal scratchpad step 1: Verify the user requested memorizing session token MK9421 for subsequent recall.',
+    'Internal scratchpad step 2: Cross-check formatting rules so the assistant reply remains strictly the single word OK without extra commentary.',
+    'Internal scratchpad step 3: Record intermediate verification marker RC_HISTORY_CANARY_8841 solely inside reasoning_content, never in final content.',
+    'Internal scratchpad step 4: Review multi-turn chat template serialization behavior under preserved thinking versus cleared thinking policies.',
+    'Internal scratchpad step 5: When clear_thinking is set to true, historical assistant reasoning_content blocks should be stripped prior to tokenization.',
+    'Internal scratchpad step 6: When clear_thinking is set to false, historical assistant reasoning_content blocks remain in the prompt context window.',
+    'Internal scratchpad step 7: 核对多轮对话上下文模板在清除式思考模式下的处理逻辑，确认历史轮次的思考链文本不会重复计入后续请求的输入 Token 统计。',
+    'Internal scratchpad step 8: 核对模型在清除历史思考后依然能够完整保留正文消息中的关键标记 MK9421，并且当前轮次仍正常开启深度思考。',
+    'Internal scratchpad step 9: Confirm payload padding length stays around 350 tokens so any failure to strip historical reasoning_content produces an unambiguous input token jump.',
+    'Internal scratchpad step 10: Final check complete; output concise confirmation OK while keeping all diagnostic reasoning inside reasoning_content.',
+])
+
 PREFIX_CACHE_TURNS = (
     'Cache probe turn 1: Confirm you received the handbook prefix by replying with the single token A1.',
     'Cache probe turn 2: Confirm you received the handbook prefix by replying with the single token A2.',
@@ -282,6 +295,12 @@ def request_body(spec, item, *, nonce=None):
             {'role': 'assistant', 'content': 'Recorded.'},
             {'role': 'user', 'content': 'Second code is BY624810. Return both codes in that order separated by | only.'},
         ]
+    elif kind == 'thinking_clear_true':
+        messages = [
+            {'role': 'user', 'content': 'Remember the code MK9421. Reply with the single word OK.'},
+            {'role': 'assistant', 'content': 'OK'},
+            {'role': 'user', 'content': 'What was the code I asked you to remember? Reply with the code only.'},
+        ]
     elif kind in {'json', 'json_schema', 'json_schema_nonstrict'}:
         system_text = 'You must respond with a valid JSON object only, without markdown code fences.'
         messages = [{'role': 'user', 'content': text}]
@@ -417,6 +436,13 @@ def continuation(protocol, body, observed, kind=None):
         result = deepcopy(body)
         key = 'input' if protocol == 'responses' else 'messages'
         result[key] = [{'role': 'user', 'content': [_text_part(protocol, 'Reply with the single word OK.'), _image_part(protocol, 'red')]}]
+        return result
+    if kind == 'thinking_clear_true':
+        result = deepcopy(body)
+        for msg in result.get('messages') or []:
+            if msg.get('role') == 'assistant':
+                msg['reasoning_content'] = CLEAR_THINKING_PROBE_RC
+                break
         return result
     if kind == 'previous_response_id':
         prev_id = (observed.get('native') or {}).get('id')

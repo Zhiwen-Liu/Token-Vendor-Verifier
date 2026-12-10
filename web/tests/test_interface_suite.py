@@ -22,7 +22,7 @@ def all_vendor_protocol_spec(profile=DEFAULT_PROFILE, protocol='openai'):
 def test_all_four_vendor_suites_pass_across_all_protocols(tmp_path):
     assert interface.readiness()['ready']
     matrix = [
-        ('zhipu', 'openai', 40, 59),
+        ('zhipu', 'openai', 41, 61),
         ('zhipu', 'anthropic', 25, 43),
         ('zhipu', 'responses', 25, 42),
         ('deepseek', 'openai', 36, 54),

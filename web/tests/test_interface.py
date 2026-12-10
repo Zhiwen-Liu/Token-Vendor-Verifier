@@ -204,6 +204,8 @@ def transport(protocol='openai', *, mutate=None, seen=None):
             data = response(protocol, 'AX739516|BY624810')
         elif 'What was the code' in serialized:
             data = response(protocol, 'MK9421')
+            if protocol == 'openai' and (body.get('thinking') or {}).get('type') == 'enabled':
+                data['choices'][0]['message']['reasoning_content'] = 'Recalling MK9421.'
         elif 'MK9421' in serialized:
             data = response(protocol, 'OK')
             if protocol == 'openai':
@@ -342,7 +344,7 @@ def test_secrets_redacted_without_corrupting_json(tmp_path):
 
 def test_vendor_catalogs_are_grouped_by_protocol_and_preserve_signatures():
     assert list(interface.metadata()['profiles']) == ['zhipu', 'deepseek', 'kimi', 'minimax']
-    assert len(catalog('zhipu', 'openai')) == 40
+    assert len(catalog('zhipu', 'openai')) == 41
     assert len(catalog('zhipu', 'anthropic')) == 25
     assert len(catalog('zhipu', 'responses')) == 25
     assert len(catalog('deepseek', 'openai')) == 36
@@ -360,7 +362,7 @@ def test_vendor_catalogs_are_grouped_by_protocol_and_preserve_signatures():
     for vendor in ('deepseek', 'kimi', 'minimax'):
         assert {c['id'] for c in catalog(vendor) if c['group'] != 'special'} == base_ids
     rows = catalog('zhipu')
-    assert len(rows) == 90
+    assert len(rows) == 91
     assert {c['protocol'] for c in rows} == {'openai', 'anthropic', 'responses'}
     assert all(c['doc_ref'] and c['category'] and c['id'].startswith(c['protocol'] + '__') for c in rows)
 
@@ -743,3 +745,76 @@ def test_prefix_cache_probe_wire_and_grading(tmp_path):
         tmp_path / 'neither',
     )
     assert r_none['cases'][0]['comparison']['status'] == 'consistent'
+
+
+def test_thinking_clear_true_detects_clearing_and_retention(tmp_path):
+    """thinking_clear_true verifies clear_thinking=true acceptance, current-turn thinking, and historical reasoning_content stripping."""
+    from tvv.consistency.report import render as render_consistency_report
+    from tvv.consistency.runner import execute_pair
+    from tvv.consistency.wire import CLEAR_THINKING_PROBE_RC, continuation, request_body
+
+    item = next(c for c in catalog('zhipu', 'openai') if c['id'] == 'openai__thinking_clear_true')
+    assert item['steps'] == 2 and item['group'] == 'special'
+    b1 = request_body({'model': 'glm-5.3-flash'}, item)
+    assert b1['thinking'] == {'type': 'enabled', 'clear_thinking': True}
+    assert 'reasoning_content' not in b1['messages'][1]
+    b2 = continuation('openai', b1, {}, kind='thinking_clear_true')
+    assert b2['thinking'] == {'type': 'enabled', 'clear_thinking': True}
+    assert b2['messages'][1]['reasoning_content'] == CLEAR_THINKING_PROBE_RC
+
+    def make_transport(prompt_tokens_pair, *, thinking_enabled=True):
+        idx = {'i': 0}
+        def handler(req):
+            pt = prompt_tokens_pair[idx['i']]
+            idx['i'] += 1
+            msg = {'role': 'assistant', 'content': 'MK9421'}
+            if thinking_enabled:
+                msg['reasoning_content'] = 'Recalling MK9421 from previous user turn.'
+            return httpx.Response(200, json={
+                'id': f'chatcmpl-ct-{idx["i"]}', 'object': 'chat.completion', 'created': 1700000000, 'model': 'glm-5.3-flash',
+                'choices': [{'index': 0, 'message': msg, 'finish_reason': 'stop'}],
+                'usage': {'prompt_tokens': pt, 'completion_tokens': 8, 'total_tokens': pt + 8},
+            })
+        return httpx.MockTransport(handler)
+
+    def run_pair(ta, tb, out):
+        s = {
+            'mode': 'consistency', 'model': 'glm-5.3-flash', 'protocol': 'openai', 'protocols': ['openai'],
+            'case_ids': ['openai__thinking_clear_true'], 'rules_version': 'test',
+            'options': {'operation': 'direct', 'profile': 'zhipu', 'timeout': '30', 'provider-name': '官方'},
+            'target_b': {'object_id': 'b', 'model': 'glm-5.3-flash', 'provider_name': '候选'},
+        }
+        return asyncio.run(execute_pair(
+            s, {'id': 'a', 'name': '官方', 'url': 'http://a.fixture/v1'}, {'id': 'b', 'name': '候选', 'url': 'http://b.fixture/v1'},
+            ('', ''), out, transports=(ta, tb),
+        ))
+
+    # 1. Both clear historical reasoning_content -> consistent & both pass.
+    r_ok = run_pair(make_transport((42, 42)), make_transport((44, 46)), tmp_path / 'both_clear')
+    assert r_ok['cases'][0]['comparison']['status'] == 'consistent'
+    assert r_ok['cases'][0]['platform_a']['verdict'] == 'pass'
+    assert r_ok['cases'][0]['platform_b']['verdict'] == 'pass'
+
+    # 2. A clears (42->42) while B retains historical reasoning_content (42->398) -> B-level difference.
+    r_retain = run_pair(make_transport((42, 42)), make_transport((42, 398)), tmp_path / 'b_retains')
+    cmp_ret = r_retain['cases'][0]['comparison']
+    assert cmp_ret['status'] == 'different' and cmp_ret['severity'] == 'B'
+    assert '平台 B 未清除' in cmp_ret['differences'][0]['diagnosis']
+    html_ret = render_consistency_report(tmp_path / 'b_retains', {
+        'id': 'ctprobe01', 'status': 'succeeded', 'created': '2026-12-10T00:00:00Z',
+        'object': {'name': '官方', 'url': 'http://a.fixture/v1'}, 'target_b': {'name': '候选', 'url': 'http://b.fixture/v1'},
+        'spec': r_retain['spec'],
+    })
+    assert '已清除' in html_ret and '疑似未清除' in html_ret
+
+    # 3. A does not clear (42->398) while B clears (42->42) -> C-level positive superset.
+    r_sup = run_pair(make_transport((42, 398)), make_transport((42, 42)), tmp_path / 'b_superset')
+    cmp_sup = r_sup['cases'][0]['comparison']
+    assert cmp_sup['status'] == 'different' and cmp_sup['severity'] == 'C'
+    assert '正向兼容' in cmp_sup['differences'][0]['diagnosis']
+
+    # 4. B confuses clear_thinking=true with thinking=disabled -> B-level on step1.visible_reasoning.
+    r_no_rc = run_pair(make_transport((42, 42)), make_transport((42, 42), thinking_enabled=False), tmp_path / 'b_disabled')
+    cmp_nr = r_no_rc['cases'][0]['comparison']
+    assert cmp_nr['status'] == 'different' and cmp_nr['severity'] == 'B'
+    assert any(d['id'] == 'step1.visible_reasoning' for d in cmp_nr['differences'])

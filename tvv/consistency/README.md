@@ -8,7 +8,7 @@
 
 | 厂商套件 | ID | Chat Completions | Messages | Responses | 本厂专属追加项 |
 |---|---|---:|---:|---:|---|
-| **智谱（GLM）** | `zhipu` | 40 项 | 25 项 | 25 项 | +6 项：`request_id`、`do_sample+temperature`、`chunk_include_usage`×2、`thinking=disabled`、`clear_thinking`（流式工具带 `tool_stream=true`） |
+| **智谱（GLM）** | `zhipu` | 41 项 | 25 项 | 25 项 | +7 项：`request_id`、`do_sample+temperature`、`chunk_include_usage`×2、`thinking=disabled`、`clear_thinking=false/true`（流式工具带 `tool_stream=true`） |
 | **DeepSeek** | `deepseek` | 36 项 | 25 项 | 25 项 | +2 项：`prompt_cache_hit/miss_tokens`、`thinking.type=disabled` |
 | **Kimi（Moonshot）** | `kimi` | 49 项 | 25 项 | 25 项 | +15 项：Kimi K3.1 Pro 准入规范专属项 |
 | **MiniMax** | `minimax` | 35 项 | 26 项 | 25 项 | +2 项：OpenAI `reasoning_split=true`、Anthropic `output_config.effort` |

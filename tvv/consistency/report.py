@@ -137,6 +137,7 @@ SCENARIOS = {
     'thinking_enabled': '显式传 thinking={"type":"enabled"}，检查 reasoning_content 可见思考、reasoning_tokens 用量字段与最终答案。',
     'thinking_disabled': '显式传 thinking={"type":"disabled"}，检查接口接受/拒绝行为及可见 reasoning_content 是否关闭。',
     'thinking_clear_history': '第 1 步采集本侧真实 reasoning_content，第 2 步以 clear_thinking=false 原样回传 assistant 消息并验证多轮记忆。',
+    'thinking_clear_true': '显式传 thinking={"type":"enabled","clear_thinking":true}（GLM-5.3-Flash 默认模式），对比历史 assistant 无/有 ~350 token reasoning_content 时的多轮记忆、当轮思考保留与输入 Token 增量，验证清除式思考是否真正生效。',
     'tool_call_single': '按智谱文档以 tool_choice=auto 触发 read_slot，第 2 步回传本侧真实 tool_call_id 与模拟结果，验证两步闭环。',
     'tool_call_stream': '开启 stream=true 与 tool_stream=true，检查 SSE delta.tool_calls 按 index 拼接出完整函数名、JSON 参数与 ID。',
     'tool_call_stream_finish_chunk': '检查流式工具调用中 finish_reason=tool_calls 所在的 SSE chunk，确认其 delta 不夹带 tool_calls / function 内容。',
@@ -199,7 +200,7 @@ CHECK_NAMES = {
     'final_usage': '流式末尾用量块', 'cache_fields': '缓存用量字段（观测）', 'thinking_signature': '思考块与 signature', 'reasoning_item': '思考输出项（reasoning）',
     'input_token_stability': '重复请求输入 Token 稳定性', 'input_token_slope': '输入 Token 基线与增量斜率',
     'input_token_tool_overhead': '工具定义输入 Token 增量', 'input_token_image_cost': 'VLM 图片输入 Token 增量',
-    'prefix_cache_probe': '前缀缓存命中探测',
+    'prefix_cache_probe': '前缀缓存命中探测', 'clear_thinking_effect': '历史思考清除生效探测',
     'anchors': '长上下文头/中/尾锚点召回', 'long_input_tokens': '长上下文有效输入 Token',
     'think_tag_literal': '特殊标签 <think> 字面透传',
     'usage_position': '流式用量出现位置', 'max_tokens_cap': '输出 Token 上限约束',
@@ -271,6 +272,11 @@ def actual_text(check):
         delta = actual.get('delta')
         delta_s = f'{delta:+d}' if isinstance(delta, int) else str(delta)
         return f"纯文本 {base_v} → 带图 {with_i}（增量 {delta_s}）"
+    if field == 'clear_thinking_effect' and isinstance(actual, dict) and 'plain' in actual:
+        delta = actual.get('delta')
+        delta_s = f'{delta:+d}' if isinstance(delta, int) else str(delta)
+        state = '已清除' if actual.get('cleared') else '疑似未清除'
+        return f"无历史思考 {actual['plain']} → 带历史思考 {actual.get('with_reasoning')}（增量 {delta_s}，{state}）"
     if field == 'prefix_cache_probe' and isinstance(actual, dict):
         reported = bool(actual.get('reported'))
         warm_hits = int(actual.get('warm_hits') or 0)
@@ -380,7 +386,7 @@ def side_summary(side):
 
 def observation(side):
     checks=side.get('checks',[])
-    primary=[c for c in checks if field_id(c['id']) in {'think_tag_literal','prefix_cache_probe','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','result','json','schema','tool_schema','text','tools','tool_name_128','tool_finish_chunk','thinking_signature','reasoning_item','final_usage','cache_fields','web_search_trace','web_search_links','no_tool_calls','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','image_order','request_id','usage_position'}]
+    primary=[c for c in checks if field_id(c['id']) in {'think_tag_literal','clear_thinking_effect','prefix_cache_probe','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','result','json','schema','tool_schema','text','tools','tool_name_128','tool_finish_chunk','thinking_signature','reasoning_item','final_usage','cache_fields','web_search_trace','web_search_links','no_tool_calls','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','image_order','request_id','usage_position'}]
     if primary:
         c=primary[-1]
         return check_name(c)+'：'+short(actual_text(c))
@@ -416,7 +422,7 @@ def expectation(a, b):
     for side in (a,b):
         for check in side.get('checks',[]):
             field=field_id(check['id'])
-            if field in {'think_tag_literal','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','text','result','json','schema','tool_schema','tools','tool_name_128','final_usage','thinking_signature','reasoning_item','usage_position','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','request_id'} and check['id'] not in [c['id'] for c in selected]: selected.append(check)
+            if field in {'think_tag_literal','clear_thinking_effect','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','text','result','json','schema','tool_schema','tools','tool_name_128','final_usage','thinking_signature','reasoning_item','usage_position','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','request_id'} and check['id'] not in [c['id'] for c in selected]: selected.append(check)
     values=[]
     for check in selected:
         expected=check.get('expected')

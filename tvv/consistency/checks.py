@@ -173,6 +173,10 @@ def classify_difference(key, left, right, *, reference_facts=None, result_facts=
         a_hit = isinstance(left_obs, dict) and bool(left_obs.get('hit'))
         b_hit = isinstance(right_obs, dict) and bool(right_obs.get('hit'))
         return 'B' if (a_hit and not b_hit) else 'C'
+    if field == 'clear_thinking_effect':
+        a_cleared = isinstance(left_obs, dict) and bool(left_obs.get('cleared'))
+        b_cleared = isinstance(right_obs, dict) and bool(right_obs.get('cleared'))
+        return 'B' if (a_cleared and not b_cleared) else 'C'
     if field == 'input_token_stability':
         a_stable = isinstance(left_obs, dict) and bool(left_obs.get('stable'))
         b_stable = isinstance(right_obs, dict) and bool(right_obs.get('stable'))
@@ -324,6 +328,23 @@ def _compare_fact(left_obs, right_obs):
             if b_rep and not a_rep:
                 return False, '正向观测：双方均未命中缓存，平台 B 额外上报了缓存用量字段（0），不阻断准入'
             return False, '观测提示：双方均未命中缓存，平台 A 上报了缓存字段（0）而平台 B 未上报（不代表底层一定未缓存，可结合性能压测 TTFT 核验）'
+        if kind == 'clear_thinking_effect':
+            a_cleared, b_cleared = bool(left_obs.get('cleared')), bool(right_obs.get('cleared'))
+            if a_cleared == b_cleared:
+                return True, None
+            da, db = left_obs.get('delta'), right_obs.get('delta')
+            da_s = f'{da:+d}' if isinstance(da, int) else str(da)
+            db_s = f'{db:+d}' if isinstance(db, int) else str(db)
+            if a_cleared and not b_cleared:
+                return False, (
+                    f"平台 A 已清除历史 reasoning_content（输入增量 {da_s} tokens），"
+                    f"平台 B 未清除（输入增量 {db_s} tokens；A: {left_obs.get('plain')}→{left_obs.get('with_reasoning')}，"
+                    f"B: {right_obs.get('plain')}→{right_obs.get('with_reasoning')}），疑似忽略 clear_thinking=true 或未启用清除模板"
+                )
+            return False, (
+                f"正向兼容：平台 A 未清除历史 reasoning_content（输入增量 {da_s} tokens），"
+                f"平台 B 正确清除了历史思考（输入增量 {db_s} tokens），不阻断准入"
+            )
         if kind == 'input_token_repeat':
             a_stable, b_stable = bool(left_obs.get('stable')), bool(right_obs.get('stable'))
             a_vals, b_vals = left_obs.get('values') or [], right_obs.get('values') or []
@@ -566,10 +587,12 @@ def evaluate(protocol, item, evidence):
                   '（字段缺失）' if eff_in is None else eff_in, eff_in is not None and eff_in >= 500,
                   fact={'kind': 'tolerance_value', 'value': eff_in, 'abs_tol': 50, 'rel_tol': 0.05, 'label': '长上下文输入 Token'},
                   scope='联合锚点召回对比长文本输入 Token 规模（容差 ±5% 且至少 ±50），区分静默截断与计费虚报')
-        elif index > 0 and kind in {'thinking_clear_history', 'previous_response_id'}:
+        elif index > 0 and kind in {'thinking_clear_history', 'thinking_clear_true', 'previous_response_id'}:
             marker = rules.get('expected_substring', 'MK9421')
             matched = marker in text
-            label = '服务端状态多轮记忆' if kind == 'previous_response_id' else '保留式思考多轮记忆'
+            label = ('服务端状态多轮记忆' if kind == 'previous_response_id'
+                     else '清除式思考多轮记忆（含历史思考回传）' if kind == 'thinking_clear_true'
+                     else '保留式思考多轮记忆')
             check(prefix + 'text', label, f'包含 {marker}', text, matched,
                   fact={'nonempty': bool(text), 'matched': matched},
                   scope='检查第 2 轮是否记住历史标记，忽略标点或附加解释')
@@ -685,14 +708,24 @@ def evaluate(protocol, item, evidence):
             check(prefix + 'text', '正文结果', f'包含 {marker}', text, matched,
                   fact={'nonempty': bool(text), 'matched': matched},
                   scope='检查开启 reasoning.effort 后的最终答案是否正确，忽略单位或标点差异')
-        elif kind in {'thinking_clear_history', 'previous_response_id'}:
+        elif kind in {'thinking_clear_history', 'thinking_clear_true', 'previous_response_id'}:
             if kind == 'thinking_clear_history':
                 check(prefix + 'visible_reasoning', '第 1 轮可见思考 reasoning_content', True, observed['reasoning_visible'], observed['reasoning_visible'],
                       scope='记录第 1 轮是否产生可回传的 reasoning_content')
-            matched = 'ok' in text.lower()
-            check(prefix + 'text', '第 1 轮确认正文', '包含 OK', text, matched,
-                  fact={'nonempty': bool(text), 'matched': matched},
-                  scope='检查第 1 轮正常回复确认文本')
+            elif kind == 'thinking_clear_true':
+                check(prefix + 'visible_reasoning', '当轮可见思考 reasoning_content', True, observed['reasoning_visible'], observed['reasoning_visible'],
+                      scope='clear_thinking=true 仅清除历史思考，不应误关当前轮次的深度思考')
+            if kind == 'thinking_clear_true':
+                marker = rules.get('expected_substring', 'MK9421')
+                matched = marker in text
+                check(prefix + 'text', '清除式思考多轮记忆（无历史思考基线）', f'包含 {marker}', text, matched,
+                      fact={'nonempty': bool(text), 'matched': matched},
+                      scope='检查 clear_thinking=true 下无历史 reasoning_content 时的多轮记忆回复')
+            else:
+                matched = 'ok' in text.lower()
+                check(prefix + 'text', '第 1 轮确认正文', '包含 OK', text, matched,
+                      fact={'nonempty': bool(text), 'matched': matched},
+                      scope='检查第 1 轮正常回复确认文本')
         elif kind == 'json':
             try:
                 value = json_value(text)
@@ -939,6 +972,15 @@ def evaluate(protocol, item, evidence):
               fact={'kind': 'tolerance_delta', 'base': t_text, 'with_feature': t_img, 'delta': delta,
                     'abs_tol': 20, 'rel_tol': 0.15, 'feature': '256×256 图片输入'},
               scope='对比纯文本与附加 256×256 PNG 的输入 Token 增量，识别图片计费口径差异或 Base64 误按文本计费')
+    elif kind == 'thinking_clear_true' and len(input_tokens_series) == 2 and all(v is not None for v in input_tokens_series):
+        t_plain, t_with_rc = input_tokens_series
+        delta = t_with_rc - t_plain
+        cleared = delta <= 30
+        check('clear_thinking_effect', '历史思考清除生效探测（输入 Token 增量）',
+              '附加 ~350 token 历史 reasoning_content 后增量 ≤ 30',
+              {'plain': t_plain, 'with_reasoning': t_with_rc, 'delta': delta, 'cleared': cleared}, cleared,
+              fact={'kind': 'clear_thinking_effect', 'plain': t_plain, 'with_reasoning': t_with_rc, 'delta': delta, 'cleared': cleared},
+              scope='对比历史 assistant 无/有 ~350 token reasoning_content 时的输入 Token 增量：Δ ≤ 30 表示已清除，显著增长表示疑似忽略 clear_thinking=true')
     elif kind == 'prefix_cache_probe' and len(cache_series) == expected_steps:
         warm = cache_series[1:]
         warm_reads = [s['read'] for s in warm]

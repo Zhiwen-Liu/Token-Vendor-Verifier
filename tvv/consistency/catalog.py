@@ -13,7 +13,7 @@ DEFAULT_PROFILE = 'zhipu'
 PROFILES = {
     'zhipu': {
         'name': '智谱（GLM）',
-        'basis': '统一三大协议通用底座（Chat Completions 34 项 / Messages 25 项 / Responses 25 项，含多模态、输入 Token 探测、四档前缀缓存命中探测与 <think> 透传）+ 智谱专属 6 项（request_id、do_sample、chunk_include_usage、thinking=disabled、clear_thinking，流式工具带 tool_stream=true）。',
+        'basis': '统一三大协议通用底座（Chat Completions 34 项 / Messages 25 项 / Responses 25 项，含多模态、输入 Token 探测、四档前缀缓存命中探测与 <think> 透传）+ 智谱专属 7 项（request_id、do_sample、chunk_include_usage、thinking=disabled、clear_thinking=false/true，流式工具带 tool_stream=true）。',
         'protocol_hints': {
             'openai': '官方基址：https://open.bigmodel.cn/api/paas/v4',
             'anthropic': '官方基址：https://open.bigmodel.cn/api/anthropic/v1',
@@ -652,6 +652,14 @@ SUITES = {
                     'thinking_clear_history', category='智谱参数', group='special', steps=2,
                     doc_ref='docs.bigmodel.cn · thinking.clear_thinking=false 保留式思考',
                     overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled', 'clear_thinking': False}},
+                    rules={'expected_substring': 'MK9421'},
+                ),
+                case(
+                    'thinking_clear_true', '多轮清除式思考（clear_thinking=true 清除生效探测）',
+                    '显式传 thinking={"type":"enabled","clear_thinking":true}（GLM-5.3-Flash 默认模式）：第 1 步发无历史思考多轮对话，第 2 步在历史 assistant 消息附加 ~350 token reasoning_content；校验参数接受、当轮思考保留、多轮记忆及历史思考是否真正清除。',
+                    'thinking_clear_true', category='智谱参数', group='special', steps=2,
+                    doc_ref='docs.bigmodel.cn · thinking.clear_thinking=true 清除式思考',
+                    overrides={'stream': False, 'max_tokens': 2048, 'thinking': {'type': 'enabled', 'clear_thinking': True}},
                     rules={'expected_substring': 'MK9421'},
                 ),
             ],
