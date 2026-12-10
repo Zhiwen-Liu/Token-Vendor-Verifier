@@ -200,9 +200,20 @@ def normalize_spec(data):
     if data.get('all'):
         chosen = [k for k in datasets if k not in excluded]
     if 'buckets' in options:
-        options['buckets'] = ' '.join(b.lower() for b in options['buckets'].split())
+        parts = [b.lower().removesuffix('档') for b in re.split(r'[\s,，、;/|]+', options['buckets']) if b]
+        parts = list(dict.fromkeys(parts))
+        if parts:
+            options['buckets'] = ' '.join(parts)
+        else:
+            options.pop('buckets', None)
     if 'bucket' in options:
-        options['bucket'] = options['bucket'].lower()
+        options['bucket'] = options['bucket'].lower().removesuffix('档')
+    if 'ladder' in options:
+        ladder_parts = [v for v in re.split(r'[\s,，、;/|]+', options['ladder']) if v]
+        if ladder_parts:
+            options['ladder'] = ' '.join(ladder_parts)
+        else:
+            options.pop('ladder', None)
     if result['mode'] == 'eval':
         if result['protocol'] != 'openai':
             raise ValueError('当前框架效果评测仅支持 OpenAI 兼容协议')
@@ -216,11 +227,15 @@ def normalize_spec(data):
         if command not in ('bench', 'bench-all'):
             raise ValueError('无效压测方式')
         if command == 'bench' and options.get('bucket') not in BUCKETS:
-            raise ValueError('请选择压测输入长度')
-        if command == 'bench-all' and 'buckets' in options and any(b not in BUCKETS for b in options['buckets'].split()):
-            raise ValueError('输入长度列表含无效档位')
-        if 'ladder' in options and any(not v.isdigit() or int(v) < 1 for v in options['ladder'].split()):
-            raise ValueError('并发梯度应为空格分隔的正整数')
+            raise ValueError(f"请选择有效的压测输入长度（支持：{' '.join(BUCKETS)}）")
+        if command == 'bench-all' and 'buckets' in options:
+            invalid_buckets = [b for b in options['buckets'].split() if b not in BUCKETS]
+            if invalid_buckets:
+                raise ValueError(f"输入长度列表含无效档位：{'、'.join(invalid_buckets)}（支持：{' '.join(BUCKETS)}）")
+        if 'ladder' in options:
+            bad_ladder = [v for v in options['ladder'].split() if not v.isdigit() or int(v) < 1]
+            if bad_ladder:
+                raise ValueError(f"并发梯度含无效数值：{'、'.join(bad_ladder)}（应为空格或逗号分隔的正整数）")
         perf_allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', *PERF_ENV, *('n-' + b for b in BUCKETS)}
         options = {k: v for k, v in options.items() if k in perf_allowed}
     result.update(options=options, datasets=chosen, all=bool(data.get('all')))

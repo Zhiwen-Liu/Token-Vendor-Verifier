@@ -152,14 +152,23 @@
     q('#th-dependencies').hidden=!notes.length;q('#th-dependencies').textContent=notes.join(' ');
     if(perf){
       const bucket=q('#th-bucket').value;
-      const normBuckets=(q('#th-buckets').value.trim().toLowerCase().replace(/\s+/g,' '))||'1k 9k 16k 32k 64k 128k 200k 512k';
+      const rawTokens=q('#th-buckets').value.trim()?q('#th-buckets').value.trim().toLowerCase().split(/[\s,，、;/|]+/).map(s=>s.replace(/档$/,'')).filter(Boolean):[];
+      const effectiveList=rawTokens.length?rawTokens:['1k','9k','16k','32k','64k','128k','200k','512k'];
+      const invalidTokens=rawTokens.filter(t=>!buckets.includes(t));
+      const normBuckets=[...new Set(effectiveList)].join(' ');
+      const activeSet=new Set(effectiveList);
       qa('[data-bucket-preset]').forEach(btn=>{
-        const match=btn.dataset.bucketPreset===normBuckets;
+        const match=!invalidTokens.length&&btn.dataset.bucketPreset===normBuckets;
         btn.dataset.state=match?'all':'none';
         btn.setAttribute('aria-pressed',String(match));
       });
-      q('#th-selection-summary').textContent=all?'执行框架多档压测':bucket?'单档压测：'+bucket:'请选择压测输入长度';
-      q('#th-selection-detail').textContent=all?'输入长度、并发梯度和请求数按上方框架规则执行。':'请求数 '+(q('#th-number').value||'500（代码默认）')+' · 并发 '+(q('#th-parallel').value||'10（代码默认）')+' · 预热 '+(q('#th-warmup').value||'8（代码默认）');
+      qa('[data-bucket-toggle]').forEach(btn=>{
+        const on=activeSet.has(btn.dataset.bucketToggle);
+        btn.dataset.state=on?'all':'none';
+        btn.setAttribute('aria-pressed',String(on));
+      });
+      q('#th-selection-summary').textContent=all?(invalidTokens.length?'⚠️ 输入长度列表含无效档位：'+invalidTokens.join('、'):'执行框架多档压测 · '+effectiveList.length+' 档'):bucket?'单档压测：'+bucket:'请选择压测输入长度';
+      q('#th-selection-detail').textContent=all?(invalidTokens.length?'当前仅支持：'+buckets.join(' ')+'（注意是 9k 而非 8k）。':'输入长度、并发梯度和请求数按上方框架规则执行。'):'请求数 '+(q('#th-number').value||'500（代码默认）')+' · 并发 '+(q('#th-parallel').value||'10（代码默认）')+' · 预热 '+(q('#th-warmup').value||'8（代码默认）');
     }else{
       q('#th-selection-summary').textContent=chosen.length?'已选择 '+chosen.length+' 个数据集':'请选择评测数据集';
       const r=q('#th-repeats').value,b=q('#th-batch').value,l=q('#th-limit').value;
@@ -866,6 +875,15 @@
       if(b.id==='web-cancel-cleanup'){cleanupPlan=null;q('#web-cleanup-confirm').hidden=true;return;}
       if(b.id==='web-toggle-datasets'){const allSelected=selected().length===datasets.length;state.all=false;state.datasets=allSelected?[]:datasets.map(d=>d.id);renderDatasets();update();save();invalidateChecks();return;}
       if(b.dataset.bucketPreset){q('#th-buckets').value=b.dataset.bucketPreset;update();save();invalidateChecks();return;}
+      if(b.dataset.bucketToggle){
+        const tok=b.dataset.bucketToggle;
+        const curRaw=q('#th-buckets').value.trim();
+        const cur=curRaw?curRaw.toLowerCase().split(/[\s,，、;/|]+/).map(s=>s.replace(/档$/,'')).filter(s=>buckets.includes(s)):['1k','9k','16k','32k','64k','128k','200k','512k'];
+        const set=new Set(cur);
+        if(set.has(tok)){if(set.size>1)set.delete(tok);}else{set.add(tok);}
+        q('#th-buckets').value=buckets.filter(x=>set.has(x)).join(' ');
+        update();save();invalidateChecks();return;
+      }
       if(b.dataset.viewTask){await withButton(b,'加载中…',()=>viewTask(b.dataset.viewTask));return;}
       if(b.dataset.evalscopeVersion){
         if(environmentBusy||starting||activeTask())throw new Error('请等待当前测试或环境操作完成');

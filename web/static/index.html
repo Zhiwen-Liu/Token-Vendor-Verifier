@@ -215,9 +215,21 @@
             <button type="button" class="th-cat-chip" data-bucket-preset="32k 200k 512k">三桶快速摸底 <span class="th-cat-count">32k/200k/512k</span></button>
             <button type="button" class="th-cat-chip" data-bucket-preset="1k 9k 16k 32k 64k 128k 200k 512k">全 8 档默认 <span class="th-cat-count">8 档</span></button>
           </div>
+          <div class="th-interface-cat-bar" id="th-bucket-toggles" aria-label="按单个档位多选">
+            <span class="th-interface-cat-label">单档点选：</span>
+            <button type="button" class="th-cat-chip" data-bucket-toggle="1k">1k</button>
+            <button type="button" class="th-cat-chip" data-bucket-toggle="9k">9k</button>
+            <button type="button" class="th-cat-chip" data-bucket-toggle="16k">16k</button>
+            <button type="button" class="th-cat-chip" data-bucket-toggle="32k">32k</button>
+            <button type="button" class="th-cat-chip" data-bucket-toggle="64k">64k</button>
+            <button type="button" class="th-cat-chip" data-bucket-toggle="128k">128k</button>
+            <button type="button" class="th-cat-chip" data-bucket-toggle="200k">200k</button>
+            <button type="button" class="th-cat-chip" data-bucket-toggle="512k">512k</button>
+            <button type="button" class="th-cat-chip" data-bucket-toggle="1m">1m</button>
+          </div>
           <div class="th-fields">
-            <label class="th-field th-wide">输入长度列表（空格分隔）<input type="text" id="th-buckets" data-native="BUCKETS" placeholder="默认：1k 9k 16k 32k 64k 128k 200k 512k"></label>
-            <label class="th-field th-wide">并发梯度（空格分隔）<input type="text" id="th-ladder" data-native="CONCURRENCY_LADDER" placeholder="默认：1 8 32 64 128"></label>
+            <label class="th-field th-wide">输入长度列表（空格 / 逗号 / 顿号分隔）<input type="text" id="th-buckets" data-native="BUCKETS" placeholder="默认：1k 9k 16k 32k 64k 128k 200k 512k"></label>
+            <label class="th-field th-wide">并发梯度（空格 / 逗号分隔）<input type="text" id="th-ladder" data-native="CONCURRENCY_LADDER" placeholder="默认：1 8 32 64 128"></label>
             <label class="th-field">档间冷却时间（秒）<input type="number" id="th-cooldown" data-native="BUCKET_COOLDOWN" step="1" placeholder="框架默认：120"></label>
             <label class="th-field">成功率早停阈值（%）<input type="number" id="th-success" data-native="SUCCESS_RATE_MIN" step="any" placeholder="框架默认：0，关闭早停"></label>
           </div>

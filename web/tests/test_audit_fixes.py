@@ -292,3 +292,24 @@ def test_perf_and_eval_html_report_export_endpoints(tmp_path):
         assert r_perf_native.status_code == 200 and 'NATIVE PERF DASHBOARD' in r_perf_native.text
         r_art_dl = client.get(f'/api/tasks/{perf_fb_tid}/artifacts/perf/_group_20261208-1200/性能测试报告.html?download=1')
         assert r_art_dl.status_code == 200 and 'attachment' in r_art_dl.headers['content-disposition']
+
+
+def test_perf_buckets_and_ladder_accept_flexible_separators_and_explain_invalid():
+    """Perf buckets/ladder accept commas/Chinese separators/slashes and report exact invalid tokens."""
+    from web.engine import normalize_spec
+
+    spec = normalize_spec({
+        'object_id': 'obj-1', 'model': 'GLM-5.4', 'mode': 'perf', 'protocol': 'openai',
+        'datasets': [], 'all': False,
+        'options': {'perf-command': 'bench-all', 'buckets': '1K、9k，16k/32k档, 1k', 'ladder': '1, 8、32/64'},
+    })
+    assert spec['options']['buckets'] == '1k 9k 16k 32k'
+    assert spec['options']['ladder'] == '1 8 32 64'
+
+    with pytest.raises(ValueError, match='8k') as exc_info:
+        normalize_spec({
+            'object_id': 'obj-1', 'model': 'GLM-5.4', 'mode': 'perf', 'protocol': 'openai',
+            'datasets': [], 'all': False,
+            'options': {'perf-command': 'bench-all', 'buckets': '1k 8k 16k'},
+        })
+    assert '1k 9k 16k 32k 64k 128k 200k 512k 1m' in str(exc_info.value)
