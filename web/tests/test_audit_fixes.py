@@ -398,3 +398,103 @@ def test_gen_report_find_run_dirs_handles_group_symlinks_and_filter(tmp_path):
     assert run_tag == 'perf-512k-20261210-2022'
     assert bucket == '512k' and parallel == 8 and model == 'GLM-5.3-Flash'
     assert any(f in run_tag for f in ['perf-512k-20261210-2022'])
+
+
+def test_format_log_collapses_progress_bars_and_glued_lines():
+    from web.progress import format_log
+
+    raw = (
+        '\x1b[?25l\x1b]0;perf\x07---------- [bucket=512k parallel=1 number=20] ----------\n'
+        'Running[perf]:   0%|          | 0/1 [00:00<?, ?it/s][transformers] PyTorch was not found.\n'
+        '\n\n'
+        'Loading[conversations]: 0it [00:00, ?it/s][transformers] Token indices long\n'
+        'Loading[conversations]: 1it [00:01,  1.12s/it]\n'
+        'Loading[conversations]: 20it [00:23,  1.21s/it]⏳ [512k/p=1] 仍在运行 ... 已等待 30s (PID=1)\n'
+        'Loading[conversations]: 24it [00:28,  1.20s/it]\n'
+        'Warmup[parallel_1_number_20]:  25%|██▌       | 1/4 [00:03<00:10, 3.51s/it]\r'
+        'Warmup[parallel_1_number_20]:  50%|█████     | 2/4 [00:07<00:08, 4.03s/it]\n'
+        'Warmup[parallel_1_number_20]: 100%|██████████| 4/4 [00:17<00:00, 4.38s/it]⏳ [512k/p=1] 仍在运行 ... 已等待 60s (PID=1)\n'
+        'Warmup[parallel_1_number_20]: 100%|██████████| 4/4 [01:29<00:00, 22.49s/it]\n'
+        'Processing[parallel_1_number_20]:   5%|▌         | 1/20 [01:29<28:29, 89.97s/it]\n'
+        '2026-12-10 21:07:16 - evalscope - INFO: Processing[parallel_1_number_20]   5%| 1/20 [Elapsed: 01:29 < Remaining: 28:29, 89.97s/it]\n'
+        'Running[perf]:   0%|          | 0/1 [02:00<?, ?it/s]\n'
+        'Processing[parallel_1_number_20]: 100%|██████████| 20/20 [20:00<00:00, 60.00s/it]\n'
+        '2026-12-10 21:27:16 - evalscope - INFO: Processing[parallel_1_number_20] 100%| 20/20 [Elapsed: 20:00 < Remaining: 00:00, 60.00s/it]\n'
+        'Running[perf]: 100%|██████████| 1/1 [20:30<00:00, 1230.00s/it]\n'
+        '⏳ [512k/p=1] 已结束，耗时 1231s\n'
+        '---------- [bucket=512k parallel=8 number=60] ----------\n'
+        'Running[perf]:   0%|          | 0/1 [00:00<?, ?it/s]\n'
+        'Processing[parallel_8_number_60]:  10%|█         | 6/60 [01:00<09:00, 10.00s/it]\n'
+        'Processing[parallel_8_number_60]:  50%|█████     | 30/60 [05:00<05:00, 10.00s/it]\n'
+    )
+    out = format_log(raw)
+    assert '\x1b' not in out
+    assert '[transformers] PyTorch was not found.' in out
+    assert '[transformers] Token indices long' in out
+    # Each bar in stage 1 collapsed to a single latest line
+    assert out.count('Loading[conversations]:') == 1 and '24it [00:28,  1.20s/it]' in out
+    assert out.count('Warmup[parallel_1_number_20]:') == 1 and '01:29<00:00' in out
+    assert out.count('Processing[parallel_1_number_20]:') == 1 and '20/20' in out
+    assert out.count('INFO: Processing[parallel_1_number_20]') == 1 and '100%| 20/20' in out
+    assert '仍在运行 ... 已等待 30s' not in out and '仍在运行 ... 已等待 60s' not in out
+    assert '⏳ [512k/p=1] 已结束，耗时 1231s' in out
+    # Stage 2 keeps its own Running[perf] and collapsed Processing bar without wiping stage 1
+    assert out.count('Running[perf]:') == 2
+    assert out.count('Processing[parallel_8_number_60]:') == 1 and '30/60' in out
+
+    # Git LFS, pip rich bars, and eval stderr progress bars also collapse cleanly
+    env_raw = (
+        'Downloading LFS objects:  10% (1/10), 10 MB | 2.0 MB/s\r'
+        'Downloading LFS objects:  50% (5/10), 50 MB | 5.0 MB/s\n'
+        'Downloading LFS objects: 100% (10/10), 100 MB | 8.0 MB/s, done.\n'
+        '   ━━━━━━╺━━━━━━━━━━ 5.0/20.0 MB 2.5 MB/s eta 0:00:06\n'
+        '   ━━━━━━━━━━━━━━━━━ 20.0/20.0 MB 4.0 MB/s eta 0:00:00\n'
+        '  [stderr] Evaluating[arxivmath]:   1%|          | 1/103 [03:30<5:57:20, 210.20s/it]\n'
+        '  ⏳ [arxivmath] 已运行 55s, 已完成 0 个预测文件\n'
+        '  ⏳ [arxivmath] 已运行 115s (等待中...)\n'
+        '  [stderr] Evaluating[arxivmath]: 100%|██████████| 103/103 [1:53:14<00:00, 65.97s/it]\n'
+    )
+    env_out = format_log(env_raw)
+    assert env_out.count('Downloading LFS objects:') == 1 and '100% (10/10)' in env_out
+    assert env_out.count('MB/s eta') == 1 and '20.0/20.0 MB' in env_out
+    assert env_out.count('Evaluating[arxivmath]:') == 1 and '103/103' in env_out
+    assert env_out.count('⏳ [arxivmath]') == 1 and '115s' in env_out
+
+
+def test_logs_endpoint_and_environment_snapshot_format_progress(tmp_path):
+    from web.environment import Environment
+    import threading
+
+    app = create_app(tmp_path, run_jobs=False)
+    with TestClient(app, headers=HEADERS) as client:
+        tid = 'logfmt1234567890'
+        app.state.store.execute(
+            'INSERT INTO tasks(id,payload,secrets,status,created,started) VALUES(?,?,?,?,?,?)',
+            (tid, json.dumps({
+                'spec': {'object_id': 'obj-1', 'model': 'GLM-5.3-Flash', 'mode': 'perf', 'protocol': 'openai', 'datasets': [], 'all': False, 'options': {}},
+                'object': {'name': 'kerapi', 'url': 'https://vendor.example/v1'},
+                'framework_commit': '6e7a150',
+            }), app.state.store.encrypt({}), 'running', '2026-12-10T12:00:00+00:00', None),
+        )
+        task_dir = tmp_path / 'tasks' / tid
+        task_dir.mkdir(parents=True)
+        # Write >400KB of noisy progress ticks so offset > 0 trimming and collapse both execute.
+        spam = ''.join(f'Processing[parallel_1_number_20]:  {i%100:3d}%|██        | {i%20}/20 [00:0{i%9}<01:00, 3.00s/it]\n\n' for i in range(6000))
+        final_bar = 'Processing[parallel_1_number_20]: 100%|██████████| 20/20 [01:00<00:00, 3.00s/it]\n'
+        (task_dir / 'run.log').write_text('PARTIAL_PREFIX_LINE\n' + spam + final_bar, encoding='utf-8')
+
+        resp = client.get(f'/api/tasks/{tid}/logs')
+        assert resp.status_code == 200
+        text = resp.json()['text']
+        assert text.count('Processing[parallel_1_number_20]:') == 1
+        assert '100%|██████████| 20/20' in text
+        assert not text.startswith('rocessing')  # no truncated leading fragment
+
+    env = Environment(tmp_path, threading.Lock(), lambda: False)
+    env.current = {'id': 'j1', 'scope': 'data', 'status': 'running', 'items': [], 'log': ''}
+    env.groups['data'] = env.current
+    env.log('\x1b[?25lDownloading LFS objects:  20% (1/5), 10 MB | 5 MB/s\rDownloading LFS objects: 100% (5/5), 50 MB | 9 MB/s, done.\n')
+    snap = env.snapshot()
+    assert '\x1b' not in snap['log']
+    assert snap['log'].count('Downloading LFS objects:') == 1 and '100% (5/5)' in snap['log']
+    assert snap['groups']['data']['log'] == snap['log']

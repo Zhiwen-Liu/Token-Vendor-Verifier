@@ -33,7 +33,7 @@ from typing import Literal
 from . import connectivity, engine, interface
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
-from .progress import task_progress
+from .progress import format_log, task_progress
 
 
 PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)',
@@ -516,8 +516,8 @@ class Store:
 
 
 def redact(text, secrets):
-    text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text)
-    text = re.sub(r'\x1b\].*?\x07', '', text)
+    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', text)
+    text = re.sub(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)', '', text)
     for value in sorted((s for s in secrets.values() if s and len(s) >= 6), key=len, reverse=True):
         for representation in (value, json.dumps(value)[1:-1], html.escape(value, quote=True)):
             text = text.replace(representation, '[REDACTED]')
@@ -1222,9 +1222,17 @@ def create_app(data_dir=None, run_jobs=True):
         path = task_folder(task_id) / 'run.log'
         text = ''
         if path.exists():
+            size = path.stat().st_size
+            offset = max(0, size - 400_000)
             with path.open('rb') as f:
-                f.seek(max(0, path.stat().st_size - 100_000))
-                text = f.read().decode(errors='replace')
+                f.seek(offset)
+                raw = f.read().decode(errors='replace')
+            if offset > 0 and '\n' in raw:
+                raw = raw.split('\n', 1)[1]
+            text = format_log(raw)
+            if len(text) > 100_000:
+                tail = text[-100_000:]
+                text = tail.split('\n', 1)[1] if '\n' in tail else tail
         return {'text': text}
 
     @app.get('/api/tasks/{task_id}/interface-report')

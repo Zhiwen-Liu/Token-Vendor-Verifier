@@ -31,6 +31,42 @@
   let connectionDirty=false,editingId='',returnToTest=false,pendingDeleteId='';
   const connectionFields=['th-connection-name','th-api-url'];
   const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const logPctRe=/^(?:\s*\[stderr\]\s*)?(?:[^\n|]{1,120}?:\s*(\d{1,3})%\|[^|\n]*\|.+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s*-\s*evalscope\s*-\s*INFO:\s*[A-Za-z_][A-Za-z0-9_]*\[[^\]\n]+\]\s+(\d{1,3})%\|\s*.*\[Elapsed:|(?:Downloading LFS objects|Filtering content|Uploading LFS objects|Updating files|Resolving deltas|Receiving objects|Checking out files|Compressing objects|Counting objects|Writing objects|Downloading|Fetching):\s*(\d{1,3})%\s*\([^)\n]+\).*)$/;
+  const logIterRe=/^(?:\s*\[stderr\]\s*)?[^\n|]{1,120}?:\s*\d+(?:\.\d+)?[kMGT]?(?:it|B|iB|req|obj|sample|file)s?\s*\[[^\]\n]*(?:s\/it|it\/s|\?it\/s|benchmark\/s|s\/benchmark|B\/s|iB\/s|req\/s|s\/req|sample\/s|s\/sample)[^\]\n]*\]$/;
+  const logPipRe=/^\s*[━╺╸─\s]{8,}\s+(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)\s*[kMG]?B\b/;
+  const logWaitRe=/^\s*⏳\s*\[[^\]\n]+\]\s*(?:仍在运行|已运行|已结束)\b/;
+  const logQuickRe=/(\d{1,3}%[|(])|(\d+(?:\.\d+)?[kMGT]?(?:it|B|iB|req|obj|sample|file)s?\s*\[)|[━╺╸]{4}|⏳/;
+  function renderLogView(el,text,autoScroll){
+    if(!el)return;
+    const content=text||'';
+    if(el.dataset.lastLog===content)return;
+    const wasEmpty=!el.dataset.lastLog;
+    const nearBottom=wasEmpty||(el.scrollHeight-el.scrollTop-el.clientHeight<64);
+    if(!logQuickRe.test(content)){
+      el.textContent=content;
+    }else{
+      const lines=content.split('\n');
+      el.innerHTML=lines.map(line=>{
+        if(!line||!logQuickRe.test(line))return esc(line);
+        const pm=logPctRe.exec(line);
+        if(pm){
+          const pct=Math.max(0,Math.min(100,parseInt(pm[1]||pm[2]||pm[3]||'0',10)));
+          return '<span class="th-log-prog" data-done="'+(pct>=100?'true':'false')+'" style="--pct:'+pct+'%">'+esc(line)+'</span>';
+        }
+        const pip=logPipRe.exec(line);
+        if(pip){
+          const cur=parseFloat(pip[1]),tot=parseFloat(pip[2]);
+          const pct=tot>0?Math.max(0,Math.min(100,Math.round(cur/tot*100))):0;
+          return '<span class="th-log-prog" data-done="'+(pct>=100?'true':'false')+'" style="--pct:'+pct+'%">'+esc(line)+'</span>';
+        }
+        if(logIterRe.test(line))return '<span class="th-log-prog is-indet">'+esc(line)+'</span>';
+        if(logWaitRe.test(line))return '<span class="th-log-wait" data-done="'+(line.includes('已结束')?'true':'false')+'">'+esc(line)+'</span>';
+        return esc(line);
+      }).join('\n');
+    }
+    el.dataset.lastLog=content;
+    if(autoScroll&&nearBottom)el.scrollTop=el.scrollHeight;
+  }
   const interfaceUI=window.TVVInterface({root,api,esc,legacyProtocol:()=>q('#th-protocol').value||'openai',objects:()=>state.connections,objectsReady:()=>state.connectionsLoaded,replayTargetB:()=>state.replay?.target_b,replay:()=>state.replay?.id||null,changed:()=>{update();save();invalidateChecks();},showError,withButton,renderDropdown,setDropdown});
   q('#th-bucket-numbers').innerHTML=buckets.map(b=>'<label class="th-field">'+b+' 档请求数<input type="number" step="1" id="th-n-'+b+'" data-native="N_'+b+'" placeholder="留空沿用框架规则"></label>').join('');
   const tokenizerRules=[
@@ -609,8 +645,8 @@
       q('#web-'+scope+'-items').innerHTML=rows?'<table class="th-object-table th-env-table th-space"><thead><tr><th>检查项</th><th>状态</th><th>说明</th></tr></thead><tbody>'+rows+'</tbody></table>':'';
         environmentRowsSignature[scope]=signature;
       }
-      q('#web-'+scope+'-log-panel').hidden=!job.log;q('#web-'+scope+'-log').textContent=job.log||'';
-      if(job.log&&job.status==='running'){const el=q('#web-'+scope+'-log');el.scrollTop=el.scrollHeight;}
+      q('#web-'+scope+'-log-panel').hidden=!job.log;
+      renderLogView(q('#web-'+scope+'-log'),job.log||'',Boolean(job.log&&job.status==='running'));
     }
   }
   async function followEnvironment(job){
@@ -873,7 +909,7 @@
     q('#web-task-config').innerHTML='<h3>当次配置</h3><dl class="th-fields th-space">'+Object.entries(view).map(([label,value])=>'<div><dt class="th-small">'+esc(label)+'</dt><dd style="margin:5px 0 0">'+esc(value)+'</dd></div>').join('')+'</dl><p class="th-note">未填写的参数沿用框架默认值。此处记录运行时的配置，之后修改测试对象不会更改历史记录。</p><p class="th-note">框架版本：'+esc(t.framework_commit)+'</p>';
     q('#web-artifacts').innerHTML=t.artifacts.length?t.artifacts.map(a=>{const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');return '<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="'+u+'">'+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB'+(a.path.endsWith('.html')?' · <a href="'+u+'?download=1" download>下载 HTML</a>':'')+'</p>';}).join(''):'<p class="th-note">报告尚未生成。</p>';
   }
-  async function viewTask(id){state.taskId=id;state.stage=4;lastTaskRenderStatus=null;lastResultsMarkup='';renderStages();q('#web-task-title').textContent='正在加载任务…';await refreshTask();}
+  async function viewTask(id){state.taskId=id;state.stage=4;lastTaskRenderStatus=null;lastResultsMarkup='';const logEl=q('#web-task-log');if(logEl)delete logEl.dataset.lastLog;renderStages();q('#web-task-title').textContent='正在加载任务…';await refreshTask();}
   let lastTaskRenderStatus=null,lastResultsMarkup='';
   async function refreshTask(){
     if(loadingTask||!state.taskId)return;loadingTask=true;
@@ -882,8 +918,7 @@
       currentTask=task;
       state.historyTab=task.spec.mode==='consistency'?'consistency':task.spec.mode==='perf'?'perf':'eval';
       if(statusChanged||['queued','running'].includes(task.status)){renderTask();lastTaskRenderStatus=task.status;}
-      q('#web-task-log').textContent=log.text||'等待运行日志…';
-      if(['queued','running'].includes(task.status)){const el=q('#web-task-log');el.scrollTop=el.scrollHeight;}
+      renderLogView(q('#web-task-log'),log.text||'等待运行日志…',['queued','running'].includes(task.status));
     }}finally{loadingTask=false;}
   }
   root.addEventListener('click',async e=>{
@@ -955,7 +990,7 @@
       if(b.id==='web-bl-rollback-7d'){if(confirm('确定回退到7天前的基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'7days'});baseline=null;baselineRequest=null;feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();});return;}
       if(b.id==='web-bl-snapshots'){const panel=q('#web-bl-snapshots-panel');if(!panel.hidden){panel.hidden=true;}else{await loadSnapshots();}return;}
       if(b.dataset.snapshotRestore){if(confirm('确定回退到此快照？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'snapshot:'+b.dataset.snapshotRestore});baseline=null;baselineRequest=null;feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();q('#web-bl-snapshots-panel').hidden=true;});return;}
-      if(b.dataset.taskTab){state.taskTab=b.dataset.taskTab;lastTaskRenderStatus=null;renderTask();return;}
+      if(b.dataset.taskTab){state.taskTab=b.dataset.taskTab;lastTaskRenderStatus=null;renderTask();if(state.taskTab==='reports'&&currentTask&&['queued','running'].includes(currentTask.status)){const logEl=q('#web-task-log');if(logEl)logEl.scrollTop=logEl.scrollHeight;}return;}
       if(b.dataset.historyTab){state.historyTab=b.dataset.historyTab;renderHistory();return;}
       if(b.dataset.stage){state.stage=Number(b.dataset.stage);returnToTest=false;render();if(state.stage===3)await withButton(b,'加载历史…',loadTasks);if(state.stage===5)refreshSystemStats(true);if(state.stage===6){if(currentBlTab==='eval')loadBaselineDB();else loadPerfBaselineDB();}return;}
       if(b.dataset.mode){state.mode=b.dataset.mode;render();save();invalidateChecks();}

@@ -18,6 +18,7 @@ import uuid
 
 from . import engine
 from .diagnostics import failure_details
+from .progress import format_log
 from tvv.prepare_linux import inspect_component
 
 
@@ -227,7 +228,13 @@ class Environment:
 
     def snapshot(self):
         with self.lock:
-            return copy.deepcopy({**(self.current or {}), 'groups': self.groups})
+            snap = copy.deepcopy({**(self.current or {}), 'groups': self.groups})
+        if snap.get('log'):
+            snap['log'] = format_log(snap['log'])
+        for group in (snap.get('groups') or {}).values():
+            if isinstance(group, dict) and group.get('log'):
+                group['log'] = format_log(group['log'])
+        return snap
 
     def busy(self):
         with self.lock:
@@ -406,8 +413,8 @@ class Environment:
                 self.persist()
 
     def log(self, value):
-        value = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', value)
-        value = re.sub(r'\x1b\].*?\x07', '', value)
+        value = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', value)
+        value = re.sub(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)', '', value)
         value = re.sub(r'(https?://)[^\s/@]+:[^\s/@]+@', r'\1[REDACTED]@', value)
         for key, secret in os.environ.items():
             if secret and len(secret) > 5 and re.search(r'TOKEN|PASSWORD|SECRET|API_KEY', key, re.I):
