@@ -723,6 +723,8 @@ cmd_bench_all() {
             local summary
             summary=$(find "$out" -maxdepth 4 -path "*/parallel_${p}_number_${n}/benchmark_summary.json" 2>/dev/null | head -1 || true)
             if [[ -n "$summary" ]]; then
+                # 单阶段完成后即刻回写缓存命中率，便于控制台实时展示完整阶段结果
+                python3 scripts/patch_cache_metrics.py --results-dir results --filter "$run_name" --write-back >/dev/null 2>&1 || true
                 local sr
                 sr=$(extract_success_rate "$summary")
                 tlog "✅ [$label/p=$p] done → 成功率=${sr}%"

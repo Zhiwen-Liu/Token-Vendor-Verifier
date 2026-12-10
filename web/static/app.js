@@ -744,10 +744,36 @@
       if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果刷入基线</button></div>';
     }
     else if(t.perf_results.length){
+      const isLive=['queued','running'].includes(t.status);
       const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
       const xlsxArt=(t.artifacts||[]).find(a=>a.path.includes('/_group_')&&a.path.endsWith('.xlsx'))||(t.artifacts||[]).find(a=>a.path.endsWith('.xlsx'));
       const xlsxUrl=xlsxArt?'/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+xlsxArt.path.split('/').map(encodeURIComponent).join('/'):'';
-      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">性能结果</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">新窗口预览报告</a><a class="th-link-button" href="'+reportUrl+'?download=1" download>导出 HTML 报告</a>'+(xlsxUrl?'<a class="th-link-button" href="'+xlsxUrl+'" download>导出 Excel</a>':'')+'</div></div>';
+      const livePill=isLive?'<span class="th-task-badge" data-status="running" style="margin-left:8px">实时更新中 · 已完成 '+t.perf_results.length+' 个阶段</span>':'';
+      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>性能结果</span>'+livePill+'</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">'+(isLive?'预览当前阶段报告':'新窗口预览报告')+'</a><a class="th-link-button" href="'+reportUrl+'?download=1" download>导出 HTML 报告</a>'+(xlsxUrl?'<a class="th-link-button" href="'+xlsxUrl+'" download>导出 Excel</a>':'')+'</div></div>';
+      const fmtCell=(v,u,dec=2)=>v===undefined||v===null||(typeof v==='number'&&v<0)?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(dec))+(u?' '+u:''):String(v);
+      const overviewRows=t.perf_results.map((r,i)=>{
+        const tot=r['Total Requests']||0,ok=r['Success Requests']||0;
+        const sr=tot>0?Math.round(100*ok/tot):0;
+        const adm=r.admission||null,sp=r.stream_percentiles||null;
+        let badge='<span class="th-small">—</span>';
+        if(adm?.matched){
+          if(adm.pass===true)badge='<span class="th-task-badge" data-status="succeeded">达标</span>';
+          else if(adm.pass===false)badge='<span class="th-task-badge" data-status="failed">未达标</span>';
+          else badge='<span class="th-task-badge" data-status="queued">待核对</span>';
+        }else if(adm&&adm.success_pass===false){
+          badge='<span class="th-task-badge" data-status="failed">&lt;100%</span>';
+        }
+        return '<tr><td style="text-align:left;padding:7px 8px;font-weight:600;color:var(--th-text)">#'+(i+1)+' '+esc(r.bucket||'—')+'</td>'
+          +'<td style="text-align:center;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(r['Concurrency']??'—')+'</td>'
+          +'<td style="text-align:center;padding:7px 8px;font-variant-numeric:tabular-nums;color:'+(sr>=99?'#28a745':sr>=90?'#e8a630':'#d64545')+';font-weight:600">'+sr+'% <span class="th-small">('+ok+'/'+tot+')</span></td>'
+          +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['TTFT (ms)'],'',1))+'</td>'
+          +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['TPOT (ms)'],'',2))+'</td>'
+          +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['Output Throughput (tok/s)'],'',1))+'</td>'
+          +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(sp?fmtCell(sp['P50 Rate (t/s)'],'',1):'—')+'</td>'
+          +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(sp?fmtCell(sp['P95 TTFT (s)'],'',2):'—')+'</td>'
+          +'<td style="text-align:center;padding:7px 8px">'+badge+'</td></tr>';
+      }).join('');
+      results+='<div class="th-table-wrap" style="margin:8px 0 12px;border:1px solid var(--th-line);border-radius:8px;background:var(--th-panel)"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:7px 8px">阶段 / 档位</th><th style="padding:7px 8px;text-align:center">并发</th><th style="padding:7px 8px;text-align:center">成功率</th><th style="padding:7px 8px;text-align:right">TTFT (ms)</th><th style="padding:7px 8px;text-align:right">TPOT (ms)</th><th style="padding:7px 8px;text-align:right">输出吞吐 (tok/s)</th><th style="padding:7px 8px;text-align:right">P50 Rate (t/s)</th><th style="padding:7px 8px;text-align:right">P95 TTFT (s)</th><th style="padding:7px 8px;text-align:center">准入</th></tr></thead><tbody>'+overviewRows+'</tbody></table></div>';
       t.perf_results.forEach((r,i)=>{
         const get=(k,d)=>r[k]!==undefined?r[k]:d;
         const fmt=(v,u)=>v===undefined||v===null||(typeof v==='number'&&v<0)?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(2))+' '+u:String(v);
@@ -819,13 +845,14 @@
         });
         results+='</div></div>';
       });
-      results+='<p class="th-note" style="margin-top:12px">完整结论和并发梯度请查看"报告与日志"中的 HTML 报告。</p>';
+      results+='<p class="th-note" style="margin-top:12px">'+(isLive?'压测进行中：每完成一个档位/并发阶段会自动追加到上方总表与详情卡片，无需等待全部结束。':'完整结论和并发梯度可点击上方「导出 HTML 报告」或在「报告与日志」查看。')+'</p>';
       if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果刷入基线</button></div>';
     }
-    else if(t.spec.mode!=='consistency') results='<h3>测试结果</h3><p class="th-note">'+(['queued','running'].includes(t.status)?'任务尚未结束，结果生成后自动显示。':'尚无结果摘要，请查看运行日志。')+'</p>';
+    else if(t.spec.mode!=='consistency') results='<h3>测试结果</h3><p class="th-note">'+(['queued','running'].includes(t.status)?(t.spec.mode==='perf'?'当前阶段压测进行中，首个阶段完成后将立即在此展示结果，后续每完成一个阶段自动追加。':'任务尚未结束，结果生成后自动显示。'):'尚无结果摘要，请查看运行日志。')+'</p>';
     const existingFrame=q('#interface-report-frame');
     const keepSameFrame=t.spec.mode==='consistency'&&!['queued','running'].includes(t.status)&&existingFrame&&existingFrame.dataset.taskId===t.id;
-    if(!keepSameFrame)q('#web-task-results').innerHTML=results;
+    const resultsKey=t.id+':'+results;
+    if(!keepSameFrame&&resultsKey!==lastResultsMarkup){q('#web-task-results').innerHTML=results;lastResultsMarkup=resultsKey;}
     const protocols=t.spec.mode==='consistency'?(t.spec.protocols||[t.spec.protocol]):[t.spec.protocol];
     const view={测试对象:t.object.name,接口基础地址:t.object.url+(t.object.anthropic_url?'（Anthropic：'+t.object.anthropic_url+'）':''),最终请求地址:protocols.map(p=>requestAddress(t.object,p)).join('；'),模型名称:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),测试类型:t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测'};
     if(t.spec.mode==='consistency')view.接口用例=t.spec.case_ids.join('、');
@@ -836,8 +863,8 @@
     q('#web-task-config').innerHTML='<h3>当次配置</h3><dl class="th-fields th-space">'+Object.entries(view).map(([label,value])=>'<div><dt class="th-small">'+esc(label)+'</dt><dd style="margin:5px 0 0">'+esc(value)+'</dd></div>').join('')+'</dl><p class="th-note">未填写的参数沿用框架默认值。此处记录运行时的配置，之后修改测试对象不会更改历史记录。</p><p class="th-note">框架版本：'+esc(t.framework_commit)+'</p>';
     q('#web-artifacts').innerHTML=t.artifacts.length?t.artifacts.map(a=>{const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');return '<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="'+u+'">'+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB'+(a.path.endsWith('.html')?' · <a href="'+u+'?download=1" download>下载 HTML</a>':'')+'</p>';}).join(''):'<p class="th-note">报告尚未生成。</p>';
   }
-  async function viewTask(id){state.taskId=id;state.stage=4;lastTaskRenderStatus=null;renderStages();q('#web-task-title').textContent='正在加载任务…';await refreshTask();}
-  let lastTaskRenderStatus=null;
+  async function viewTask(id){state.taskId=id;state.stage=4;lastTaskRenderStatus=null;lastResultsMarkup='';renderStages();q('#web-task-title').textContent='正在加载任务…';await refreshTask();}
+  let lastTaskRenderStatus=null,lastResultsMarkup='';
   async function refreshTask(){
     if(loadingTask||!state.taskId)return;loadingTask=true;
     try{const id=state.taskId;const [task,log]=await Promise.all([api('/tasks/'+id),api('/tasks/'+id+'/logs'),loadBaseline()]);if(id===state.taskId){

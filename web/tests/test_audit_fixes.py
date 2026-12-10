@@ -313,3 +313,68 @@ def test_perf_buckets_and_ladder_accept_flexible_separators_and_explain_invalid(
             'options': {'perf-command': 'bench-all', 'buckets': '1k 8k 16k'},
         })
     assert '1k 9k 16k 32k 64k 128k 200k 512k 1m' in str(exc_info.value)
+
+
+def test_perf_incremental_live_stage_results_and_report(tmp_path):
+    """Running perf tasks expose completed stages incrementally from work/perf/results before final publish."""
+    import os
+    app = create_app(tmp_path, run_jobs=False)
+    with TestClient(app, headers=HEADERS) as client:
+        tid = 'perflive0001234567890abcdef12345'
+        app.state.store.execute(
+            'INSERT INTO tasks(id,payload,secrets,status,created,finished) VALUES(?,?,?,?,?,?)',
+            (tid, json.dumps({
+                'spec': {
+                    'mode': 'perf', 'model': 'GLM-5.4', 'protocol': 'openai', 'datasets': [],
+                    'options': {'perf-command': 'bench-all', 'buckets': '1k 9k'},
+                },
+                'object': {'name': 'kerapi', 'url': 'https://vendor.example/v1'},
+                'framework_commit': '6e7a150',
+            }), app.state.store.encrypt({}), 'running', '2026-12-10T12:00:00+00:00', None),
+        )
+        # Before any stage finishes -> empty perf_results.
+        r0 = client.get(f'/api/tasks/{tid}')
+        assert r0.status_code == 200 and r0.json()['perf_results'] == []
+
+        # Stage 1 finishes in work/perf/results/ (artifacts/ is still empty).
+        s1_dir = tmp_path / 'tasks' / tid / 'work/perf/results/perf-1k-20261210-2000/GLM-5.4/parallel_1_number_20'
+        s1_dir.mkdir(parents=True)
+        s1_summary = s1_dir / 'benchmark_summary.json'
+        s1_summary.write_text(json.dumps({
+            'Total Requests': 20, 'Success Requests': 20, 'Concurrency': 1,
+            'TTFT (ms)': 1250.0, 'TPOT (ms)': 14.2, 'Output Throughput (tok/s)': 70.4,
+            'KV Cache Hit Rate (%)': 0.0,
+        }))
+        r1 = client.get(f'/api/tasks/{tid}')
+        assert r1.status_code == 200
+        pr1 = r1.json()['perf_results']
+        assert len(pr1) == 1 and pr1[0]['bucket'] == '1k' and pr1[0]['Concurrency'] == 1
+        assert pr1[0]['KV Cache Hit Rate (%)'] == 0.0
+
+        # Live HTML report preview works mid-run too.
+        r_html = client.get(f'/api/tasks/{tid}/report')
+        assert r_html.status_code == 200 and '1k' in r_html.text and 'GLM-5.4' in r_html.text
+
+        # Cache metrics patch updates stage 1 summary -> cache invalidates and reflects new hit rate.
+        s1_summary.write_text(json.dumps({
+            'Total Requests': 20, 'Success Requests': 20, 'Concurrency': 1,
+            'TTFT (ms)': 1250.0, 'TPOT (ms)': 14.2, 'Output Throughput (tok/s)': 70.4,
+            'KV Cache Hit Rate (%)': 98.5,
+        }))
+        st = s1_summary.stat()
+        os.utime(s1_summary, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+
+        # Stage 2 finishes in work/perf/results/ -> both stages immediately returned sorted by (bucket, concurrency).
+        s2_dir = tmp_path / 'tasks' / tid / 'work/perf/results/perf-9k-20261210-2005/GLM-5.4/parallel_8_number_60'
+        s2_dir.mkdir(parents=True)
+        (s2_dir / 'benchmark_summary.json').write_text(json.dumps({
+            'Total Requests': 60, 'Success Requests': 60, 'Concurrency': 8,
+            'TTFT (ms)': 1820.0, 'TPOT (ms)': 15.1, 'Output Throughput (tok/s)': 520.0,
+            'KV Cache Hit Rate (%)': 92.3,
+        }))
+        r2 = client.get(f'/api/tasks/{tid}')
+        pr2 = r2.json()['perf_results']
+        assert len(pr2) == 2
+        assert [(x['bucket'], x['Concurrency']) for x in pr2] == [('1k', 1), ('9k', 8)]
+        assert pr2[0]['KV Cache Hit Rate (%)'] == 98.5
+        assert pr2[1]['KV Cache Hit Rate (%)'] == 92.3

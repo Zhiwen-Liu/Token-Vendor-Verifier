@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager, contextmanager
+import copy
 from datetime import datetime, timedelta, timezone
 import fcntl
 import html
@@ -40,6 +41,8 @@ PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)
                 'P50 Rate (t/s)', 'P5 Rate (t/s)', 'P50 TTFT (s)', 'P95 TTFT (s)']
 
 _BUCKET_DIR_RE = re.compile(r'^perf-([0-9a-zA-Z]+)-\d{8}-\d{4}$')
+_PERF_ENRICH_CACHE: dict[tuple, dict] = {}
+_PERF_ENRICH_CACHE_LOCK = threading.Lock()
 
 
 def _iter_perf_summaries(root: Path) -> list[Path]:
@@ -229,6 +232,62 @@ def _perf_sort_key(item: dict) -> tuple[int, int]:
     except (TypeError, ValueError):
         conc = 0
     return (b_tok, conc)
+
+
+def _load_perf_results(folder: Path, task: dict) -> list[dict]:
+    """Load perf stage results from published artifacts, or live from work/perf/results while running."""
+    artifacts_root = folder / 'artifacts'
+    work_perf_root = folder / 'work' / 'perf' / 'results'
+    is_live = task.get('status') in ('queued', 'running')
+    if is_live and work_perf_root.exists():
+        scan_root = work_perf_root
+        summary_paths = _iter_perf_summaries(work_perf_root)
+    else:
+        scan_root = artifacts_root
+        summary_paths = _iter_perf_summaries(artifacts_root)
+        if not summary_paths and work_perf_root.exists():
+            scan_root = work_perf_root
+            summary_paths = _iter_perf_summaries(work_perf_root)
+
+    opts = task.get('spec', {}).get('options', {})
+    adm_sig = (
+        (opts.get('admission-model') or task.get('spec', {}).get('model') or '').strip(),
+        str(opts.get('admission-ratio') or ''),
+        (opts.get('bucket') or '').strip().lower(),
+    )
+    results = []
+    for p in summary_paths:
+        try:
+            resolved = p.resolve()
+            s_stat = resolved.stat()
+            stats_path = resolved.parent / 'benchmark_stream_stats.json'
+            db_path = resolved.parent / 'benchmark_data.db'
+            aux_stat = (
+                stats_path.stat().st_mtime_ns if stats_path.is_file() else 0,
+                db_path.stat().st_mtime_ns if db_path.is_file() else 0,
+            )
+            cache_key = (str(resolved), s_stat.st_mtime_ns, s_stat.st_size, aux_stat, adm_sig)
+        except OSError:
+            continue
+        with _PERF_ENRICH_CACHE_LOCK:
+            cached = _PERF_ENRICH_CACHE.get(cache_key)
+        if cached is not None:
+            results.append(copy.deepcopy(cached))
+            continue
+        try:
+            perf = json.loads(resolved.read_text(encoding='utf-8'), parse_constant=lambda _: None)
+        except (ValueError, OSError):
+            continue
+        if not isinstance(perf, dict):
+            continue
+        enriched = _enrich_perf_result(p, scan_root, perf, task)
+        with _PERF_ENRICH_CACHE_LOCK:
+            if len(_PERF_ENRICH_CACHE) >= 512:
+                _PERF_ENRICH_CACHE.clear()
+            _PERF_ENRICH_CACHE[cache_key] = copy.deepcopy(enriched)
+        results.append(enriched)
+    results.sort(key=_perf_sort_key)
+    return results
 
 
 def now():
@@ -1153,15 +1212,7 @@ def create_app(data_dir=None, run_jobs=True):
             except (ValueError, OSError):
                 continue
         task['eval_results'] = summaries
-        perf_results = []
-        for p in _iter_perf_summaries(root):
-            try:
-                perf = json.loads(p.read_text(), parse_constant=lambda _: None)
-            except (ValueError, OSError):
-                continue
-            perf_results.append(_enrich_perf_result(p, root, perf, task))
-        perf_results.sort(key=_perf_sort_key)
-        task['perf_results'] = perf_results
+        task['perf_results'] = _load_perf_results(folder, task)
         if task['spec']['mode'] == 'consistency':
             task['interface_results'] = interface.summary(store, task_id)
         return task
@@ -1209,18 +1260,11 @@ def create_app(data_dir=None, run_jobs=True):
         root = folder / 'artifacts'
         model_tag = re.sub(r'[^0-9A-Za-z._-]+', '-', str(task.get('spec', {}).get('model') or 'report')).strip('-') or 'report'
         if mode == 'perf':
-            native_html = tr.find_native_perf_html(root)
+            native_html = None if task.get('status') in ('queued', 'running') else tr.find_native_perf_html(root)
             if native_html is not None:
                 html_text = native_html.read_text(encoding='utf-8', errors='replace')
             else:
-                perf_results = []
-                for p in _iter_perf_summaries(root):
-                    try:
-                        perf = json.loads(p.read_text(), parse_constant=lambda _: None)
-                    except (ValueError, OSError):
-                        continue
-                    perf_results.append(_enrich_perf_result(p, root, perf, task))
-                perf_results.sort(key=_perf_sort_key)
+                perf_results = _load_perf_results(folder, task)
                 if not perf_results:
                     raise HTTPException(404, '尚无性能测试结果，无法导出报告')
                 html_text = tr.render_perf_report(task, perf_results)
