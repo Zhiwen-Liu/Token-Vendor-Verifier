@@ -45,7 +45,7 @@ do_pip_install() {
 }
 
 ensure_eval_deps() {
-    local lock_file="/tmp/ai_evaluagtion_eval_pip_install.lock"
+    local lock_file="/tmp/ai_evaluation_eval_pip_install.lock"
     echo "[deps] 按 requirements.txt 固定版本安装效果评测依赖..."
     (
         # flock 仅 Linux 自带；macOS 无此命令时跳过加锁直接安装

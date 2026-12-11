@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import json
 import re
+import threading
 
 from . import VERSION
 
@@ -877,11 +878,20 @@ def _summary_params(body):
     return out
 
 
+_CATALOG_CACHE: dict[tuple[str, str | None], list[dict]] = {}
+_CATALOG_CACHE_LOCK = threading.Lock()
+
+
 def catalog(profile=DEFAULT_PROFILE, protocol=None):
     from .wire import request_body
 
     if profile not in PROFILES or (protocol is not None and protocol not in PROTOCOLS):
         raise ValueError('请选择支持的测试套件和接口协议')
+    cache_key = (profile, protocol)
+    with _CATALOG_CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(cache_key)
+    if cached is not None:
+        return deepcopy(cached)
     rows = []
     for template in SUITES[profile]:
         current = template['protocol']
@@ -899,6 +909,8 @@ def catalog(profile=DEFAULT_PROFILE, protocol=None):
             item['output_limit']['value'] = body[field]
         item['summary_params'] = _summary_params(body)
         rows.append(item)
+    with _CATALOG_CACHE_LOCK:
+        _CATALOG_CACHE[cache_key] = deepcopy(rows)
     return rows
 
 

@@ -452,8 +452,8 @@ def pre_check(args):
         datasets_list = known_ds if is_all else [d.strip() for d in args.datasets.split(',')]
     else:
         datasets_list = []
-    _judge_datasets = {'hle', 'simple_qa'}
-    if _judge_datasets & set(datasets_list) or is_all:
+    _judge_datasets = {k for k, v in SUPPORTED_DATASETS.items() if v.get('requires_judge_model')} | {'hle', 'simple_qa'}
+    if _judge_datasets & set(datasets_list) or is_all or args.judge_strategy in ('llm', 'llm_recall'):
         err = _validate_not_empty(args.judge_model, '--judge_model（LLM Judge 需要）')
         if err:
             errors.append(err)
@@ -667,19 +667,27 @@ def build_eval_command(args, dataset_key, run_dir=None, *, use_cached_tau2=True)
     judge_strategy = (args.judge_strategy if args.judge_strategy is not None
                       else ds_config['judge_strategy'])
 
-    output_dir = args.output_dir or get_result_dir(args.provider, args.model_name, dataset_key, run_dir)
+    selected_datasets = []
+    if getattr(args, 'datasets', None):
+        _known_ds, _unknown_ds = resolve_datasets(args.datasets)
+        selected_datasets = _known_ds + _unknown_ds
+    if args.output_dir:
+        output_dir = os.path.join(args.output_dir, dataset_key) if len(selected_datasets) > 1 else args.output_dir
+    else:
+        output_dir = get_result_dir(args.provider, args.model_name, dataset_key, run_dir)
 
-    # use_cache 支持传 run 根目录：当 <cache>/<数据集key>/predictions 存在时，
+    # use_cache 支持传 run 根目录或单数据集目录（含 /cache 后缀）：当 <cache>/<数据集key>/predictions 存在时，
     # 就地续跑该数据集目录（work-dir 与 use-cache 同目录，evalscope 原地恢复）。
     use_cache_arg = args.use_cache
     if use_cache_arg:
+        norm_cache = os.path.normpath(use_cache_arg)
+        if os.path.basename(norm_cache) == 'cache' and os.path.isdir(os.path.join(os.path.dirname(norm_cache), 'predictions')):
+            use_cache_arg = os.path.dirname(norm_cache)
         per_ds_cache = os.path.join(use_cache_arg, dataset_key)
         if os.path.isdir(os.path.join(per_ds_cache, 'predictions')):
             output_dir = per_ds_cache
             use_cache_arg = per_ds_cache
-        elif os.path.isdir(os.path.join(use_cache_arg, 'predictions')) and (
-            not getattr(args, 'datasets', None) or len(resolve_datasets(args.datasets)[0]) <= 1
-        ):
+        elif os.path.isdir(os.path.join(use_cache_arg, 'predictions')) and len(selected_datasets) <= 1:
             output_dir = use_cache_arg
         else:
             # This dataset has not started yet; do not point it at another dataset's cache.
@@ -721,13 +729,20 @@ def build_eval_command(args, dataset_key, run_dir=None, *, use_cached_tau2=True)
         cmd.extend(['--repeats', str(repeats)])
     cmd.extend(['--eval-batch-size', str(eval_batch_size)])
 
-    # 需 LLM Judge 的数据集
-    if dataset_key in ('hle', 'simple_qa'):
+    # 需 LLM Judge 的数据集或显式启用 llm/llm_recall 裁判策略
+    needs_judge = (
+        ds_config.get('requires_judge_model', False)
+        or dataset_key in ('hle', 'simple_qa')
+        or judge_strategy in ('llm', 'llm_recall')
+    )
+    if needs_judge and (args.judge_model or args.judge_base_url or args.judge_api_key):
         judge_model_args = {
             "model_id": args.judge_model,
             "api_key": args.judge_api_key,
             "api_url": args.judge_base_url,
         }
+        if args.request_timeout is not None:
+            judge_model_args["generation_config"] = {"timeout": args.request_timeout}
         cmd.extend(['--judge-model-args', json.dumps(judge_model_args)])
 
     # 本地数据集缓存目录：默认 eval/datasets，可由 --dataset_dir 覆盖
@@ -775,15 +790,18 @@ def build_eval_command(args, dataset_key, run_dir=None, *, use_cached_tau2=True)
                     dataset_args.setdefault('tau2_bench', {})['local_path'] = cached
             except Exception:
                 pass  # No local cache: the adapter retains its native download flow.
+        tau2_gen_config = {
+            # 与主模型采样温度保持同一口径（注册表默认 1.0）
+            "temperature": float(temperature),
+            "max_tokens": 32768,
+        }
+        if args.request_timeout is not None:
+            tau2_gen_config["timeout"] = args.request_timeout
         dataset_args.setdefault('tau2_bench', {})['extra_params'] = {
             "user_model": args.model_name,
             "api_key": args.api_key,
             "api_base": args.base_url,
-            "generation_config": {
-                # 与主模型采样温度保持同一口径（注册表默认 1.0）
-                "temperature": float(temperature),
-                "max_tokens": 32768,
-            },
+            "generation_config": tau2_gen_config,
         }
         subsets = []
         if args.subset_list:
@@ -1411,7 +1429,10 @@ def main():
     # 避免 eval/results/*/*/eval_summary.json 捞到其他历史 run 的结果。
     run_dir = args.output_dir or make_run_dir(args.provider, args.model_name)
     if args.use_cache and not args.output_dir and os.path.isdir(args.use_cache):
-        run_dir = os.path.abspath(args.use_cache)
+        cache_abs = os.path.abspath(args.use_cache)
+        if os.path.basename(cache_abs) == 'cache' and os.path.isdir(os.path.join(os.path.dirname(cache_abs), 'predictions')):
+            cache_abs = os.path.dirname(cache_abs)
+        run_dir = cache_abs
 
     # 确定结果根目录（run 目录本身，即所有产物的共同父目录）
     scripts_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1473,7 +1494,7 @@ def main():
         print(f"  并发数:     {ebs}")
         if is_mm:
             print(f"  模态:       {ds_config['multimodal']}（多模态数据集，默认关闭思考模式）")
-        if ds_key in ('hle', 'simple_qa'):
+        if ds_config.get('requires_judge_model', False) or ds_key in ('hle', 'simple_qa') or judge in ('llm', 'llm_recall'):
             print(f"  Judge模型:  {args.judge_model}")
         if ds_key == 'tau2_bench' and args.subset_list:
             print(f"  Domain:     {args.subset_list}")

@@ -460,6 +460,14 @@ class Store:
             row['secrets'] = self.decrypt(secret)
         return row
 
+    def all_tasks(self):
+        result = []
+        for row in self.rows('SELECT * FROM tasks ORDER BY created DESC'):
+            row.update(json.loads(row.pop('payload')))
+            row.pop('secrets', None)
+            result.append(row)
+        return result
+
     def _snapshot_baselines(self, label):
         eval_data = json.dumps([dict(r) for r in self.db.execute('SELECT * FROM baselines')])
         perf_data = json.dumps([dict(r) for r in self.db.execute('SELECT * FROM perf_baselines')])
@@ -1191,6 +1199,25 @@ def create_app(data_dir=None, run_jobs=True):
     def replay(task_id: str, data: TaskInput):
         return enqueue(data, task_id)
 
+    retryable_cache: dict[str, tuple] = {}
+    retryable_cache_lock = threading.Lock()
+
+    def _eval_dir_sig(eval_dir: Path):
+        try:
+            st = eval_dir.stat()
+            children = []
+            with os.scandir(eval_dir) as it:
+                for entry in it:
+                    try:
+                        est = entry.stat(follow_symlinks=False)
+                        children.append((entry.name, est.st_ino, est.st_mtime_ns))
+                    except OSError:
+                        continue
+            children.sort()
+            return (st.st_ino, st.st_mtime_ns, tuple(children))
+        except OSError:
+            return None
+
     def retryable_failed_datasets(task, folder):
         """Return list of dataset keys in a succeeded eval task that have skipped samples AND retained predictions."""
         if task['status'] != 'succeeded' or task.get('spec', {}).get('mode') != 'eval':
@@ -1198,18 +1225,52 @@ def create_app(data_dir=None, run_jobs=True):
         eval_dir = folder / 'artifacts' / 'eval'
         if not eval_dir.is_dir():
             return []
+        cache_key = str(eval_dir)
+        dir_sig = _eval_dir_sig(eval_dir)
+        if dir_sig is not None:
+            with retryable_cache_lock:
+                cached = retryable_cache.get(cache_key)
+            if cached is not None and cached[0] == dir_sig:
+                _, files_sig, cached_ds = cached
+                still_valid = True
+                for sp_str, sp_mtime, sp_size, pred_sig in files_sig:
+                    try:
+                        sst = os.stat(sp_str)
+                        if sst.st_mtime_ns != sp_mtime or sst.st_size != sp_size:
+                            still_valid = False
+                            break
+                        if any(os.path.isdir(pd) != existed for pd, existed in pred_sig):
+                            still_valid = False
+                            break
+                    except OSError:
+                        still_valid = False
+                        break
+                if still_valid:
+                    return list(cached_ds)
         failed_ds = []
+        files_sig = []
         for summary_path in eval_dir.glob('**/all_eval_summary.json'):
             run_dir = summary_path.parent
             try:
+                sst = summary_path.stat()
                 summary = json.loads(summary_path.read_text(), parse_constant=lambda _: None)
             except (ValueError, OSError):
                 continue
+            pred_checks = []
             for r in summary.get('results', []):
                 ds = r.get('dataset')
-                if ds and (r.get('skipped_count') or 0) > 0 and (run_dir / ds / 'predictions').is_dir():
-                    if ds not in failed_ds:
+                if ds and (r.get('skipped_count') or 0) > 0:
+                    pred_dir = run_dir / ds / 'predictions'
+                    existed = pred_dir.is_dir()
+                    pred_checks.append((str(pred_dir), existed))
+                    if existed and ds not in failed_ds:
                         failed_ds.append(ds)
+            files_sig.append((str(summary_path), sst.st_mtime_ns, sst.st_size, tuple(pred_checks)))
+        if dir_sig is not None:
+            with retryable_cache_lock:
+                if len(retryable_cache) >= 512:
+                    retryable_cache.clear()
+                retryable_cache[cache_key] = (dir_sig, tuple(files_sig), tuple(failed_ds))
         return failed_ds
 
     def retryable_failed(task, folder):
@@ -1230,13 +1291,13 @@ def create_app(data_dir=None, run_jobs=True):
     @app.get('/api/tasks')
     def tasks():
         result = []
-        for row in store.rows('SELECT id FROM tasks ORDER BY created DESC'):
-            task = store.task(row['id'])
+        for task in store.all_tasks():
+            folder = store.directory / 'tasks' / task['id']
             if task['status'] in ('queued', 'running'):
-                task['progress'] = task_progress(task, store.directory / 'tasks' / task['id'])
+                task['progress'] = task_progress(task, folder)
             task['paused'] = runner.paused and runner.current_task_id == task['id']
-            task['can_continue'] = task['status'] == 'interrupted' and task.get('spec', {}).get('mode') == 'eval' and (store.directory / 'tasks' / task['id'] / 'work').exists()
-            task['can_retry_failed'] = retryable_failed(task, store.directory / 'tasks' / task['id'])
+            task['can_continue'] = task['status'] == 'interrupted' and task.get('spec', {}).get('mode') == 'eval' and (folder / 'work').exists()
+            task['can_retry_failed'] = retryable_failed(task, folder)
             result.append(task)
         return result
 
@@ -1383,7 +1444,11 @@ def create_app(data_dir=None, run_jobs=True):
             task = store.task(task_id)
             if task['status'] in ('queued', 'running'):
                 raise HTTPException(409, '任务仍在运行，结束后可删除')
-            shutil.rmtree(task_folder(task_id), ignore_errors=False) if task_folder(task_id).exists() else None
+            folder = task_folder(task_id)
+            if folder.exists():
+                shutil.rmtree(folder, ignore_errors=False)
+            with retryable_cache_lock:
+                retryable_cache.pop(str(folder / 'artifacts' / 'eval'), None)
             store.execute('DELETE FROM tasks WHERE id=?', (task_id,))
             return {'deleted': True}
 

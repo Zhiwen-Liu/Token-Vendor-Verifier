@@ -712,3 +712,109 @@ def test_audit_batch_reports_dashboard_and_consistency_checks(tmp_path):
     by_id = {c['id']: c for c in res['checks']}
     assert by_id['step2.visible_reasoning']['status'] == 'fail'
     assert by_id['clear_thinking_effect']['status'] == 'fail'
+
+
+def test_p2_catalog_cache_and_tasks_retryable_cache(tmp_path):
+    import os
+    from tvv.consistency import catalog as cat_mod
+
+    # 1. catalog() caches entries and returns isolated deep copies.
+    c1 = cat_mod.catalog('zhipu', 'openai')
+    c2 = cat_mod.catalog('zhipu', 'openai')
+    assert c1 == c2 and len(c1) > 0
+    orig_name = c1[0]['name']
+    c1[0]['name'] = 'MUTATED'
+    c1[0]['summary_params']['mutated'] = True
+    c3 = cat_mod.catalog('zhipu', 'openai')
+    assert c3[0]['name'] == orig_name
+    assert 'mutated' not in c3[0]['summary_params']
+
+    # 2. GET /api/tasks single-query + mtime-validated retryable_failed cache.
+    app = create_app(tmp_path, run_jobs=False)
+    tid = 'evalcache0001234567890abcdef1234'
+    app.state.store.execute(
+        'INSERT INTO tasks(id,payload,secrets,status,created,finished) VALUES(?,?,?,?,?,?)',
+        (tid, json.dumps({
+            'spec': {'mode': 'eval', 'model': 'GLM-5.4', 'protocol': 'openai', 'datasets': ['gpqa_diamond'], 'options': {}},
+            'object': {'name': 'kerapi', 'url': 'https://vendor.example/v1'},
+        }), app.state.store.encrypt({'api_key': 'sk-secret-value'}), 'succeeded', '2026-12-11T01:00:00+00:00', '2026-12-11T01:10:00+00:00'),
+    )
+    run_dir = tmp_path / 'tasks' / tid / 'artifacts/eval/run_01'
+    (run_dir / 'gpqa_diamond' / 'predictions').mkdir(parents=True)
+    summary_file = run_dir / 'all_eval_summary.json'
+    summary_file.write_text(json.dumps({'results': [{'dataset': 'gpqa_diamond', 'skipped_count': 2}]}))
+
+    with TestClient(app, headers=HEADERS) as client:
+        rows1 = client.get('/api/tasks').json()
+        assert len(rows1) == 1 and rows1[0]['can_retry_failed'] is True
+        assert 'secrets' not in rows1[0]
+        # Second call hits cache and returns identical result.
+        rows2 = client.get('/api/tasks').json()
+        assert rows2[0]['can_retry_failed'] is True
+        # Mutating all_eval_summary.json invalidates cache immediately.
+        summary_file.write_text(json.dumps({'results': [{'dataset': 'gpqa_diamond', 'skipped_count': 0}]}))
+        st = summary_file.stat()
+        os.utime(summary_file, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+        rows3 = client.get('/api/tasks').json()
+        assert rows3[0]['can_retry_failed'] is False
+
+
+def test_p2_sla_multi_concurrency_and_eval_cli_fixes(tmp_path, monkeypatch):
+    import sys
+    from tvv.perf.scripts import sla_eval
+    from tvv.eval.scripts import run_eval
+
+    # 1. Same-minute perf directory with 2 concurrencies -> sla_eval captures BOTH rows.
+    group_dir = tmp_path / '_group_20261211-1200'
+    for par in (1, 5):
+        step = group_dir / 'perf-1k-20261211-1200' / 'GLM-5.4' / f'parallel_{par}_number_{par * 10}'
+        step.mkdir(parents=True)
+        (step / 'benchmark_summary.json').write_text(json.dumps({
+            'Total Requests': par * 10, 'Success Requests': par * 10, 'Concurrency': par,
+            'TTFT (ms)': 500.0 + par * 100, 'Avg Input Tokens': 1024, 'Avg Output Tokens': 200,
+            'Total Throughput (tok/s)': 80.0 * par,
+        }))
+    agg = sla_eval._build_aggregated_from_evalscope_group(group_dir)
+    assert len(agg['rows']) == 2
+    assert [r['concurrency'] for r in agg['rows']] == [1, 5]
+    assert len({r['dataset'] for r in agg['rows']}) == 2
+
+    # 2. run_eval CLI: judge & tau2 timeout propagation, multi-dataset --output_dir isolation, /cache normalization.
+    base_argv = [
+        'run_eval.py', '--model_name', 'GLM-5.4', '--base_url', 'https://v.example/v1', '--api_key', 'sk-test',
+        '--judge_model', 'gpt-4o', '--judge_base_url', 'https://judge.example/v1', '--judge_api_key', 'sk-judge',
+        '--request_timeout', '77', '--datasets', 'hle,tau2_bench', '--output_dir', str(tmp_path / 'out'),
+    ]
+    monkeypatch.setattr(sys, 'argv', base_argv)
+    args = run_eval.parse_args()
+    cmd_hle, out_hle = run_eval.build_eval_command(args, 'hle')
+    assert out_hle == str(tmp_path / 'out' / 'hle')
+    jargs = json.loads(cmd_hle[cmd_hle.index('--judge-model-args') + 1])
+    assert jargs['generation_config']['timeout'] == 77
+
+    cmd_tau2, out_tau2 = run_eval.build_eval_command(args, 'tau2_bench', use_cached_tau2=False)
+    assert out_tau2 == str(tmp_path / 'out' / 'tau2_bench')
+    dargs = json.loads(cmd_tau2[cmd_tau2.index('--dataset-args') + 1])
+    assert dargs['tau2_bench']['extra_params']['generation_config']['timeout'] == 77
+
+    # --judge_strategy llm on a non-hle dataset also forwards --judge-model-args.
+    monkeypatch.setattr(sys, 'argv', [
+        'run_eval.py', '--model_name', 'GLM-5.4', '--base_url', 'https://v.example/v1', '--api_key', 'sk-test',
+        '--judge_model', 'gpt-4o', '--judge_base_url', 'https://judge.example/v1', '--judge_api_key', 'sk-judge',
+        '--judge_strategy', 'llm', '--datasets', 'aime25',
+    ])
+    args_llm = run_eval.parse_args()
+    cmd_llm, _ = run_eval.build_eval_command(args_llm, 'aime25')
+    assert '--judge-model-args' in cmd_llm
+
+    # --use_cache ending in /cache resolves cleanly to its sibling predictions/ parent.
+    ds_dir = tmp_path / 'cached_run' / 'aime25'
+    (ds_dir / 'predictions').mkdir(parents=True)
+    (ds_dir / 'cache').mkdir(parents=True)
+    monkeypatch.setattr(sys, 'argv', [
+        'run_eval.py', '--model_name', 'GLM-5.4', '--base_url', 'https://v.example/v1', '--api_key', 'sk-test',
+        '--datasets', 'aime25', '--use_cache', str(ds_dir / 'cache'),
+    ])
+    args_cache = run_eval.parse_args()
+    cmd_cache, out_cache = run_eval.build_eval_command(args_cache, 'aime25')
+    assert out_cache == str(ds_dir) and cmd_cache[cmd_cache.index('--use-cache') + 1] == str(ds_dir)

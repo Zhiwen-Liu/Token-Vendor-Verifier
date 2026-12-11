@@ -57,9 +57,10 @@ set -eu
 KIT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$KIT_DIR"
 
-# 注入 sitecustomize 兼容补丁：修复 transformers 5.x 下 apply_chat_template 返回
-# BatchEncoding 导致的 evalscope token 计数错误（produced no conversations）
-export PYTHONPATH="$KIT_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}"
+# 兼容补丁路径（sitecustomize.py）：修复 transformers 5.x 下 apply_chat_template 返回
+# BatchEncoding 导致的 evalscope token 计数错误，并支持 warmup_short；仅在调用 evalscope perf 时按命令注入，
+# 避免影响本脚本中其他辅助 python3 子进程。
+EVALSCOPE_PYTHONPATH="$KIT_DIR/scripts${PYTHONPATH:+:$PYTHONPATH}"
 
 # .env 在项目根目录 configs/ 下（perf 的上一级）
 ROOT_DIR="$(cd "$KIT_DIR/.." && pwd)"
@@ -452,7 +453,7 @@ cmd_bench() {
     echo "        out=$out"
     echo ""
 
-    evalscope perf \
+    PYTHONPATH="$EVALSCOPE_PYTHONPATH" evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
         --tokenizer-path "$TOKENIZER_LOCAL_PATH" \
         --url "$API_URL" --api-key "$API_KEY" \
@@ -694,7 +695,7 @@ cmd_bench_all() {
             # stdbuf 让 evalscope 输出无缓冲，tee 同时写日志和控制台（QCI 可实时看到进度）
             local step_log="$out/run.log"
             [[ -f "$step_log" ]] && step_log="$out/run-p${p}-n${n}.log"
-            line_buffered evalscope perf \
+            PYTHONPATH="$EVALSCOPE_PYTHONPATH" line_buffered evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
         --tokenizer-path "$TOKENIZER_LOCAL_PATH" \
         --url "$API_URL" --api-key "$API_KEY" \

@@ -226,7 +226,7 @@ def main():
         db_stats = {}
         rows = load_rows(db, db_stats)
         _merge_stats(stats, db_stats)
-        run_name = os.path.relpath(os.path.dirname(os.path.dirname(db)), args.results_dir)
+        run_name = os.path.relpath(os.path.dirname(db), args.results_dir)
 
         if not rows:
             # OpenAI 规范下 usage 是独立 chunk，evalscope 已解析并写入 summary；

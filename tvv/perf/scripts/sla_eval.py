@@ -261,72 +261,81 @@ def _build_aggregated_from_evalscope_group(group_dir: Path) -> Dict[str, Any]:
         key=lambda p: p.name,
     )
 
+    seen_summaries = set()
     for run_dir in run_dirs:
         # 资源目录跳过
         if run_dir.name in {"summary", "group.log"} or run_dir.name.endswith(".log"):
             continue
-        bench_summary = next(run_dir.rglob("benchmark_summary.json"), None)
-        if bench_summary is None:
-            continue
-        try:
-            summary = json.loads(bench_summary.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-
-        pct_path = bench_summary.parent / "benchmark_percentile.json"
-        p50_ttft_s: Optional[float] = None
-        p90_ttft_s: Optional[float] = None
-        if pct_path.is_file():
+        summary_files = sorted(run_dir.rglob("benchmark_summary.json"), key=lambda p: str(p))
+        multi_step = len(summary_files) > 1
+        for bench_summary in summary_files:
             try:
-                pct_list = json.loads(pct_path.read_text(encoding="utf-8")) or []
-                for item in pct_list:
-                    pct = str(item.get("Percentiles", "")).strip()
-                    ttft_ms = item.get("TTFT (ms)")
-                    if ttft_ms is None:
-                        continue
-                    if pct == "50%":
-                        p50_ttft_s = float(ttft_ms) / 1000.0
-                    elif pct == "90%":
-                        p90_ttft_s = float(ttft_ms) / 1000.0
+                resolved_summary = bench_summary.resolve()
+            except OSError:
+                resolved_summary = bench_summary
+            if resolved_summary in seen_summaries:
+                continue
+            seen_summaries.add(resolved_summary)
+            try:
+                summary = json.loads(bench_summary.read_text(encoding="utf-8"))
             except Exception:
-                pass
+                continue
 
-        total_req = float(summary.get("Total Requests", 0) or 0)
-        success_req = float(summary.get("Success Requests", 0) or 0)
-        success_rate_f = (success_req / total_req) if total_req > 0 else 0.0
+            pct_path = bench_summary.parent / "benchmark_percentile.json"
+            p50_ttft_s: Optional[float] = None
+            p90_ttft_s: Optional[float] = None
+            if pct_path.is_file():
+                try:
+                    pct_list = json.loads(pct_path.read_text(encoding="utf-8")) or []
+                    for item in pct_list:
+                        pct = str(item.get("Percentiles", "")).strip()
+                        ttft_ms = item.get("TTFT (ms)")
+                        if ttft_ms is None:
+                            continue
+                        if pct == "50%":
+                            p50_ttft_s = float(ttft_ms) / 1000.0
+                        elif pct == "90%":
+                            p90_ttft_s = float(ttft_ms) / 1000.0
+                except Exception:
+                    pass
 
-        avg_ttft_ms = summary.get("TTFT (ms)")
-        avg_ttft_s = (float(avg_ttft_ms) / 1000.0) if avg_ttft_ms is not None else None
+            total_req = float(summary.get("Total Requests", 0) or 0)
+            success_req = float(summary.get("Success Requests", 0) or 0)
+            success_rate_f = (success_req / total_req) if total_req > 0 else 0.0
 
-        # 优先取 Total Throughput（输入+输出合计吞吐），与旧 SLA "avg_token_rates ≥ 30" 语义对齐
-        total_tps = summary.get("Total Throughput (tok/s)")
-        if total_tps is None:
-            total_tps = summary.get("Output Throughput (tok/s)")
-        token_rate = float(total_tps) if total_tps is not None else None
-        tpm_val = (token_rate * 60.0) if token_rate is not None else None
+            avg_ttft_ms = summary.get("TTFT (ms)")
+            avg_ttft_s = (float(avg_ttft_ms) / 1000.0) if avg_ttft_ms is not None else None
 
-        rows.append({
-            # 元数据：复用 run 目录名作为 dataset 标签（含 label / 时间戳）
-            "dataset": run_dir.name,
-            "concurrency": summary.get("Concurrency"),
-            "total_requests": int(total_req) if total_req else 0,
-            "success_requests": int(success_req) if success_req else 0,
-            "failed_requests": int(summary.get("Failed Requests", 0) or 0),
-            "success_rate_f": success_rate_f,
-            "stats": {
-                "avg_prompt_tokens": summary.get("Avg Input Tokens"),
-                "avg_output_tokens": summary.get("Avg Output Tokens"),
-                "ttfb": {
-                    "avg": avg_ttft_s,
-                    "p50": p50_ttft_s if p50_ttft_s is not None else avg_ttft_s,
-                    "p90": p90_ttft_s if p90_ttft_s is not None else avg_ttft_s,
+            # 优先取 Total Throughput（输入+输出合计吞吐），与旧 SLA "avg_token_rates ≥ 30" 语义对齐
+            total_tps = summary.get("Total Throughput (tok/s)")
+            if total_tps is None:
+                total_tps = summary.get("Output Throughput (tok/s)")
+            token_rate = float(total_tps) if total_tps is not None else None
+            tpm_val = (token_rate * 60.0) if token_rate is not None else None
+
+            dataset_label = f"{run_dir.name}/{bench_summary.parent.name}" if multi_step else run_dir.name
+            rows.append({
+                # 元数据：复用 run 目录名作为 dataset 标签（同分钟多并发时附带子目录名区分）
+                "dataset": dataset_label,
+                "concurrency": summary.get("Concurrency"),
+                "total_requests": int(total_req) if total_req else 0,
+                "success_requests": int(success_req) if success_req else 0,
+                "failed_requests": int(summary.get("Failed Requests", 0) or 0),
+                "success_rate_f": success_rate_f,
+                "stats": {
+                    "avg_prompt_tokens": summary.get("Avg Input Tokens"),
+                    "avg_output_tokens": summary.get("Avg Output Tokens"),
+                    "ttfb": {
+                        "avg": avg_ttft_s,
+                        "p50": p50_ttft_s if p50_ttft_s is not None else avg_ttft_s,
+                        "p90": p90_ttft_s if p90_ttft_s is not None else avg_ttft_s,
+                    },
+                    "token_rates": {"avg": token_rate},
+                    "tpm": tpm_val,
                 },
-                "token_rates": {"avg": token_rate},
-                "tpm": tpm_val,
-            },
-            # 原始 evalscope 数据，便于上层报告引用
-            "_evalscope_summary_path": str(bench_summary),
-        })
+                # 原始 evalscope 数据，便于上层报告引用
+                "_evalscope_summary_path": str(bench_summary),
+            })
 
     return {
         "schema": "matrix_aggregated/v1+evalscope_adapter",
