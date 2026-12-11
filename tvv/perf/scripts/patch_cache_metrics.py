@@ -202,9 +202,16 @@ def main():
     args = ap.parse_args()
 
     dbs = []
-    for root, _dirs, files in os.walk(args.results_dir):
+    seen_real = set()
+    for root, dirs, files in os.walk(args.results_dir, followlinks=True):
+        dirs.sort(key=lambda d: (d.startswith("_group_"), d))
         if "benchmark_data.db" in files:
-            dbs.append(os.path.join(root, "benchmark_data.db"))
+            db_path = os.path.join(root, "benchmark_data.db")
+            real_path = os.path.realpath(db_path)
+            if real_path in seen_real:
+                continue
+            seen_real.add(real_path)
+            dbs.append(db_path)
     if args.filter:
         dbs = [d for d in dbs if any(f in d for f in args.filter)]
     dbs.sort()
@@ -253,8 +260,10 @@ def main():
                     summ = json.load(f)
                 summ["KV Cache Hit Rate (%)"] = round(hit_ratio * 100, 2)
                 summ["Eligible Cache Hit Rate (%)"] = round(hit_ratio * 100, 2)
-                with open(sj, "w", encoding="utf-8") as f:
+                tmp_sj = sj + ".tmp"
+                with open(tmp_sj, "w", encoding="utf-8") as f:
                     json.dump(summ, f, ensure_ascii=False, indent=2)
+                os.replace(tmp_sj, sj)
         results.append({
             "run": run_name,
             "source": SOURCE_RESPONSE,

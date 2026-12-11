@@ -139,7 +139,7 @@ window.TVVInterface = function({root, api, esc, legacyProtocol, objects, objects
     q('#interface-profile').value=resolveProfile(saved.options?.profile);
     if(saved.options?.timeout!==undefined)q('#interface-timeout').value=saved.options.timeout;
     if(saved.options?.['provider-name']!==undefined)q('#th-provider-name').value=saved.options['provider-name'];
-    if(saved.options?.channel!==undefined)q('#th-channel').value=saved.options.channel;
+    q('#th-channel').value=saved.options?.channel||'';
     targetId=saved.target_b?.object_id||'';q('#interface-model-b').value=saved.target_b?.model||'';q('#interface-provider-b').value=saved.target_b?.provider_name||'';q('#interface-channel-b').value=saved.target_b?.channel||'';
     ids=Array.isArray(saved.case_ids)?saved.case_ids.map(id=>id.includes('__')?id:(saved.protocol||legacyProtocol()||'openai')+'__'+id):[];
     lastCatalog='';previewKey='';update();

@@ -23,8 +23,14 @@ def readiness():
 
 
 def summary(store, task_id):
-    path = store.directory / 'tasks' / task_id / 'artifacts/consistency/summary.json'
-    return json.loads(path.read_text()) if path.is_file() else None
+    folder = store.directory / 'tasks' / task_id
+    for path in (folder / 'artifacts/consistency/summary.json', folder / 'work/consistency/results/summary.json'):
+        if path.is_file():
+            try:
+                return json.loads(path.read_text())
+            except (ValueError, OSError):
+                continue
+    return None
 
 
 def references(store):
@@ -63,7 +69,8 @@ def reference_snapshot(store, spec, source=None):
         if saved is None: raise ValueError('参考记录已不存在，请重新采集')
         saved = {**saved, 'identity': dict(task_id=reference_id, model=task['spec']['model'],
                   object_name=task['object']['name'], provider_name=task['spec']['options'].get('provider-name', 'unknown'),
-                  url=task['object']['url'], created=task['created'])}
+                  url=task['object']['url'], created=task['created'],
+                  **({'channel': task['spec']['options']['channel']} if task['spec']['options'].get('channel') else {}))}
     if saved.get('rules_version') != VERSION:
         raise ValueError('用例请求规则已更新，请重新采集原厂参考；历史任务和证据仍可查看')
     if saved['spec']['options']['profile'] != spec['options']['profile']:

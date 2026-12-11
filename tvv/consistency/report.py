@@ -422,7 +422,7 @@ def expectation(a, b):
     for side in (a,b):
         for check in side.get('checks',[]):
             field=field_id(check['id'])
-            if field in {'think_tag_literal','clear_thinking_effect','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','text','result','json','schema','tool_schema','tools','tool_name_128','final_usage','thinking_signature','reasoning_item','usage_position','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','request_id'} and check['id'] not in [c['id'] for c in selected]: selected.append(check)
+            if field in {'think_tag_literal','clear_thinking_effect','prefix_cache_probe','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','text','result','json','schema','tool_schema','tools','tool_name_128','final_usage','thinking_signature','reasoning_item','usage_position','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','request_id'} and check['id'] not in [c['id'] for c in selected]: selected.append(check)
     values=[]
     for check in selected:
         expected=check.get('expected')
@@ -483,8 +483,10 @@ def render(directory, task):
     reference=read(directory,'reference.json'); reference_rows={c['id']:c for c in reference.get('cases',[])}
     targets=report.get('targets') or {'a':{**(report.get('reference') or task.get('object',{})),
                'model':(report.get('reference') or {}).get('model',spec['model']),
-               'provider_name':(report.get('reference') or {}).get('provider_name',spec['options'].get('provider-name','unknown'))},
-               'b':{**task.get('object',{}),'model':spec['model'],'provider_name':spec['options'].get('provider-name','unknown')}}
+               'provider_name':(report.get('reference') or {}).get('provider_name',spec['options'].get('provider-name','unknown')),
+               **({'channel': (report.get('reference') or {}).get('channel')} if (report.get('reference') or {}).get('channel') else {})},
+               'b':{**task.get('object',{}),'model':spec['model'],'provider_name':spec['options'].get('provider-name','unknown'),
+               **({'channel': spec['options']['channel']} if spec['options'].get('channel') else {})}}
     rows=[]
     for entry in report.get('cases',[]):
         stored=read(directory,entry['id']+'.json') or entry
@@ -549,7 +551,10 @@ def render(directory, task):
     for side,label in [('a','基准'),('b','对比')] if paired else [('a','平台')]:
         t=targets.get(side,{})
         obj_name=t.get('name') or t.get('object_name') or ''
-        ch=t.get('channel') or ((spec.get('options') or {}).get('channel') if side=='a' else (spec.get('target_b') or {}).get('channel')) or ''
+        if operation == 'compare':
+            ch = t.get('channel') or ((spec.get('options') or {}).get('channel') if side == 'b' else '') or ''
+        else:
+            ch = t.get('channel') or ((spec.get('options') or {}).get('channel') if side == 'a' else (spec.get('target_b') or {}).get('channel')) or ''
         ch_tag=('<span class="target-role">渠道 '+esc(ch)+'</span>') if ch else ''
         parts.append('<div class="target-compact"><span class="letter '+side+'">'+side.upper()+'</span><div class="target-info"><div class="target-main"><strong>'+esc(t.get('provider_name') or 'unknown')+'</strong><span class="target-model">'+esc(t.get('model',''))+'</span>'+ch_tag+'<span class="target-role">'+label+'</span></div><div class="target-sub">'+(esc(obj_name)+' · ' if obj_name else '')+'<span class="endpoint">'+esc(t.get('url',''))+'</span></div></div></div>')
     parts.append('</div>')

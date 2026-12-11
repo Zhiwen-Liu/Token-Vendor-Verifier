@@ -7,6 +7,12 @@ import httpx
 from .engine import anthropic_fallback_url, endpoint
 
 
+def _redact_text(text, secrets):
+    for secret in sorted((s for s in secrets if s and len(s) >= 6), key=len, reverse=True):
+        text = text.replace(secret, '[REDACTED]').replace(json.dumps(secret)[1:-1], '[REDACTED]')
+    return text
+
+
 def _probe(address, model, protocol, key=''):
     headers = {'Content-Type': 'application/json'}
     if protocol == 'anthropic':
@@ -39,7 +45,9 @@ def _probe(address, model, protocol, key=''):
                     # Only the API's error message is useful; never echo request headers/body.
                     error = data.get('error', {}) if isinstance(data, dict) else {}
                     detail = error.get('message', '') if isinstance(error, dict) else ''
-                    result['message'] = f'HTTP {response.status_code} · {message}' + (f'：{str(detail)[:500]}' if detail else '')
+                    # Redact before truncating so a key straddling byte 500 cannot leak partially.
+                    safe_detail = _redact_text(str(detail), [key])[:500] if detail else ''
+                    result['message'] = f'HTTP {response.status_code} · {message}' + (f'：{safe_detail}' if safe_detail else '')
                 elif isinstance(data, dict) and not data.get('error') and (
                     (protocol == 'openai' and isinstance(data.get('choices'), list) and bool(data['choices']))
                     or (protocol == 'responses' and data.get('object') == 'response' and isinstance(data.get('output'), list))
@@ -55,7 +63,7 @@ def _probe(address, model, protocol, key=''):
     except (httpx.HTTPError, ValueError) as exc:
         result['message'] = str(exc)
     if key:
-        result['message'] = result['message'].replace(key, '[REDACTED]').replace(json.dumps(key)[1:-1], '[REDACTED]')
+        result['message'] = _redact_text(result['message'], [key])
     result['elapsed_ms'] = round((time.monotonic() - started) * 1000)
     return result
 

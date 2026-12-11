@@ -17,14 +17,15 @@ from . import wire
 
 
 def save(path, value, key=''):
-    keys = [key] if isinstance(key, str) else list(key)
+    raw_keys = [key] if isinstance(key, str) else list(key)
+    keys = sorted({s for s in raw_keys if isinstance(s, str) and s}, key=len, reverse=True)
     def clean(item):
         if isinstance(item, str):
             for secret in keys:
-                if secret: item = item.replace(secret, '[REDACTED]')
+                item = item.replace(secret, '[REDACTED]').replace(json.dumps(secret)[1:-1], '[REDACTED]')
             return item
         if isinstance(item, list): return [clean(v) for v in item]
-        if isinstance(item, dict): return {clean(k): clean(v) for k, v in item.items()}
+        if isinstance(item, dict): return {k: clean(v) for k, v in item.items()}
         return item
     raw = json.dumps(clean(value), ensure_ascii=False, indent=2, allow_nan=False)
     temp = path.with_suffix(path.suffix + '.tmp')
@@ -32,23 +33,24 @@ def save(path, value, key=''):
     temp.replace(path)
 
 
-async def execute(spec, url, key, output, reference=None, transport=None):
+async def execute(spec, url, key, output, reference=None, transport=None, anthropic_url=None, redact_keys=()):
     output = Path(output); output.mkdir(parents=True, exist_ok=True)
     selected = plan(spec)
+    save_keys = [key, *(redact_keys or ())]
     report = dict(schema='tvv-interface/v1', rules_version=spec['rules_version'], spec=spec,
                   created=datetime.now(timezone.utc).isoformat(), operation=spec['options']['operation'],
                   profile=selected['profile'], cases=[], requests_sent=0, planned_requests=selected['requests_max'],
                   status='running', reference=reference.get('identity') if reference else None)
     references = {c['id']: c for c in (reference or {}).get('cases', [])}
     cache = {}
-    resolved_anthropic = {'url': None}
+    resolved_anthropic = {'url': (anthropic_url or '').strip() or None}
     def persist():
         report['counts'] = dict(Counter(c.get('comparison', {}).get('status', c['verdict']) for c in report['cases']))
         if spec['options']['operation'] == 'compare':
             report['severity_counts'] = {lvl: sum(1 for c in report['cases'] if c.get('comparison', {}).get('severity') == lvl) for lvl in ('A', 'B', 'C')}
-        save(output / 'summary.json', report, key)
+        save(output / 'summary.json', report, save_keys)
         save(output / 'progress.json', dict(completed=len(report['cases']), total=len(selected['cases']),
-             requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), key)
+             requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), save_keys)
     persist()
     try:
         for item in selected['cases']:
@@ -70,7 +72,7 @@ async def execute(spec, url, key, output, reference=None, transport=None):
                     u = wire.urlsplit(ev['url'])
                     resolved_anthropic['url'] = wire.urlunsplit((u.scheme, u.netloc, re.sub(r'/messages$', '', u.path, flags=re.I), u.query, u.fragment))
                 row['evidence'].append(ev)
-                save(output / (item['id']+'.json'), row, key)
+                save(output / (item['id']+'.json'), row, save_keys)
                 if step + 1 < item['steps']:
                     try:
                         if not ev['complete'] or not 200 <= (ev['status'] or 0) < 300 or ev['observed'].get('error'):
@@ -82,7 +84,7 @@ async def execute(spec, url, key, output, reference=None, transport=None):
             row.update(evaluate(protocol, item, row['evidence']))
             if spec['options']['operation'] == 'compare':
                 row['comparison'] = compare(row, references.get(item['id']))
-            save(output / (item['id']+'.json'), row, key)
+            save(output / (item['id']+'.json'), row, save_keys)
             # Evidence remains in per-case files; the summary is compact.
             report['cases'].append({k: v for k, v in row.items() if k != 'evidence'})
             persist()
@@ -97,9 +99,10 @@ async def execute(spec, url, key, output, reference=None, transport=None):
     return report
 
 
-async def execute_pair(spec, target_a, target_b, keys, output, transports=(None, None)):
+async def execute_pair(spec, target_a, target_b, keys, output, transports=(None, None), redact_keys=()):
     """One scenario at a time; the two platforms execute that scenario concurrently."""
     output = Path(output); output.mkdir(parents=True, exist_ok=True)
+    save_keys = [*keys, *(redact_keys or ())]
     selected = plan(spec)
     second = {**spec, 'model': spec['target_b']['model']}
     targets = dict(
@@ -119,16 +122,16 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
     def persist():
         report['counts'] = dict(Counter(c['comparison']['status'] for c in report['cases']))
         report['severity_counts'] = {lvl: sum(1 for c in report['cases'] if c.get('comparison', {}).get('severity') == lvl) for lvl in ('A', 'B', 'C')}
-        save(output/'summary.json', {**report, 'cases': [compact(c) for c in report['cases']]}, keys)
+        save(output/'summary.json', {**report, 'cases': [compact(c) for c in report['cases']]}, save_keys)
         save(output/'progress.json', dict(completed=sum(c.get('finished', False) for c in report['cases']), total=len(selected['cases']),
-             requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), keys)
+             requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), save_keys)
     async def side_run(item, side, side_spec, target, key, transport, row):
         cache_key = item.get('request_key', item['id'])
         cached = cache[side].get(cache_key)
         if cached:
             row['evidence'] = cached['evidence']; row['reused_from'] = cached['id']
             row.update(evaluate(item['protocol'],item,row['evidence']))
-            save(output/(item['id']+'.'+side+'.json'),row,keys)
+            save(output/(item['id']+'.'+side+'.json'),row,save_keys)
             return
         body = wire.request_body(side_spec, item, nonce=uuid.uuid4().hex[:12])
         try:
@@ -140,7 +143,7 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
                     u = wire.urlsplit(ev['url'])
                     resolved_anthropic[side] = wire.urlunsplit((u.scheme, u.netloc, re.sub(r'/messages$', '', u.path, flags=re.I), u.query, u.fragment))
                 row['evidence'].append(ev)
-                save(output/(item['id']+'.'+side+'.json'), row, keys)
+                save(output/(item['id']+'.'+side+'.json'), row, save_keys)
                 if step + 1 < item['steps']:
                     if not ev['complete'] or not 200 <= (ev['status'] or 0) < 300 or ev['observed'].get('error'): break
                     try: body = continuation(item['protocol'], body, ev['observed'], kind=item['kind'])
@@ -149,7 +152,7 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
             cache[side][cache_key]=dict(id=item['id'],evidence=row['evidence'])
             row.update(evaluate(item['protocol'], item, row['evidence']))
         finally:
-            save(output/(item['id']+'.'+side+'.json'), row, keys)
+            save(output/(item['id']+'.'+side+'.json'), row, save_keys)
     persist()
     try:
         for item in selected['cases']:
@@ -168,7 +171,7 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
                 group.create_task(side_run(item, 'b', second, target_b, keys[1], transports[1], row['platform_b']))
             row['comparison'] = compare(row['platform_b'], row['platform_a'])
             row['finished'] = True
-            save(output/(item['id']+'.json'), row, keys); persist()
+            save(output/(item['id']+'.json'), row, save_keys); persist()
             print(f"双平台用例 {len(report['cases'])}/{len(selected['cases'])}：{item['name']} · {row['comparison']['status']}", flush=True)
         report['status'] = 'completed'
     except (KeyboardInterrupt, asyncio.CancelledError):
@@ -181,7 +184,7 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
         for row in report['cases']:
             if not row['finished']:
                 row['comparison'] = dict(status='inconclusive', reason='任务已中断，保留已采集证据', differences=[])
-                save(output/(row['id']+'.json'), row, keys)
+                save(output/(row['id']+'.json'), row, save_keys)
         report.pop('current', None); persist()
     return report
 
@@ -193,14 +196,17 @@ def main():
     reference = json.loads(reference_file.read_text()) if reference_file.exists() else None
     def stop(signum, frame): raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stop)
+    raw_keys = (os.environ.get('TVV_INTERFACE_RAW_KEY', ''), os.environ.get('TVV_INTERFACE_RAW_KEY_B', ''))
     try:
         if config['spec']['options']['operation'] == 'direct':
             asyncio.run(execute_pair(config['spec'], config['target_a'], config['target_b'],
-                                    (os.environ.get('TVV_INTERFACE_KEY', ''), os.environ.get('TVV_INTERFACE_KEY_B', '')), directory/'results'))
+                                    (os.environ.get('TVV_INTERFACE_KEY', ''), os.environ.get('TVV_INTERFACE_KEY_B', '')),
+                                    directory/'results', redact_keys=raw_keys))
         else:
             target_a = config.get('target_a') or {}
-            base_url = (target_a.get('anthropic_url') or '').strip() if config['spec'].get('protocol') == 'anthropic' else ''
-            asyncio.run(execute(config['spec'], base_url or config['url'], os.environ.get('TVV_INTERFACE_KEY', ''), directory / 'results', reference))
+            anth_url = (target_a.get('anthropic_url') or '').strip() or None
+            asyncio.run(execute(config['spec'], config['url'], os.environ.get('TVV_INTERFACE_KEY', ''),
+                                directory / 'results', reference, anthropic_url=anth_url, redact_keys=(raw_keys[0],)))
     except KeyboardInterrupt:
         return 130
     return 0

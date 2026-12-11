@@ -168,6 +168,10 @@ def format_log(text: str) -> str:
                 completed_bars.add(key)
             continue
 
+        # A normal log line after a completed pip/LFS bar seals it so the next download starts fresh.
+        for done_key in [k for k in completed_bars if k.startswith(('pip:', 'lfs:'))]:
+            active_bars.pop(done_key, None)
+            completed_bars.discard(done_key)
         slots.append(line.rstrip())
 
     out: list[str] = []

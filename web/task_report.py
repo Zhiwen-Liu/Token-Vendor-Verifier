@@ -121,13 +121,13 @@ def _fmt_num(val, digits: int = 2, suffix: str = '', reject_neg: bool = False) -
     if val is None:
         return '—'
     if isinstance(val, bool):
-        return str(val)
+        return _esc(str(val))
     if isinstance(val, (int, float)):
         if reject_neg and val < 0:
             return '—'
         text = f'{val:,}' if isinstance(val, int) else f'{val:.{digits}f}'
-        return f'{text} {suffix}'.strip()
-    return str(val)
+        return _esc(f'{text} {suffix}'.strip())
+    return _esc(str(val))
 
 
 def _config_section(task: dict) -> str:
@@ -151,11 +151,14 @@ def _config_section(task: dict) -> str:
 
 
 def find_native_perf_html(artifacts_root: Path) -> Path | None:
-    """Prefer aggregated _group_*/性能测试报告.html, then single-bucket 性能测试报告.html, then perf_report.html."""
+    """Prefer aggregated _group_*/性能测试报告.html, then single-bucket 性能测试报告.html.
+
+    Do NOT pick EvalScope's per-step perf_report.html (single concurrency only & requires external Plotly CDN).
+    """
     perf_root = artifacts_root / 'perf'
     if not perf_root.is_dir():
         return None
-    for pattern in ('_group_*/性能测试报告.html', 'perf-*/性能测试报告.html', '**/性能测试报告.html', '**/perf_report.html'):
+    for pattern in ('_group_*/性能测试报告.html', 'perf-*/性能测试报告.html', '**/性能测试报告.html'):
         matches = sorted(p for p in perf_root.glob(pattern) if p.is_file())
         if matches:
             return matches[-1]
@@ -312,9 +315,13 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
     adm_checked = [r.get('admission') for r in perf_results if (r.get('admission') or {}).get('matched')]
     adm_passed = sum(1 for a in adm_checked if a.get('pass') is True)
     adm_failed = sum(1 for a in adm_checked if a.get('pass') is False)
+    adm_pending = sum(1 for a in adm_checked if a.get('pass') is None)
+    all_success = total_reqs > 0 and ok_reqs == total_reqs
 
-    if adm_failed > 0 or overall_sr < 99.0:
+    if adm_failed > 0 or not all_success:
         pill_cls, pill_txt = 'fail', f'未完全达标（成功率 {overall_sr:.1f}%）'
+    elif adm_checked and adm_pending > 0:
+        pill_cls, pill_txt = 'warn', f'待核对分位（已达标 {adm_passed}/{len(adm_checked)} 项）'
     elif adm_checked:
         pill_cls, pill_txt = 'pass', f'准入达标（{adm_passed}/{len(adm_checked)} 项）'
     else:
@@ -386,7 +393,7 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
             if not entries:
                 continue
             rows_m = ''.join(
-                f'<div class="metric-row"><span class="muted">{_esc(k)}</span><strong>{_fmt_num(r.get(k), 4, reject_neg=k in {"Avg Latency (s)", "TTFT (ms)", "First-Turn TTFT (ms)", "TPOT (ms)", "ITL (ms)"})}</strong></div>'
+                f'<div class="metric-row"><span class="muted">{_esc(k)}</span><strong>{_fmt_num(r.get(k), 4, reject_neg=k not in {"KV Cache Hit Rate (%)"})}</strong></div>'
                 for k in entries
             )
             boxes.append(f'<div class="metric-box"><h4>{_esc(gtitle)}</h4>{rows_m}</div>')
@@ -398,8 +405,8 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
 
     kpis = [
         ('压测档位/并发点', f'{total_runs} 组', '已采集完整摘要', 'accent'),
-        ('总体成功率', f'{overall_sr:.2f}%', f'{ok_reqs:,} / {total_reqs:,} 请求成功', 'ok' if overall_sr >= 99.0 else 'bad'),
-        ('原厂准入对照', f'{adm_passed} / {len(adm_checked)}' if adm_checked else '未命中', '命中准入表的达标组数' if adm_checked else '模型未在内置 7 款准入表内', 'ok' if adm_checked and adm_failed == 0 else ('bad' if adm_failed else '')),
+        ('总体成功率', f'{overall_sr:.2f}%', f'{ok_reqs:,} / {total_reqs:,} 请求成功', 'ok' if all_success else 'bad'),
+        ('原厂准入对照', f'{adm_passed} / {len(adm_checked)}' if adm_checked else '未命中', '命中准入表的达标组数' if adm_checked else '模型未在内置 7 款准入表内', 'ok' if adm_checked and adm_failed == 0 and adm_pending == 0 else ('bad' if adm_failed else '')),
     ]
     kpi_html = ''.join(
         f'<div class="kpi {cls}"><div class="lbl">{_esc(lbl)}</div><div class="val">{_esc(val)}</div><div class="sub">{_esc(sub)}</div></div>'

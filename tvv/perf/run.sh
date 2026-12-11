@@ -525,7 +525,13 @@ parallel_number() {
         32)  echo 120 ;;
         64)  echo 200 ;;
         128) echo 400 ;;
-        *)   echo 100 ;;
+        *)
+            if [[ "$1" =~ ^[0-9]+$ ]] && [[ "$1" -gt 100 ]]; then
+                echo "$1"
+            else
+                echo 100
+            fi
+            ;;
     esac
 }
 
@@ -544,7 +550,7 @@ print(f"{success / max(total, 1) * 100:.2f}")
 
 # ---- 全档位压测（梯度递进 + 冷却）----
 # 说明：只在全部 bucket 正常跑完后自动生成报告。
-# 若中途 Ctrl+C 中断或异常失败，请手动运行: bash run.sh report --client "供应商名称"
+# 若中途 Ctrl+C 中断或异常失败，请手动运行: bash run.sh report --run-dir results/_group_<时间戳>
 cmd_bench_all() {
     ensure_perf_deps
     validate_conn || exit 1
@@ -556,6 +562,7 @@ cmd_bench_all() {
     local buckets="${BUCKETS:-1k 9k 16k 32k 64k 128k 200k 512k}"
     # 显式设置 CONCURRENCY_LADDER 时以用户梯度为准，不再追加档位专用并发。
     local ladder_user="${CONCURRENCY_LADDER:-}"
+    ladder_user="$(printf '%s' "$ladder_user" | xargs 2>/dev/null || printf '%s' "$ladder_user")"
     local conc_ladder="${ladder_user:-1 8 32 64 128}"
     # TPM 预算（tokens/min）：0 = 不限制（默认）。
     # 注意：该预算按「单条 token × 并发」折算并发上限，等价于假设每条请求耗时 60 秒；
@@ -806,7 +813,7 @@ cmd_bench_all() {
         ${API_URL:+--api-url "$API_URL"} \
         --no-tpm-html \
         --out "$group_dir/$xlsx_name" \
-        2>&1 | tee -a "$group_log" || tlog "[warn] Excel 报告生成失败，可手动运行: bash run.sh report"
+        2>&1 | tee -a "$group_log" || tlog "[warn] Excel 报告生成失败，可手动运行: python3 scripts/gen_report_from_db.py --results-dir results"
 
 
     tlog ""

@@ -191,7 +191,8 @@ def _cache_metrics(db_path):
     """
     sj = Path(db_path).parent / "benchmark_summary.json"
     try:
-        d = json.load(open(sj, encoding="utf-8"))
+        with open(sj, encoding="utf-8") as f:
+            d = json.load(f)
         hit = float(d.get("KV Cache Hit Rate (%)") or 0) / 100.0
         avg_in = float(d.get("Avg Input Tokens") or 0)
         return avg_in * hit, hit
@@ -203,12 +204,22 @@ def calc_stats(db_path, label, parallel, tpm_window_sec=60.0):
     """从 benchmark_data.db 计算性能指标 + TPM/QPM 趋势。"""
     _cached_avg, _hit_ratio = _cache_metrics(db_path)
     conn = sqlite3.connect(str(db_path))
-    cur = conn.cursor()
-    cur.execute("PRAGMA table_info(result)")
-    cols = [r[1] for r in cur.fetchall()]
-    cur.execute("SELECT * FROM result")
-    rows = [dict(zip(cols, r)) for r in cur.fetchall()]
-    conn.close()
+    try:
+        cur = conn.cursor()
+        cur.execute("PRAGMA table_info(result)")
+        avail = {r[1] for r in cur.fetchall()}
+        wanted = [
+            "start_time", "completed_time", "latency", "first_chunk_latency",
+            "prompt_tokens", "completion_tokens", "inter_token_latencies",
+            "time_per_output_token", "success",
+        ]
+        cols = [c for c in wanted if c in avail]
+        if not cols:
+            return None
+        cur.execute(f"SELECT {', '.join(cols)} FROM result")
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    finally:
+        conn.close()
 
     success = [r for r in rows if r.get("success") == 1]
     failed = [r for r in rows if r.get("success") != 1]
@@ -667,16 +678,16 @@ def main():
                     cell.font = _BAD_CELL_FONT
                     cell.alignment = Alignment(vertical="top", wrap_text=True)
                 continue
-            if h.startswith(("Avg ", "Min ", "Max ", "P5 ", "P50 ", "P90 ", "P95 ", "P99 ")):
+            if h in ("成功率", "Avg Cache Hit Ratio"):
+                if isinstance(v, (int, float)):
+                    cell.number_format = "0.00%" if 0 <= v <= 1 else "0.00"
+            elif h.startswith(("Avg ", "Min ", "Max ", "P5 ", "P50 ", "P90 ", "P95 ", "P99 ")):
                 if "(s)" in h or "(t/s)" in h:
                     cell.number_format = "0.000"
                 elif "(ms)" in h:
                     cell.number_format = "0.00"
                 elif "Tokens" in h:
                     cell.number_format = "0.0"
-            elif h in ("成功率", "Avg Cache Hit Ratio"):
-                if isinstance(v, (int, float)):
-                    cell.number_format = "0.00%" if 0 <= v <= 1 else "0.00"
             elif h == "Total Tokens":
                 cell.number_format = "0"
             elif h in ("Output TPM", "Output TPS", "Input TPM", "TPM"):
@@ -717,7 +728,7 @@ def main():
     print(f"     性能指标: {len(rows)} rows x {len(HEADERS)} cols")
     print(f"     失败请求详情: {len(failures)} rows x {len(FAIL_HEADERS)} cols")
     print(f"     SLA: {pass_count}/{len(rows)} 行达标"
-          + ("" if pass_count == len(rows) else f"，{len(rows) - pass_count} 行已标红"))
+          + ("" if not rows or pass_count == len(rows) else f"，{len(rows) - pass_count} 行已标红"))
 
     # ── TPM/QPM HTML 趋势图 ──
     if not args.no_tpm_html:
@@ -803,7 +814,7 @@ def write_tpm_html(xlsx_path, rows):
     print(f"   TPM 趋势 HTML: {html_path}")
 
 
-_HTML_TPM_TEMPLATE = '''<!DOCTYPE html>
+_HTML_TPM_TEMPLATE = r'''<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8"><title>TPM & QPM 趋势图</title>

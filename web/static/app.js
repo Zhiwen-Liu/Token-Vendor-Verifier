@@ -31,11 +31,11 @@
   let connectionDirty=false,editingId='',returnToTest=false,pendingDeleteId='';
   const connectionFields=['th-connection-name','th-api-url'];
   const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const logPctRe=/^(?:\s*\[stderr\]\s*)?(?:[^\n|]{1,120}?:\s*(\d{1,3})%\|[^|\n]*\|.+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s*-\s*evalscope\s*-\s*INFO:\s*[A-Za-z_][A-Za-z0-9_]*\[[^\]\n]+\]\s+(\d{1,3})%\|\s*.*\[Elapsed:|(?:Downloading LFS objects|Filtering content|Uploading LFS objects|Updating files|Resolving deltas|Receiving objects|Checking out files|Compressing objects|Counting objects|Writing objects|Downloading|Fetching):\s*(\d{1,3})%\s*\([^)\n]+\).*)$/;
+  const logPctRe=/^(?:\s*\[stderr\]\s*)?(?:[^\n|]{1,120}?:\s*(\d{1,3})%\|[^|\n]*\|.+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s*-\s*evalscope\s*-\s*INFO:\s*[A-Za-z_][A-Za-z0-9_]*\[[^\]\n]+\]\s+(\d{1,3})%\|\s*.*\[Elapsed:.*|(?:Downloading LFS objects|Filtering content|Uploading LFS objects|Updating files|Resolving deltas|Receiving objects|Checking out files|Compressing objects|Counting objects|Writing objects|Downloading|Fetching):\s*(\d{1,3})%\s*\([^)\n]+\).*)$/;
   const logIterRe=/^(?:\s*\[stderr\]\s*)?[^\n|]{1,120}?:\s*\d+(?:\.\d+)?[kMGT]?(?:it|B|iB|req|obj|sample|file)s?\s*\[[^\]\n]*(?:s\/it|it\/s|\?it\/s|benchmark\/s|s\/benchmark|B\/s|iB\/s|req\/s|s\/req|sample\/s|s\/sample)[^\]\n]*\]$/;
   const logPipRe=/^\s*[━╺╸─\s]{8,}\s+(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)\s*[kMG]?B\b/;
-  const logWaitRe=/^\s*⏳\s*\[[^\]\n]+\]\s*(?:仍在运行|已运行|已结束)\b/;
-  const logQuickRe=/(\d{1,3}%[|(])|(\d+(?:\.\d+)?[kMGT]?(?:it|B|iB|req|obj|sample|file)s?\s*\[)|[━╺╸]{4}|⏳/;
+  const logWaitRe=/^\s*⏳\s*\[[^\]\n]+\]\s*(?:仍在运行|已运行|已结束)(?:\s|$|[，。,.（(])/;
+  const logQuickRe=/(\d{1,3}%(?:\||\s*\())|(\d+(?:\.\d+)?[kMGT]?(?:it|B|iB|req|obj|sample|file)s?\s*\[)|[━╺╸─]{4}|⏳/;
   function renderLogView(el,text,autoScroll){
     if(!el)return;
     const content=text||'';
@@ -88,7 +88,7 @@
   const defaultRules={
     'th-api-url':'无默认地址，请按服务商提供的基础地址填写。',
     'th-model':'无内置默认模型，需填写或使用已配置的模型名。',
-    'th-protocol':'性能压测内置默认：openai；效果评测使用 OpenAI 兼容接口。',
+    'th-protocol':'当前 EvalScope 1.9.0 的性能压测与效果评测均使用 OpenAI 兼容接口（Anthropic 原生协议仅用于接口一致性）。',
     'th-provider-name':'未配置时默认：unknown。',
     'th-channel':'留空不指定；填写后请求时自动在 API 密钥后追加 -渠道号，仅填写时生效。',
     'th-judge-model':'未配置时默认：deepseek-v4-pro。',
@@ -162,8 +162,8 @@
     const perf=state.mode==='perf',all=q('#th-perf-command').value==='bench-all';
     const protocol=q('#th-protocol').value||'openai';
     const current=state.replay?.object||state.connections.find(c=>c.id===state.connectionId);
-    const supported=protocol!=='responses'&&(perf||protocol!=='anthropic');
-    q('#th-protocol-note').textContent=!supported?'当前框架的效果评测使用 OpenAI 兼容接口，请选择 OpenAI 兼容协议。':protocol==='anthropic'?'网页按 Anthropic 协议追加 /messages。':'网页按 OpenAI 兼容协议追加 /chat/completions。';
+    const supported=protocol==='openai';
+    q('#th-protocol-note').textContent=!supported?'当前 EvalScope 1.9.0 的'+(perf?'性能压测':'效果评测')+'仅支持 OpenAI 兼容接口，请选择 OpenAI 兼容协议（Anthropic 协议请在「接口一致性」模块测试）。':'网页按 OpenAI 兼容协议追加 /chat/completions。';
     let resolved='';try{if(current&&supported)resolved=requestAddress(current,protocol);}catch{}
     q('#th-resolved-url').hidden=!resolved;q('#th-resolved-url').textContent=resolved?'最终请求地址：'+resolved:'';
     const model=q('#th-model').value.trim().toLowerCase();
@@ -555,10 +555,15 @@
       }
       buttonBusy(b,true,'正在创建任务…');
       const task=await api(replayId?'/tasks/'+replayId+'/replay':'/tasks','POST',body);
-      state.replay=null;q('#web-judge-key').value='';judgeSelection='';q('#web-judge-connection-result').textContent='尚未检查';await viewTask(task.id);await loadTasks();save();feedback('测试任务已创建，可查看运行状态');
+      state.replay=null;if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';q('#web-judge-key').value='';judgeSelection='';q('#web-judge-connection-result').textContent='尚未检查';await viewTask(task.id);await loadTasks();save();feedback('测试任务已创建，可查看运行状态');
     }finally{starting=false;buttonBusy(b,false);environmentButtons();loadTasks().catch(showError);}
   }
-  function environmentBody(){const body=taskBody();return {mode:body.mode,model:body.model,datasets:body.datasets,all:body.all,options:body.options};}
+  function environmentBody(){
+    const body=taskBody();
+    const keep=new Set(['bucket','buckets','perf-command','tokenizer','limit','sandbox']);
+    const options=Object.fromEntries(Object.entries(body.options||{}).filter(([k])=>keep.has(k)));
+    return {mode:body.mode,model:body.model,datasets:body.datasets,all:body.all,options};
+  }
   function connectionBody(){
     const protocols=state.mode==='consistency'?interfaceUI.protocols():[q('#th-protocol').value||'openai'];
     const chA=q('#th-channel').value.trim();
@@ -651,35 +656,64 @@
       renderLogView(q('#web-'+scope+'-log'),job.log||'',Boolean(job.log&&job.status==='running'));
     }
   }
-  async function followEnvironment(job){
+  let envFollowGen=0;
+  async function followEnvironment(job,gen=++envFollowGen){
     environmentJob=job;const id=job.id;renderEnvironment();
     while(environmentJob.status==='running'){
       await new Promise(resolve=>setTimeout(resolve,800));
+      if(gen!==envFollowGen)return environmentJob;
       const latest=await api('/environment');
+      if(gen!==envFollowGen)return environmentJob;
       if(!latest||latest.id!==id)throw new Error('操作已被其他页面更新，请重新检查');
       environmentJob=latest;renderEnvironment();
     }
+    if(gen!==envFollowGen)return environmentJob;
     if(environmentJob.status!=='completed')throw new Error(environmentJob.message);
     return environmentJob;
   }
-  async function runEnvironment(prepare,scope='environment',fromFlow=false,version=null){
+  async function runEnvironment(prepare,scope='environment',fromFlow=false,version=null,bodyOverride=null){
     if(!fromFlow)environmentFlowScopes=new Set();
-    environmentBusy=true;environmentScope=scope;environmentAction=prepare?'prepare':'check';environmentSelection[scope]=JSON.stringify(environmentBody());environmentButtons();
+    const myGen=++envFollowGen;
+    const reqBody=bodyOverride||environmentBody();
+    environmentBusy=true;environmentScope=scope;environmentAction=prepare?'prepare':'check';environmentSelection[scope]=JSON.stringify(reqBody);environmentButtons();
     q('#web-'+scope+'-status').textContent='正在提交操作，请稍候…';
     try{
-      const job=await api('/environment/'+(version?'evalscope':environmentAction),'POST',{...environmentBody(),scope,...(version?{version}:{} )});
-      const result=await followEnvironment(job);
+      const job=await api('/environment/'+(version?'evalscope':environmentAction),'POST',{...reqBody,scope,...(version?{version}:{} )});
+      const result=await followEnvironment(job,myGen);
+      if(myGen!==envFollowGen)return result;
       if(version){evalscopePolicy=(await api('/meta')).evalscope_policy;renderEnginePolicy();}
-      if(!starting)feedback(result.message,result.ready?'success':'warning');
+      if(!starting&&!fromFlow)feedback(result.message,result.ready?'success':'warning');
       return result;
-    }finally{environmentBusy=false;environmentButtons();}
+    }finally{if(myGen===envFollowGen){environmentBusy=false;environmentButtons();}}
   }
   async function stopEnvironment(){
+    envFollowGen++;
     try{
       const result=await api('/environment/stop','POST');
       environmentJob=result;environmentBusy=false;renderEnvironment();environmentButtons();
       feedback('操作已终止','warning');
     }catch(error){feedback(error.message,'error');}
+  }
+  async function ensureEvalReadyForTask(task,datasetsOverride=null){
+    const spec=task.spec||{};
+    if(spec.mode!=='eval')return;
+    const keep=new Set(['limit','sandbox']);
+    const options=Object.fromEntries(Object.entries(spec.options||{}).filter(([k])=>keep.has(k)));
+    const checkBody={mode:'eval',model:spec.model||'',datasets:datasetsOverride||spec.datasets||[],all:false,options};
+    const ready=await api('/environment/readiness','POST',checkBody);
+    for(const scope of ['environment','data']){
+      if(ready[scope])continue;
+      const res=await runEnvironment(false,scope,true,null,checkBody);
+      if(!res||!res.ready)throw new Error(scope==='environment'?'运行环境尚未就绪，请先在「测试配置」页准备环境':'数据集尚未就绪，请先在「测试配置」页检查或准备数据');
+    }
+  }
+  for(const scope of ['environment','data']){
+    const panel=q('#web-'+scope+'-log-panel');
+    if(panel)panel.addEventListener('toggle',()=>{
+      if(panel.open&&environmentJob?.groups?.[scope]?.status==='running'){
+        const el=q('#web-'+scope+'-log');if(el)el.scrollTop=el.scrollHeight;
+      }
+    });
   }
   async function previewCleanup(scope){
     cleanupPlan=await api('/environment/cleanup-preview','POST',{...environmentBody(),scope});
@@ -691,12 +725,14 @@
   async function cleanEnvironment(){
     if(!cleanupPlan)return;
     environmentFlowScopes=new Set();
+    const myGen=++envFollowGen;
     environmentBusy=true;environmentScope=cleanupPlan.scope;environmentAction='clean';environmentButtons();
     try{
       const job=await api('/environment/cleanup','POST',{plan_id:cleanupPlan.id});
       cleanupPlan=null;q('#web-cleanup-confirm').hidden=true;
-      await followEnvironment(job);feedback('清理完成，测试对象和历史任务已保留');
-    }finally{environmentBusy=false;environmentButtons();}
+      await followEnvironment(job,myGen);
+      if(myGen===envFollowGen)feedback('清理完成，测试对象和历史任务已保留');
+    }finally{if(myGen===envFollowGen){environmentBusy=false;environmentButtons();}}
   }
   async function checkConnection(){
     const b=q('#web-check-connection'),body=connectionBody();
@@ -767,8 +803,8 @@
         const dName=(datasets.find(d=>d.id===r.dataset)||{}).name||r.dataset;
         const b=blRow(r.dataset);
         let rawScore=r.score!=null?Number(r.score):null;
-        let sc=rawScore;
-        if(sc!=null&&!Number.isNaN(sc)&&sc>=0&&sc<=1)sc=sc*100;
+        let sc=rawScore!=null&&!Number.isNaN(rawScore)?rawScore:null;
+        if(sc!=null&&sc>=0&&sc<=1)sc=sc*100;
         let scoreCell=sc!=null?'<strong>'+sc.toFixed(2)+'</strong>':'—';
         let baseCell='<span class="th-small" style="color:var(--th-muted)">—</span>';
         if(b){
@@ -813,7 +849,7 @@
         }
         return '<tr><td style="text-align:left;padding:7px 8px;font-weight:600;color:var(--th-text)">#'+(i+1)+' '+esc(r.bucket||'—')+'</td>'
           +'<td style="text-align:center;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(r['Concurrency']??'—')+'</td>'
-          +'<td style="text-align:center;padding:7px 8px;font-variant-numeric:tabular-nums;color:'+(sr>=99?'#28a745':sr>=90?'#e8a630':'#d64545')+';font-weight:600">'+sr+'% <span class="th-small">('+ok+'/'+tot+')</span></td>'
+          +'<td style="text-align:center;padding:7px 8px;font-variant-numeric:tabular-nums;color:'+(sr>=99?'#28a745':sr>=90?'#e8a630':'#d64545')+';font-weight:600">'+sr+'% <span class="th-small">('+esc(ok)+'/'+esc(tot)+')</span></td>'
           +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['TTFT (ms)'],'',1))+'</td>'
           +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['TPOT (ms)'],'',2))+'</td>'
           +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['Output Throughput (tok/s)'],'',1))+'</td>'
@@ -838,12 +874,12 @@
         }else if(adm&&adm.success_pass===false){
           admBadge='<span class="th-task-badge" data-status="failed" style="margin-left:8px">成功率 &lt; 100%</span>';
         }
-        results+='<div class="th-panel" style="margin-top:12px"><h3 style="display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>压测 '+(i+1)+(bucketLabel?' · '+esc(bucketLabel):'')+(get('Concurrency')?' · 并发 '+get('Concurrency'):'')+'</span>'+admBadge+'</h3>';
+        results+='<div class="th-panel" style="margin-top:12px"><h3 style="display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>压测 '+(i+1)+(bucketLabel?' · '+esc(bucketLabel):'')+(get('Concurrency')?' · 并发 '+esc(get('Concurrency')):'')+'</span>'+admBadge+'</h3>';
         results+='<div class="th-monitor-cards" style="margin:12px 0">';
-        results+='<div class="th-monitor-card"><div class="th-card-label">成功率</div><div class="th-card-value" style="color:'+srColor+'">'+successRate+'%</div><div class="th-card-label">'+get('Success Requests',0)+' / '+get('Total Requests',0)+'</div></div>';
-        results+='<div class="th-monitor-card"><div class="th-card-label">TTFT</div><div class="th-card-value" style="color:var(--th-accent)">'+fmt(get('TTFT (ms)'),'ms')+'</div><div class="th-card-label">首 Token 延迟（均值）</div></div>';
-        results+='<div class="th-monitor-card"><div class="th-card-label">TPOT</div><div class="th-card-value" style="color:var(--th-accent)">'+fmt(get('TPOT (ms)'),'ms')+'</div><div class="th-card-label">每 Token 延迟</div></div>';
-        results+='<div class="th-monitor-card"><div class="th-card-label">吞吐</div><div class="th-card-value" style="color:var(--th-accent)">'+fmt(get('Output Throughput (tok/s)'),'tok/s')+'</div><div class="th-card-label">输出吞吐</div></div>';
+        results+='<div class="th-monitor-card"><div class="th-card-label">成功率</div><div class="th-card-value" style="color:'+srColor+'">'+successRate+'%</div><div class="th-card-label">'+esc(get('Success Requests',0))+' / '+esc(get('Total Requests',0))+'</div></div>';
+        results+='<div class="th-monitor-card"><div class="th-card-label">TTFT</div><div class="th-card-value" style="color:var(--th-accent)">'+esc(fmt(get('TTFT (ms)'),'ms'))+'</div><div class="th-card-label">首 Token 延迟（均值）</div></div>';
+        results+='<div class="th-monitor-card"><div class="th-card-label">TPOT</div><div class="th-card-value" style="color:var(--th-accent)">'+esc(fmt(get('TPOT (ms)'),'ms'))+'</div><div class="th-card-label">每 Token 延迟</div></div>';
+        results+='<div class="th-monitor-card"><div class="th-card-label">吞吐</div><div class="th-card-value" style="color:var(--th-accent)">'+esc(fmt(get('Output Throughput (tok/s)'),'tok/s'))+'</div><div class="th-card-label">输出吞吐</div></div>';
         results+='</div>';
         if(adm?.matched||sp){
           const ratioPct=Math.round(((adm?.ratio_min)||0.6)*100);
@@ -886,7 +922,7 @@
           if(!items.length)return;
           results+='<div style="padding:12px;background:var(--th-bg);border-radius:8px"><div style="font-size:13px;font-weight:600;margin-bottom:8px">'+g.title+'</div>';
           items.forEach(k=>{
-            const v=r[k];const isNegSentinel=typeof v==='number'&&v<0&&['Avg Latency (s)','TTFT (ms)','First-Turn TTFT (ms)','TPOT (ms)','ITL (ms)'].includes(k);const display=isNegSentinel?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(4)):String(v);
+            const v=r[k];const isNegSentinel=typeof v==='number'&&v<0&&k!=='KV Cache Hit Rate (%)';const display=isNegSentinel?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(4)):String(v);
             results+='<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:13px;border-bottom:1px solid var(--th-line)"><span style="color:var(--th-muted)">'+esc(k)+'</span><span style="font-variant-numeric:tabular-nums;font-weight:500">'+esc(display)+'</span></div>';
           });
           results+='</div>';
@@ -902,26 +938,37 @@
     const resultsKey=t.id+':'+results;
     if(!keepSameFrame&&resultsKey!==lastResultsMarkup){q('#web-task-results').innerHTML=results;lastResultsMarkup=resultsKey;}
     const protocols=t.spec.mode==='consistency'?(t.spec.protocols||[t.spec.protocol]):[t.spec.protocol];
-    const view={测试对象:t.object.name,接口基础地址:t.object.url+(t.object.anthropic_url?'（Anthropic：'+t.object.anthropic_url+'）':''),最终请求地址:protocols.map(p=>requestAddress(t.object,p)).join('；'),模型名称:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),测试类型:t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测'};
+    const view={测试对象:t.object.name,接口基础地址:t.object.url+(t.object.anthropic_url?'（Anthropic：'+t.object.anthropic_url+'）':''),最终请求地址:t.resolved_url||protocols.map(p=>requestAddress(t.object,p)).join('；'),模型名称:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),测试类型:t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测'};
     if(t.spec.mode==='consistency')view.接口用例=t.spec.case_ids.join('、');
-    if(t.target_b){view['平台 B · 测试对象']=t.target_b.name;view['平台 B · 接口地址']=t.target_b.url;view['平台 B · 模型名称']=t.spec.target_b.model;view['平台 B · 供应商名称']=t.spec.target_b.provider_name;if(t.spec.target_b.channel)view['平台 B · 指定渠道']=t.spec.target_b.channel;}
+    if(t.target_b){view['平台 B · 测试对象']=t.target_b.name;view['平台 B · 接口地址']=t.target_b.url+(t.target_b.anthropic_url?'（Anthropic：'+t.target_b.anthropic_url+'）':'');view['平台 B · 模型名称']=t.spec.target_b.model;view['平台 B · 供应商名称']=t.spec.target_b.provider_name;if(t.spec.target_b.channel)view['平台 B · 指定渠道']=t.spec.target_b.channel;}
     if(t.spec.mode==='eval')view.数据集=t.spec.datasets.map(id=>datasets.find(d=>d.id===id)?.name||id).join('、');
-    const labels={'perf-command':'执行方式',bucket:'输入长度',number:'请求数',parallel:'并发数',buckets:'输入长度列表',ladder:'并发梯度',cooldown:'档间冷却（秒）',success:'成功率早停阈值（%）',warmup:'预热请求数','warmup-max-tokens':'预热 max_tokens','admission-model':'准入判定模型','admission-ratio':'分桶准入比例',tokenizer:'Tokenizer',limit:'每数据集题数上限',repeats:'重复次数',batch:'同时评测题数','provider-name':'供应商名称',channel:'指定渠道','judge-model':'裁判模型','judge-url':'裁判基础地址',sandbox:'Sandbox 配置',operation:'接口测试操作',profile:'原厂模型规则',reference:'参考任务','output-tokens':'输出 Token 上限'};
+    const labels={'perf-command':'执行方式',bucket:'输入长度',number:'请求数',parallel:'并发数',buckets:'输入长度列表',ladder:'并发梯度',cooldown:'档间冷却（秒）',success:'成功率早停阈值（%）',warmup:'预热请求数','warmup-max-tokens':'预热 max_tokens','admission-model':'准入判定模型','admission-ratio':'分桶准入比例',tokenizer:'Tokenizer',limit:'每数据集题数上限',repeats:'重复次数',batch:'同时评测题数','provider-name':'供应商名称',channel:'指定渠道',timeout:'单请求超时（秒）','judge-model':'裁判模型','judge-url':'裁判基础地址',sandbox:'Sandbox 配置',operation:'接口测试操作',profile:'原厂模型规则',reference:'参考任务','output-tokens':'输出 Token 上限'};
     for(const [key,value] of Object.entries(t.spec.options))view[labels[key]||(key.startsWith('n-')?key.slice(2)+' 档请求数':key)]=value;
     q('#web-task-config').innerHTML='<h3>当次配置</h3><dl class="th-fields th-space">'+Object.entries(view).map(([label,value])=>'<div><dt class="th-small">'+esc(label)+'</dt><dd style="margin:5px 0 0">'+esc(value)+'</dd></div>').join('')+'</dl><p class="th-note">未填写的参数沿用框架默认值。此处记录运行时的配置，之后修改测试对象不会更改历史记录。</p><p class="th-note">框架版本：'+esc(t.framework_commit)+'</p>';
     q('#web-artifacts').innerHTML=t.artifacts.length?t.artifacts.map(a=>{const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');return '<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="'+u+'">'+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB'+(a.path.endsWith('.html')?' · <a href="'+u+'?download=1" download>下载 HTML</a>':'')+'</p>';}).join(''):'<p class="th-note">报告尚未生成。</p>';
   }
-  async function viewTask(id){state.taskId=id;state.stage=4;lastTaskRenderStatus=null;lastResultsMarkup='';const logEl=q('#web-task-log');if(logEl)delete logEl.dataset.lastLog;renderStages();q('#web-task-title').textContent='正在加载任务…';await refreshTask();}
-  let lastTaskRenderStatus=null,lastResultsMarkup='';
+  let lastTaskRenderStatus=null,lastResultsMarkup='',pendingTaskRefresh=false;
+  async function viewTask(id){
+    state.taskId=id;state.stage=4;lastTaskRenderStatus=null;lastResultsMarkup='';
+    const logEl=q('#web-task-log');
+    if(logEl){delete logEl.dataset.lastLog;logEl.textContent='正在加载运行日志…';logEl.scrollTop=0;}
+    renderStages();q('#web-task-title').textContent='正在加载任务…';
+    await refreshTask();
+  }
   async function refreshTask(){
-    if(loadingTask||!state.taskId)return;loadingTask=true;
+    if(!state.taskId)return;
+    if(loadingTask){pendingTaskRefresh=true;return;}
+    loadingTask=true;
     try{const id=state.taskId;const [task,log]=await Promise.all([api('/tasks/'+id),api('/tasks/'+id+'/logs'),loadBaseline()]);if(id===state.taskId){
       const statusChanged=!currentTask||currentTask.status!==task.status||lastTaskRenderStatus!==task.status;
       currentTask=task;
       state.historyTab=task.spec.mode==='consistency'?'consistency':task.spec.mode==='perf'?'perf':'eval';
       if(statusChanged||['queued','running'].includes(task.status)){renderTask();lastTaskRenderStatus=task.status;}
       renderLogView(q('#web-task-log'),log.text||'等待运行日志…',['queued','running'].includes(task.status));
-    }}finally{loadingTask=false;}
+    }}finally{
+      loadingTask=false;
+      if(pendingTaskRefresh){pendingTaskRefresh=false;refreshTask().catch(()=>{});}
+    }
   }
   root.addEventListener('click',async e=>{
     const b=e.target.closest('button');if(!b||b.disabled)return;q('#web-error').hidden=true;
@@ -973,8 +1020,8 @@
       if(b.dataset.stopTask){if(confirm('确定终止此任务？'))await withButton(b,'终止中…',async()=>{await api('/tasks/'+b.dataset.stopTask+'/stop','POST');await loadTasks();feedback('任务已终止','warning');});return;}
       if(b.dataset.pauseTask){await withButton(b,'暂停中…',async()=>{await api('/tasks/'+b.dataset.pauseTask+'/pause','POST');await loadTasks();feedback('任务已暂停');});return;}
       if(b.dataset.resumeTask){await withButton(b,'恢复中…',async()=>{await api('/tasks/'+b.dataset.resumeTask+'/resume','POST');await loadTasks();feedback('任务已恢复');});return;}
-      if(b.dataset.continueTask){await withButton(b,'续跑中…',async()=>{await api('/tasks/'+b.dataset.continueTask+'/continue','POST');await loadTasks();feedback('任务已恢复执行');});return;}
-      if(b.dataset.retryFailed){await withButton(b,'创建中…',async()=>{await api('/tasks/'+b.dataset.retryFailed+'/retry-failed','POST');await loadTasks();feedback('已创建补跑任务，将只重跑失败样本，已成功的直接复用');});return;}
+      if(b.dataset.continueTask){await withButton(b,'检查并续跑…',async()=>{const detail=await api('/tasks/'+b.dataset.continueTask);await ensureEvalReadyForTask(detail);await api('/tasks/'+b.dataset.continueTask+'/continue','POST');await loadTasks();if(state.taskId===b.dataset.continueTask)await refreshTask();feedback('任务已恢复执行');});return;}
+      if(b.dataset.retryFailed){await withButton(b,'检查并创建…',async()=>{const detail=await api('/tasks/'+b.dataset.retryFailed);const failedDs=[...new Set((detail.eval_results||[]).filter(r=>(r.skipped_count||0)>0&&r.dataset).map(r=>r.dataset))];if(failedDs.length)await ensureEvalReadyForTask(detail,failedDs);const created=await api('/tasks/'+b.dataset.retryFailed+'/retry-failed','POST');await loadTasks();if(created?.id)await viewTask(created.id);feedback('已创建补跑任务，将只重跑失败样本，已成功的直接复用');});return;}
       if(b.dataset.importTask){await withButton(b,'刷入中…',async()=>{const res=await api('/baselines/import','POST',{task_id:b.dataset.importTask});baseline=null;baselineRequest=null;feedback('已导入 '+res.imported+' 条效果基线'+(res.perf_imported?' + '+res.perf_imported+' 条性能基线':'')+'（模型: '+res.model+'）');if(currentBlTab==='eval')loadBaselineDB();if(currentBlTab==='perf')loadPerfBaselineDB();});return;}
       if(b.dataset.blDelModel&&b.dataset.blDelDataset){const m=b.dataset.blDelModel,d=b.dataset.blDelDataset;if(confirm('删除 '+m+' 在 '+d+' 上的基线？')){await api('/baselines?'+new URLSearchParams({model:m,dataset:d}),'DELETE');baseline=null;baselineRequest=null;loadBaselineDB();}return;}
       if(b.dataset.blDelRow){const d=b.dataset.blDelRow;const ds=baselineDB?.datasets.find(x=>x.dataset_id===d);if(!ds)return;if(confirm('删除 '+d+' 的所有基线（'+ds.entries.length+' 条）？')){await api('/baselines/rows?'+new URLSearchParams({dataset:d}),'DELETE');baseline=null;baselineRequest=null;loadBaselineDB();}return;}

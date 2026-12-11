@@ -268,8 +268,10 @@ def extract_cache_usage(protocol, usage):
     for name, path in read_candidates:
         v = at(usage, path)
         if type(v) is int and v >= 0:
-            read_val, read_field = v, name
-            break
+            if read_val is None or (read_val == 0 and v > 0):
+                read_val, read_field = v, name
+            if read_val > 0:
+                break
     write_val, write_field = None, None
     for name, path in write_candidates:
         v = at(usage, path)
@@ -596,6 +598,9 @@ def evaluate(protocol, item, evidence):
             check(prefix + 'text', label, f'包含 {marker}', text, matched,
                   fact={'nonempty': bool(text), 'matched': matched},
                   scope='检查第 2 轮是否记住历史标记，忽略标点或附加解释')
+            if kind == 'thinking_clear_true':
+                check(prefix + 'visible_reasoning', '当轮可见思考 reasoning_content', True, observed['reasoning_visible'], observed['reasoning_visible'],
+                      scope='clear_thinking=true 仅清除历史思考，不应误关当前轮次的深度思考')
         elif index > 0 and kind == 'vlm_image_multi_turn':
             color = rules.get('expected_color', 'blue')
             matched = color in text.lower()
@@ -975,12 +980,12 @@ def evaluate(protocol, item, evidence):
     elif kind == 'thinking_clear_true' and len(input_tokens_series) == 2 and all(v is not None for v in input_tokens_series):
         t_plain, t_with_rc = input_tokens_series
         delta = t_with_rc - t_plain
-        cleared = delta <= 30
+        cleared = -30 <= delta <= 30
         check('clear_thinking_effect', '历史思考清除生效探测（输入 Token 增量）',
-              '附加 ~350 token 历史 reasoning_content 后增量 ≤ 30',
+              '附加 ~350 token 历史 reasoning_content 后增量在 -30 ~ +30 之间',
               {'plain': t_plain, 'with_reasoning': t_with_rc, 'delta': delta, 'cleared': cleared}, cleared,
               fact={'kind': 'clear_thinking_effect', 'plain': t_plain, 'with_reasoning': t_with_rc, 'delta': delta, 'cleared': cleared},
-              scope='对比历史 assistant 无/有 ~350 token reasoning_content 时的输入 Token 增量：Δ ≤ 30 表示已清除，显著增长表示疑似忽略 clear_thinking=true')
+              scope='对比历史 assistant 无/有 ~350 token reasoning_content 时的输入 Token 增量：-30 ≤ Δ ≤ 30 表示已清除，显著增长表示疑似忽略 clear_thinking=true，异常大幅缩减提示上下文截断')
     elif kind == 'prefix_cache_probe' and len(cache_series) == expected_steps:
         warm = cache_series[1:]
         warm_reads = [s['read'] for s in warm]

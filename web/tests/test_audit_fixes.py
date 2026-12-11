@@ -610,3 +610,105 @@ def test_manual_channel_connectivity_and_replay_no_double_append(tmp_path, monke
         # Replay connectivity clearing channel -> back to raw base key
         r4 = client.post('/api/connectivity', json={'object_id': obj['id'], 'replay_id': tid, 'model': 'GLM-5.3-Flash', 'protocol': 'openai', 'channel': ''})
         assert r4.status_code == 200 and seen_keys[-1] == 'sk-origin-secret'
+
+
+def test_audit_batch_redaction_protocol_and_validation(tmp_path, monkeypatch):
+    from web import connectivity as conn_mod
+    from web.engine import apply_channel, normalize_spec
+    from tvv.consistency.runner import save as runner_save
+
+    # 1. Whitespace-only API key cannot accept channel; leading-zero numeric options normalized; perf anthropic rejected.
+    with pytest.raises(ValueError):
+        apply_channel('   ', '12')
+    with pytest.raises(ValueError):
+        normalize_spec({
+            'object_id': 'obj-1', 'model': 'GLM-5.4', 'mode': 'perf', 'protocol': 'anthropic',
+            'datasets': [], 'all': False, 'options': {'perf-command': 'bench', 'bucket': '1k'},
+        })
+    norm = normalize_spec({
+        'object_id': 'obj-1', 'model': 'GLM-5.4', 'mode': 'perf', 'protocol': 'openai',
+        'datasets': [], 'all': False,
+        'options': {'perf-command': 'bench-all', 'buckets': '1k', 'ladder': '01 08 09', 'warmup': '04'},
+    })
+    assert norm['options']['ladder'] == '1 8 9' and norm['options']['warmup'] == '4'
+
+    # 2. Consistency runner save() never corrupts JSON dict keys & redacts both raw + channel keys.
+    out_json = tmp_path / 'ev.json'
+    runner_save(out_json, {'id': 'case1', 'type': 'normal', 'err': 'leaked sk-base-secret and sk-base-secret-99'}, ['sk-base-secret-99', 'sk-base-secret', 'id'])
+    loaded = json.loads(out_json.read_text(encoding='utf-8'))
+    assert loaded['id'] == 'case1' and loaded['type'] == 'normal'
+    assert 'sk-base-secret' not in loaded['err'] and '-99' not in loaded['err']
+
+    # 3. /api/connectivity redacts raw base key even when gateway strips -channel and echoes base key.
+    monkeypatch.setattr(conn_mod, 'check', lambda u, m, p, k: {'ready': False, 'http_status': 401, 'message': 'Invalid key sk-base-secret'})
+    app = create_app(tmp_path, run_jobs=False)
+    with TestClient(app, headers=HEADERS) as client:
+        obj = client.post('/api/objects', json={'name': 'v', 'url': 'https://v.example/v1', 'api_key': 'sk-base-secret'}).json()
+        res = client.post('/api/connectivity', json={'object_id': obj['id'], 'model': 'GLM-5.4', 'protocol': 'openai', 'channel': '12'})
+        assert res.status_code == 200
+        assert 'sk-base-secret' not in res.json()['message']
+        # Leading '-' + 128-char channel accepted by ConnectionCheckInput
+        res_long = client.post('/api/connectivity', json={'object_id': obj['id'], 'model': 'GLM-5.4', 'protocol': 'openai', 'channel': '-' + 'a' * 128})
+        assert res_long.status_code == 200
+
+
+def test_audit_batch_reports_dashboard_and_consistency_checks(tmp_path):
+    import sqlite3
+    from web import task_report as tr
+    from tvv.perf.scripts import gen_perf_dashboard as gpd
+    from tvv.perf.scripts import sla_eval
+    from tvv.consistency.checks import evaluate, extract_cache_usage
+
+    # 1. find_native_perf_html skips EvalScope single-step perf_report.html
+    art = tmp_path / 'artifacts'
+    step_html = art / 'perf/perf-1k-20261210-1000/GLM-5.4/perf_report.html'
+    step_html.parent.mkdir(parents=True)
+    step_html.write_text('<html>single step</html>', encoding='utf-8')
+    assert tr.find_native_perf_html(art) is None
+
+    # 2. render_perf_report escapes non-numeric strings & never renders green 0/N pass on pending admission
+    html_out = tr.render_perf_report(
+        {'id': 'abc12345', 'spec': {'model': 'GLM-5.4', 'options': {}}, 'object': {'name': 'v', 'url': 'https://v.example/v1'}},
+        [{
+            'bucket': '1k', 'Concurrency': 1, 'Total Requests': 20, 'Success Requests': 20,
+            'TTFT (ms)': '<script>alert(1)</script>',
+            'admission': {'matched': True, 'has_db': False, 'pass': None, 'success_pass': True, 'model_key': 'glm-5.4', 'band_label': '≤128K'},
+        }],
+    )
+    assert '<script>alert(1)</script>' not in html_out
+    assert '准入达标（0/1' not in html_out and '待核对分位' in html_out
+
+    # 3. gen_perf_dashboard.find_dbs deduplicates _group_ symlinks & sorts numerically by bucket tokens
+    res_dir = tmp_path / 'results'
+    for b in ('128k', '1k', '9k'):
+        d = res_dir / f'perf-{b}-20261210-1000/GLM-5.4/parallel_1_number_20'
+        d.mkdir(parents=True)
+        con = sqlite3.connect(d / 'benchmark_data.db')
+        con.execute('CREATE TABLE result(request TEXT, start_time REAL, completed_time REAL, latency REAL, first_chunk_latency REAL, prompt_tokens INT, completion_tokens INT, success INT)')
+        con.execute("INSERT INTO result VALUES('HUGE_PROMPT', 1.0, 2.0, 1.0, 0.2, 1000, 100, 1)")
+        con.commit(); con.close()
+    grp = res_dir / '_group_20261210-1000'
+    grp.mkdir()
+    (grp / 'perf-1k-20261210-1000').symlink_to('../perf-1k-20261210-1000')
+    dbs = gpd.find_dbs(str(res_dir))
+    assert [x[1] for x in dbs] == ['1k', '9k', '128k']
+    rows = gpd.load_rows(dbs[0][0])
+    assert len(rows) == 1 and 'request' not in rows[0]
+
+    # 4. sla_eval.parse_admission_ratio accepts numeric 60 -> 0.6
+    assert sla_eval.parse_admission_ratio(60) == pytest.approx(0.6)
+
+    # 5. extract_cache_usage prefers positive candidate over earlier 0
+    cu = extract_cache_usage('openai', {'prompt_tokens_details': {'cached_tokens': 0}, 'prompt_cache_hit_tokens': 2800})
+    assert cu['read'] == 2800 and cu['field'] == 'prompt_cache_hit_tokens'
+
+    # 6. thinking_clear_true checks step 2 visible_reasoning and rejects anomalous negative delta
+    item = {'id': 'openai__thinking_clear_true', 'kind': 'thinking_clear_true', 'steps': 2, 'rules': {'expected_substring': 'MK9421'}}
+    ev1 = {'status': 200, 'complete': True, 'wire_complete': True, 'stream': False, 'request': {'stream': False}, 'error': None,
+           'observed': {'text': 'MK9421', 'role': 'assistant', 'reasoning_visible': True, 'usage': {'prompt_tokens': 200, 'completion_tokens': 20, 'total_tokens': 220}, 'finish': 'stop', 'error': None, 'native': {'id': 'r1', 'choices': [{'message': {'role': 'assistant', 'content': 'MK9421'}}]}, 'calls': [], 'id': 'r1'}}
+    ev2 = {'status': 200, 'complete': True, 'wire_complete': True, 'stream': False, 'request': {'stream': False}, 'error': None,
+           'observed': {'text': 'MK9421', 'role': 'assistant', 'reasoning_visible': False, 'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120}, 'finish': 'stop', 'error': None, 'native': {'id': 'r2', 'choices': [{'message': {'role': 'assistant', 'content': 'MK9421'}}]}, 'calls': [], 'id': 'r2'}}
+    res = evaluate('openai', item, [ev1, ev2])
+    by_id = {c['id']: c for c in res['checks']}
+    assert by_id['step2.visible_reasoning']['status'] == 'fail'
+    assert by_id['clear_thinking_effect']['status'] == 'fail'

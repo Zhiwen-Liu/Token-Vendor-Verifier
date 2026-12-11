@@ -148,7 +148,7 @@ def engine_env(data_dir=None):
     env.pop('DATASET_DIR', None)
     env.pop('PYTHONPATH', None)
     env.pop('PYTHONHOME', None)
-    for key in ['API_URL', 'API_KEY', 'MODEL_NAME', 'PROVIDER', 'PROTOCOL', 'TOKENIZER', 'TEMPERATURE', 'DATASET_TOKENIZER', 'TPM_BUDGET', 'WARMUP_TOKEN_BUDGET', 'TARGET_MODEL', 'CLIENT', 'EVAL_DATASET_DIR', 'JUDGE_API_KEY', 'JUDGE_MODEL', 'JUDGE_BASE_URL', 'PROVIDER_OVERRIDE', 'datasets', *PERF_ENV.values(), *('N_' + b for b in BUCKETS)]:
+    for key in ['API_URL', 'API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'TVV_USAGE_LEDGER', 'MODEL_NAME', 'PROVIDER', 'PROTOCOL', 'TOKENIZER', 'TEMPERATURE', 'DATASET_TOKENIZER', 'TPM_BUDGET', 'WARMUP_TOKEN_BUDGET', 'TARGET_MODEL', 'CLIENT', 'EVAL_DATASET_DIR', 'JUDGE_API_KEY', 'JUDGE_MODEL', 'JUDGE_BASE_URL', 'PROVIDER_OVERRIDE', 'datasets', *PERF_ENV.values(), *('N_' + b for b in BUCKETS)]:
         env.pop(key, None)
     env['PATH'] = str(engine_python().parent) + os.pathsep + env.get('PATH', '')
     env['PYTHONUNBUFFERED'] = '1'
@@ -176,7 +176,7 @@ def apply_channel(api_key, channel):
     ch = normalize_channel(channel)
     if not ch:
         return api_key or ''
-    if not api_key:
+    if not api_key or not str(api_key).strip():
         raise ValueError('当前测试对象未保存 API 密钥，无法通过密钥追加渠道号')
     return f'{api_key}-{ch}'
 
@@ -206,6 +206,8 @@ def normalize_spec(data):
         if key in options:
             if not options[key].isdigit() or int(options[key]) < (0 if key in ('warmup', 'warmup-max-tokens', 'cooldown') else 1):
                 raise ValueError(f'{key} 的数值无效')
+            # Strip leading zeros so Bash arithmetic never treats "08"/"09" as invalid octal.
+            options[key] = str(int(options[key]))
     if 'success' in options:
         if not re.fullmatch(r'\d+(?:\.\d+)?', options['success']):
             raise ValueError('成功率阈值须为 0–100 的十进制数字')
@@ -249,6 +251,8 @@ def normalize_spec(data):
             raise ValueError('SWE-Bench Pro 需要 Sandbox 配置')
         options = {k: v for k, v in options.items() if k in ({'provider-name', 'channel'} | set(EVAL_FLAGS))}
     else:
+        if result['protocol'] != 'openai':
+            raise ValueError('当前 EvalScope 1.9.0 性能压测仅支持 OpenAI 兼容协议，请将接口协议切换为 OpenAI 兼容')
         command = options.get('perf-command', 'bench')
         if command not in ('bench', 'bench-all'):
             raise ValueError('无效压测方式')
@@ -262,6 +266,7 @@ def normalize_spec(data):
             bad_ladder = [v for v in options['ladder'].split() if not v.isdigit() or int(v) < 1]
             if bad_ladder:
                 raise ValueError(f"并发梯度含无效数值：{'、'.join(bad_ladder)}（应为空格或逗号分隔的正整数）")
+            options['ladder'] = ' '.join(str(int(v)) for v in options['ladder'].split())
         perf_allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', 'channel', *PERF_ENV, *('n-' + b for b in BUCKETS)}
         options = {k: v for k, v in options.items() if k in perf_allowed}
     result.update(options=options, datasets=chosen, all=bool(data.get('all')))
@@ -288,8 +293,12 @@ def prepare_run(task, workspace, secrets):
         env.pop('PYTHONHOME', None)
         env['PYTHONPATH'] = str(ROOT)
         spec = task['spec']
-        env['TVV_INTERFACE_KEY'] = apply_channel(secrets.get('api_key', ''), spec.get('options', {}).get('channel'))
-        env['TVV_INTERFACE_KEY_B'] = apply_channel(secrets.get('api_key_b', ''), (spec.get('target_b') or {}).get('channel'))
+        raw_a = secrets.get('api_key', '')
+        raw_b = secrets.get('api_key_b', '')
+        env['TVV_INTERFACE_KEY'] = apply_channel(raw_a, spec.get('options', {}).get('channel'))
+        env['TVV_INTERFACE_KEY_B'] = apply_channel(raw_b, (spec.get('target_b') or {}).get('channel'))
+        env['TVV_INTERFACE_RAW_KEY'] = raw_a
+        env['TVV_INTERFACE_RAW_KEY_B'] = raw_b
         env['PYTHONUNBUFFERED'] = '1'
         return [sys.executable, '-m', 'tvv.consistency.runner', str(dest)], env
     if workspace.is_symlink():

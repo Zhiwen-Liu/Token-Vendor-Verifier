@@ -281,10 +281,13 @@ def _load_perf_results(folder: Path, task: dict) -> list[dict]:
         if not isinstance(perf, dict):
             continue
         enriched = _enrich_perf_result(p, scan_root, perf, task)
-        with _PERF_ENRICH_CACHE_LOCK:
-            if len(_PERF_ENRICH_CACHE) >= 512:
-                _PERF_ENRICH_CACHE.clear()
-            _PERF_ENRICH_CACHE[cache_key] = copy.deepcopy(enriched)
+        # Do not pin transient DB-read failures (has_db=False while benchmark_data.db exists) in cache.
+        transient_db_miss = db_path.is_file() and not (enriched.get('admission') or {}).get('has_db') and not enriched.get('stream_percentiles')
+        if not transient_db_miss:
+            with _PERF_ENRICH_CACHE_LOCK:
+                if len(_PERF_ENRICH_CACHE) >= 512:
+                    _PERF_ENRICH_CACHE.clear()
+                _PERF_ENRICH_CACHE[cache_key] = copy.deepcopy(enriched)
         results.append(enriched)
     results.sort(key=_perf_sort_key)
     return results
@@ -313,7 +316,7 @@ class ComparisonTargetInput(BaseModel):
     object_id: str = ''
     model: str = Field(min_length=1, max_length=300)
     provider_name: str = ''
-    channel: str = Field(default='', max_length=128)
+    channel: str = Field(default='', max_length=256)
 
 
 class TaskInput(BaseModel):
@@ -337,7 +340,7 @@ class ConnectionCheckInput(BaseModel):
     model: str = Field(min_length=1, max_length=300)
     protocol: Literal['openai', 'anthropic', 'responses'] = 'openai'
     side: Literal['a', 'b'] = 'a'
-    channel: str = Field(default='', max_length=128)
+    channel: str = Field(default='', max_length=256)
 
 
 class InterfacePlanInput(TaskInput):
@@ -566,22 +569,21 @@ def publish_artifacts(workspace, target, secrets):
                         dest = (target / mode / path.relative_to(source)).with_name('benchmark_stream_stats.json')
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         dest.write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding='utf-8')
-                except Exception:
-                    pass
+                except Exception as exc:
+                    import sys
+                    print(f'[warn] publish_artifacts stream stats failed for {path}: {exc}', file=sys.stderr, flush=True)
                 continue
             if suffix not in {'.html', '.json', '.jsonl', '.csv', '.log', '.yaml', '.yml', '.txt', '.xlsx'}:
                 continue
             dest = target / mode / path.relative_to(source)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if mode == 'consistency':
-                shutil.copy2(path, dest)
-            elif suffix == '.xlsx':
+            if suffix == '.xlsx':
                 try:
                     with zipfile.ZipFile(path) as src, zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as out:
                         for name in src.namelist():
                             data = src.read(name)
                             if name.endswith(('.xml', '.rels')):
-                                data = redact(data.decode('utf-8'), secrets).encode('utf-8')
+                                data = redact(data.decode('utf-8', errors='replace'), secrets).encode('utf-8')
                             out.writestr(name, data)
                 except (zipfile.BadZipFile, OSError):
                     dest.unlink(missing_ok=True)
@@ -693,13 +695,23 @@ class Runner:
             if retry_of and not is_resume:
                 src_eval = self.store.directory / 'tasks' / retry_of / 'artifacts' / 'eval'
                 cache_root = workspace / 'eval' / 'results' / '_retry_cache'
+                target_datasets = set(task['spec'].get('datasets') or [])
                 if src_eval.is_dir():
                     for run_dir in src_eval.iterdir():
                         if not run_dir.is_dir():
                             continue
                         for ds_dir in run_dir.iterdir():
-                            if ds_dir.is_dir() and (ds_dir / 'predictions').is_dir():
-                                shutil.copytree(ds_dir, cache_root / ds_dir.name, dirs_exist_ok=True)
+                            if not ds_dir.is_dir() or (target_datasets and ds_dir.name not in target_datasets):
+                                continue
+                            pred_src = ds_dir / 'predictions'
+                            if pred_src.is_dir():
+                                # Copy only predictions (excluding stale skipped_samples.jsonl) so old errors/logs don't pollute retry.
+                                shutil.copytree(
+                                    pred_src,
+                                    cache_root / ds_dir.name / 'predictions',
+                                    ignore=shutil.ignore_patterns('skipped_samples.jsonl'),
+                                    dirs_exist_ok=True,
+                                )
                 if cache_root.is_dir() and any(cache_root.iterdir()):
                     cmd.extend(['--use_cache', str(cache_root)])
             from tvv.prepare_linux import runtime_env
@@ -737,7 +749,7 @@ class Runner:
         except Exception as exc:
             error = redact(str(exc), redact_secrets)
         finally:
-            if status == 'succeeded':
+            if status == 'succeeded' or (task['spec']['mode'] != 'eval' and (folder / 'artifacts').exists()):
                 shutil.rmtree(workspace, ignore_errors=True)
             with self.control_lock:
                 self.process = None
@@ -902,7 +914,7 @@ def create_app(data_dir=None, run_jobs=True):
     @app.get('/api/meta')
     def meta():
         datasets, excluded = engine.registry()
-        return {'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '1e12ea1', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
+        return {'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '6e7a150', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
 
     @app.get('/api/interface/catalog')
     def interface_catalog():
@@ -989,8 +1001,12 @@ def create_app(data_dir=None, run_jobs=True):
         if not model or any(ord(c) < 32 for c in model):
             raise ValueError('请填写有效模型名称')
         obj, secrets = resolve_object(data.object_id, data.replay_id, data.side)
-        effective_key = engine.apply_channel(secrets.get('api_key', ''), data.channel)
-        return connectivity.check(engine.protocol_base_url(obj, data.protocol), model, data.protocol, effective_key)
+        raw_key = secrets.get('api_key', '')
+        effective_key = engine.apply_channel(raw_key, data.channel)
+        res = connectivity.check(engine.protocol_base_url(obj, data.protocol), model, data.protocol, effective_key)
+        if res.get('message'):
+            res['message'] = redact(res['message'], {'api_key': raw_key, 'effective': effective_key})
+        return res
 
     def judge_check(options, key):
         if not key or not key.strip():
@@ -1080,25 +1096,33 @@ def create_app(data_dir=None, run_jobs=True):
             except (OSError, AttributeError):
                 pass
         with environment.workers_lock:
-            for key, worker in environment.workers.items():
-                if worker.process and worker.process.poll() is None:
-                    pids.append((worker.process.pid, key))
+            for key, worker in list(environment.workers.items()):
+                wproc = worker.process
+                if wproc is not None:
+                    try:
+                        if wproc.poll() is None:
+                            pids.append((wproc.pid, key))
+                    except (OSError, AttributeError):
+                        pass
         return collect_all(active_pids=pids)
 
     def validate_start(spec, obj, secrets, target_b=None):
-        effective_key_a = engine.apply_channel(secrets.get('api_key', ''), spec.get('options', {}).get('channel'))
+        raw_key_a = secrets.get('api_key', '')
+        effective_key_a = engine.apply_channel(raw_key_a, spec.get('options', {}).get('channel'))
         if spec['mode'] == 'consistency':
             if environment.busy(): raise HTTPException(409, '环境操作正在进行，请结束后再开始测试')
             if not interface.readiness()['ready']: raise HTTPException(409, '接口模块依赖版本不符，请按 web/requirements.txt 准备网页环境')
-            targets = [('平台 A', obj, spec['model'], effective_key_a)]
+            targets = [('平台 A', obj, spec['model'], effective_key_a, raw_key_a)]
             if target_b is not None:
-                effective_key_b = engine.apply_channel(secrets.get('api_key_b', ''), (spec.get('target_b') or {}).get('channel'))
-                targets.append(('平台 B', target_b, spec['target_b']['model'], effective_key_b))
-            for label, target, model, key in targets:
+                raw_key_b = secrets.get('api_key_b', '')
+                effective_key_b = engine.apply_channel(raw_key_b, (spec.get('target_b') or {}).get('channel'))
+                targets.append(('平台 B', target_b, spec['target_b']['model'], effective_key_b, raw_key_b))
+            for label, target, model, key, raw_key in targets:
                 for protocol in interface.plan(spec)['protocols']:
                     connection = connectivity.check(engine.protocol_base_url(target, protocol), model, protocol, key)
                     if not connection['ready']:
-                        raise HTTPException(409, '开始前连通性检查失败（' + label + ' · ' + interface.PROTOCOLS[protocol] + '）：' + connection['message'])
+                        safe_msg = redact(connection.get('message', ''), {'raw': raw_key, 'eff': key})
+                        raise HTTPException(409, '开始前连通性检查失败（' + label + ' · ' + interface.PROTOCOLS[protocol] + '）：' + safe_msg)
             return
         needs_judge = engine.requires_judge(spec)
         if needs_judge and not secrets.get('judge_api_key', '').strip():
@@ -1112,7 +1136,8 @@ def create_app(data_dir=None, run_jobs=True):
             raise HTTPException(409, '请先完成运行环境和当前数据的检查；依赖变更后重查环境，数据检查超过 5 分钟后重查数据')
         connection = connectivity.check(engine.protocol_base_url(obj, spec['protocol']), spec['model'], spec['protocol'], effective_key_a)
         if not connection['ready']:
-            raise HTTPException(409, '开始前连通性检查失败：' + connection['message'])
+            safe_msg = redact(connection.get('message', ''), {'raw': raw_key_a, 'eff': effective_key_a})
+            raise HTTPException(409, '开始前连通性检查失败：' + safe_msg)
         if needs_judge:
             judge = judge_check(spec['options'], secrets['judge_api_key'])
             if not judge['ready']:
@@ -1251,12 +1276,12 @@ def create_app(data_dir=None, run_jobs=True):
             with path.open('rb') as f:
                 f.seek(offset)
                 raw = f.read().decode(errors='replace')
-            if offset > 0 and '\n' in raw:
+            if offset > 0 and '\n' in raw[:-1]:
                 raw = raw.split('\n', 1)[1]
             text = format_log(raw)
             if len(text) > 100_000:
                 tail = text[-100_000:]
-                text = tail.split('\n', 1)[1] if '\n' in tail else tail
+                text = tail.split('\n', 1)[1] if '\n' in tail[:-1] else tail
         return {'text': text}
 
     @app.get('/api/tasks/{task_id}/interface-report')
@@ -1265,8 +1290,12 @@ def create_app(data_dir=None, run_jobs=True):
         if task['spec']['mode'] != 'consistency': raise HTTPException(404, '此任务没有接口一致性报告')
         from urllib.parse import quote
         from tvv.consistency.report import render
+        folder = task_folder(task_id)
+        report_dir = folder / 'artifacts/consistency'
+        if not (report_dir / 'summary.json').is_file() and (folder / 'work/consistency/results/summary.json').is_file():
+            report_dir = folder / 'work/consistency/results'
         try:
-            html = render(task_folder(task_id)/'artifacts/consistency', task)
+            html = render(report_dir, task)
         except (ValueError, KeyError, OSError, TypeError):
             raise HTTPException(409, '报告数据损坏或不完整，无法生成页面')
         if download:
@@ -1335,18 +1364,17 @@ def create_app(data_dir=None, run_jobs=True):
         path = (root / name).resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise HTTPException(404, '文件不存在')
-        if path.suffix == '.html':
+        if path.suffix.lower() == '.html':
             if download:
                 from urllib.parse import quote
-                ascii_name = re.sub(r'[^0-9A-Za-z._-]+', '-', path.name).strip('-') or 'report.html'
-                if not ascii_name.lower().endswith('.html'):
-                    ascii_name += '.html'
+                stem_ascii = re.sub(r'[^0-9A-Za-z._-]+', '-', path.stem).strip('-.') or 'report'
+                ascii_name = f'{stem_ascii}.html'
                 return Response(
                     path.read_bytes(),
                     media_type='text/html; charset=utf-8',
                     headers={'Content-Disposition': f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(path.name)}'},
                 )
-            return Response(path.read_bytes(), media_type='text/html', headers={'Content-Security-Policy': "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'"})
+            return Response(path.read_bytes(), media_type='text/html; charset=utf-8', headers={'Content-Security-Policy': "sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'"})
         return FileResponse(path, filename=path.name)
 
     @app.delete('/api/tasks/{task_id}')
@@ -1481,7 +1509,10 @@ def create_app(data_dir=None, run_jobs=True):
                 if val is None:
                     val = sp.get(metric)
                 if val is not None:
-                    fval = float(val)
+                    try:
+                        fval = float(val)
+                    except (ValueError, TypeError):
+                        continue
                     if math.isnan(fval) or math.isinf(fval) or fval < 0:
                         continue
                     perf_entries.append((model_name, scenario, metric, round(fval, 4), source, now))

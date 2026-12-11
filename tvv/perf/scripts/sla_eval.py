@@ -255,7 +255,7 @@ def _build_aggregated_from_evalscope_group(group_dir: Path) -> Dict[str, Any]:
     # 直接 follow symlink，按运行时间排序保持稳定
     run_dirs = sorted(
         [p for p in group_dir.iterdir()
-         if p.is_dir() or p.is_symlink()
+         if (p.is_dir() or p.is_symlink())
          and not p.name.startswith("_")
          and p.name != "summary"],
         key=lambda p: p.name,
@@ -392,7 +392,8 @@ def parse_admission_ratio(raw: Any) -> Optional[float]:
     if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
-        v, pct = float(raw), False
+        v = float(raw)
+        pct = v > 1
     else:
         s = str(raw).strip()
         if not s:

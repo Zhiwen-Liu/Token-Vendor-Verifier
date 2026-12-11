@@ -45,10 +45,16 @@ def find_dbs(root: str) -> List[Tuple[str, str, int, int, str]]:
     目录约定：.../perf-<bucket>-<ts>/<vendor>/parallel_<p>_number_<n>/benchmark_data.db
     """
     found = []
-    for dirpath, _dirs, files in os.walk(root, followlinks=True):
+    seen_real = set()
+    for dirpath, dirnames, files in os.walk(root, followlinks=True):
+        dirnames.sort(key=lambda d: (d.startswith("_group_"), d))
         if "benchmark_data.db" not in files:
             continue
         db = os.path.join(dirpath, "benchmark_data.db")
+        real_db = os.path.realpath(db)
+        if real_db in seen_real:
+            continue
+        seen_real.add(real_db)
         parts = dirpath.replace("\\", "/").split("/")
         bucket = parallel = number = vendor = ""
         for part in parts:
@@ -62,15 +68,32 @@ def find_dbs(root: str) -> List[Tuple[str, str, int, int, str]]:
         if "parallel_" in dirpath:
             vendor = os.path.basename(os.path.dirname(dirpath))
         found.append((db, bucket or "?", parallel or 0, number or 0, vendor or "?"))
-    return sorted(found, key=lambda x: (x[1], x[2]))
+    return sorted(found, key=lambda x: (bucket_tokens(x[1]), x[1], x[2]))
 
 
 def load_rows(db: str) -> List[dict]:
+    conn = None
     try:
         conn = sqlite3.connect(db)
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
-        cur.execute("SELECT * FROM result")
+        cur.execute("PRAGMA table_info(result)")
+        avail = {r[1] for r in cur.fetchall()}
+        # Never load multi-MB `request` prompts; only fetch `response_messages` for failed rows.
+        wanted = [
+            "start_time", "completed_time", "latency", "first_chunk_latency",
+            "prompt_tokens", "completion_tokens", "inter_token_latencies",
+            "time_per_output_token", "success", "error", "status_code", "http_status",
+        ]
+        exprs = [c for c in wanted if c in avail]
+        if "response_messages" in avail:
+            if "success" in avail:
+                exprs.append("CASE WHEN success = 1 THEN NULL ELSE response_messages END AS response_messages")
+            else:
+                exprs.append("response_messages")
+        if not exprs:
+            return []
+        cur.execute(f"SELECT {', '.join(exprs)} FROM result")
         rows = [dict(r) for r in cur.fetchall()]
         # 附带 summary 的命中率（由 patch_cache_metrics.py 回写；evalscope 原生恒为 0）
         try:
@@ -81,10 +104,15 @@ def load_rows(db: str) -> List[dict]:
                 _r["_cache_hit_pct"] = _hp
         except Exception:
             pass
-        conn.close()
         return rows
     except sqlite3.Error:
         return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def bucket_tokens(bucket: str) -> int:
@@ -228,10 +256,16 @@ def _decode_response_messages(raw: Any) -> List[Any]:
         return []
     if isinstance(raw, list):
         return raw
-    if not isinstance(raw, str):
-        return []
     import base64
     import pickle
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            val = pickle.loads(raw)
+            return val if isinstance(val, list) else [val]
+        except Exception:
+            return []
+    if not isinstance(raw, str):
+        return []
     for fn in (lambda: pickle.loads(base64.b64decode(raw)),
                lambda: json.loads(raw)):
         try:
@@ -274,6 +308,12 @@ def failure_reasons(rows: List[dict]) -> Counter:
                         break
                 if status:
                     break
+        if not status:
+            for key in ("status_code", "http_status"):
+                v = r.get(key)
+                if isinstance(v, int) and 100 <= v < 600:
+                    status = v
+                    break
         if status:
             label = _STATUS_LABELS.get(status)
             if label is None:
@@ -281,7 +321,7 @@ def failure_reasons(rows: List[dict]) -> Counter:
             cnt[label] += 1
             continue
 
-        low = json.dumps(msgs, ensure_ascii=False, default=str).lower()
+        low = (str(r.get("error") or "") + " " + json.dumps(msgs, ensure_ascii=False, default=str)).lower()
         for key, label in _TEXT_LABELS:
             if key in low:
                 cnt[label] += 1
@@ -348,10 +388,11 @@ def render(dbs: List[Tuple[str, str, int, int, str]], title: str,
     sla_map = {id(s): _sla_of(s) for s in all_stats}
     bad_stats = [s for s in all_stats if not sla_map[id(s)]["pass"]]
 
+    from html import escape as _esc_html
     P = []
     P.append(f"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title}</title><style>
+<title>{_esc_html(str(title))}</title><style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",
 "Microsoft YaHei",sans-serif;background:#f8fafc;color:#0f172a;font-size:14px;
@@ -403,9 +444,9 @@ border-top:1px solid #e2e8f0;text-align:center}}
 border-radius:6px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;
 white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
 </style></head><body>
-<h1>{title}</h1>
-<p class="meta">供应商 <strong>{vendor_label}</strong>""" + (
-    f" ｜ 模型 <strong>{model_hint}</strong>" if model_hint else "") +
+<h1>{_esc_html(str(title))}</h1>
+<p class="meta">供应商 <strong>{_esc_html(str(vendor_label))}</strong>""" + (
+    f" ｜ 模型 <strong>{_esc_html(str(model_hint))}</strong>" if model_hint else "") +
     f""" ｜ 档位 {len(groups)} 个 ｜ 并发档 {len(all_stats)} 组</p>
 
 <h2>一、总体结论</h2>
@@ -442,7 +483,7 @@ white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}}
     P.append("<h2>二、并发梯度对比</h2>")
     for bucket in sorted(groups, key=bucket_tokens):
         stats = sorted(groups[bucket], key=lambda s: s["parallel"])
-        P.append(f"<h3>档位 {bucket}</h3>")
+        P.append(f"<h3>档位 {_esc_html(str(bucket))}</h3>")
         _sample = sla_map.get(id(stats[0])) if stats else None
         if _sample and _sample.get("mode") == "admission" and _sample.get("thresholds"):
             _b = _sample["thresholds"]
@@ -679,8 +720,10 @@ def _failed_detail(row: dict, bucket: str, parallel: int, no: int) -> dict:
         sc = msgs[-1].get("status_code") or msgs[-1].get("http_status")
         if sc:
             status = str(sc)
-    if not status and row.get("status_code"):
-        status = str(row["status_code"])
+    if not status:
+        sc = row.get("status_code") or row.get("http_status")
+        if sc:
+            status = str(sc)
 
     body = str(row.get("error") or "")
     if not body and msgs:

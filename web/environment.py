@@ -63,46 +63,56 @@ class WorkerContext:
             started_at = time.monotonic()
             last_activity = started_at
             offset = 0
-            while True:
-                with self.log_path.open() as reader:
-                    reader.seek(offset)
-                    chunk = reader.read()
-                    if chunk:
-                        offset = reader.tell()
-                        last_activity = time.monotonic()
-                if chunk:
-                    self.env.log(chunk)
-                code = self.process.poll()
-                if code is not None:
-                    with self.log_path.open() as reader:
+            try:
+                while True:
+                    with self.log_path.open(encoding='utf-8', errors='replace') as reader:
                         reader.seek(offset)
-                        self.env.log(reader.read())
-                    self.process = None
-                    return code == 0
-                now_mono = time.monotonic()
-                idle = now_mono - last_activity
-                elapsed = now_mono - started_at
-                if self.cancelled.is_set() or self.env.stopping.is_set() or idle > effective_idle or elapsed > timeout:
-                    terminated = self.cancelled.is_set() or self.env.stopping.is_set()
-                    timed_out_total = (not terminated) and elapsed > timeout and idle <= effective_idle
-                    try:
-                        os.killpg(self.process.pid, signal.SIGTERM)
-                        self.process.wait(timeout=3)
-                    except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
+                        chunk = reader.read()
+                        if chunk:
+                            offset = reader.tell()
+                            last_activity = time.monotonic()
+                    if chunk:
+                        self.env.log(chunk)
+                    code = self.process.poll()
+                    if code is not None:
+                        with self.log_path.open(encoding='utf-8', errors='replace') as reader:
+                            reader.seek(offset)
+                            self.env.log(reader.read())
+                        self.process = None
+                        return code == 0
+                    now_mono = time.monotonic()
+                    idle = now_mono - last_activity
+                    elapsed = now_mono - started_at
+                    if self.cancelled.is_set() or self.env.stopping.is_set() or idle > effective_idle or elapsed > timeout:
+                        terminated = self.cancelled.is_set() or self.env.stopping.is_set()
+                        timed_out_total = (not terminated) and elapsed > timeout and idle <= effective_idle
                         try:
-                            os.killpg(self.process.pid, signal.SIGKILL)
-                            self.process.wait()
-                        except (OSError, ProcessLookupError):
-                            pass
-                    self.process = None
-                    reason = (
-                        '操作已被终止' if terminated
-                        else f'操作超过总时长上限（{int(timeout)} 秒）；已下载缓存会保留，下次准备可复用' if timed_out_total
-                        else f'操作无响应超时（{int(effective_idle)} 秒无新输出）；已下载缓存会保留，下次准备可复用'
-                    )
-                    self.env.log(f'\n[{self.item_key}] {reason}\n')
-                    return False
-                self.cancelled.wait(.2)
+                            os.killpg(self.process.pid, signal.SIGTERM)
+                            self.process.wait(timeout=3)
+                        except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
+                            try:
+                                os.killpg(self.process.pid, signal.SIGKILL)
+                                self.process.wait()
+                            except (OSError, ProcessLookupError):
+                                pass
+                        self.process = None
+                        reason = (
+                            '操作已被终止' if terminated
+                            else f'操作超过总时长上限（{int(timeout)} 秒）；已下载缓存会保留，下次准备可复用' if timed_out_total
+                            else f'操作无响应超时（{int(effective_idle)} 秒无新输出）；已下载缓存会保留，下次准备可复用'
+                        )
+                        self.env.log(f'\n[{self.item_key}] {reason}\n')
+                        return False
+                    self.cancelled.wait(.2)
+            finally:
+                proc = self.process
+                if proc is not None and proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        proc.wait(timeout=2)
+                    except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
+                        pass
+                self.process = None
 
     def stop(self):
         self.cancelled.set()
@@ -229,16 +239,21 @@ class Environment:
     def snapshot(self):
         with self.lock:
             snap = copy.deepcopy({**(self.current or {}), 'groups': self.groups})
+        cur_scope = snap.get('scope')
+        formatted_cur = format_log(snap['log']) if snap.get('log') else snap.get('log')
         if snap.get('log'):
-            snap['log'] = format_log(snap['log'])
-        for group in (snap.get('groups') or {}).values():
+            snap['log'] = formatted_cur
+        for scope, group in (snap.get('groups') or {}).items():
             if isinstance(group, dict) and group.get('log'):
-                group['log'] = format_log(group['log'])
+                if scope == cur_scope and group.get('id') == snap.get('id') and formatted_cur is not None:
+                    group['log'] = formatted_cur
+                else:
+                    group['log'] = format_log(group['log'])
         return snap
 
     def busy(self):
         with self.lock:
-            return bool(self.current and self.current['status'] == 'running')
+            return bool((self.current and self.current['status'] == 'running') or (self.thread and self.thread.is_alive()))
 
     def stop(self):
         with self.lock:
@@ -256,8 +271,18 @@ class Environment:
                 worker.stop()
         if self.thread:
             self.thread.join(timeout=10)
+            if self.thread.is_alive():
+                with self.lock:
+                    proc = self.process
+                if proc:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (OSError, ProcessLookupError):
+                        pass
+                self.thread.join(timeout=3)
         with self.lock:
-            self.stopping.clear()
+            if not (self.thread and self.thread.is_alive()):
+                self.stopping.clear()
             if self.current and self.current['status'] == 'running':
                 self.current.update(status='interrupted', ready=False, finished=time.time(),
                                     message='操作已被用户终止；已下载缓存会保留，下次准备可复用')
@@ -415,12 +440,19 @@ class Environment:
     def log(self, value):
         value = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', value)
         value = re.sub(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)', '', value)
-        value = re.sub(r'(https?://)[^\s/@]+:[^\s/@]+@', r'\1[REDACTED]@', value)
+        value = re.sub(r'(https?://)[^\s/@]+@', r'\1[REDACTED]@', value)
         for key, secret in os.environ.items():
             if secret and len(secret) > 5 and re.search(r'TOKEN|PASSWORD|SECRET|API_KEY', key, re.I):
                 value = value.replace(secret, '[REDACTED]')
         with self.lock:
-            self.current['log'] = (self.current['log'] + value)[-60000:]
+            combined = self.current['log'] + value
+            # Collapse progress-bar spam before capping length so download ticks don't evict earlier errors.
+            if len(combined) > 60000:
+                combined = format_log(combined)
+                if len(combined) > 60000:
+                    tail = combined[-60000:]
+                    combined = tail.split('\n', 1)[1] if '\n' in tail[:-1] else tail
+            self.current['log'] = combined
             self.persist()
 
     def item(self, key, label, state, detail, automatic=False, **extra):
@@ -467,47 +499,57 @@ class Environment:
             started_at = time.monotonic()
             last_activity = started_at
             offset = 0
-            while True:
-                with path.open() as reader:
-                    reader.seek(offset)
-                    chunk = reader.read()
-                    if chunk:
-                        offset = reader.tell()
-                        last_activity = time.monotonic()
-                if chunk:
-                    self.log(chunk)
-                code = self.process.poll()
-                if code is not None:
-                    with path.open() as reader:
+            try:
+                while True:
+                    with path.open(encoding='utf-8', errors='replace') as reader:
                         reader.seek(offset)
-                        self.log(reader.read())
-                    self.process = None
-                    return code == 0
-                now_mono = time.monotonic()
-                idle = now_mono - last_activity
-                elapsed = now_mono - started_at
-                if self.stopping.is_set() or idle > effective_idle or elapsed > timeout:
-                    terminated = self.stopping.is_set()
-                    timed_out_total = (not terminated) and elapsed > timeout and idle <= effective_idle
-                    proc = self.process
-                    if proc:
-                        try:
-                            os.killpg(proc.pid, signal.SIGTERM)
-                            proc.wait(timeout=3)
-                        except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
+                        chunk = reader.read()
+                        if chunk:
+                            offset = reader.tell()
+                            last_activity = time.monotonic()
+                    if chunk:
+                        self.log(chunk)
+                    code = self.process.poll()
+                    if code is not None:
+                        with path.open(encoding='utf-8', errors='replace') as reader:
+                            reader.seek(offset)
+                            self.log(reader.read())
+                        self.process = None
+                        return code == 0
+                    now_mono = time.monotonic()
+                    idle = now_mono - last_activity
+                    elapsed = now_mono - started_at
+                    if self.stopping.is_set() or idle > effective_idle or elapsed > timeout:
+                        terminated = self.stopping.is_set()
+                        timed_out_total = (not terminated) and elapsed > timeout and idle <= effective_idle
+                        proc = self.process
+                        if proc:
                             try:
-                                os.killpg(proc.pid, signal.SIGKILL)
-                                proc.wait(timeout=2)
+                                os.killpg(proc.pid, signal.SIGTERM)
+                                proc.wait(timeout=3)
                             except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
-                                pass
-                    self.process = None
-                    self.log(
-                        '\n操作已被终止；已下载缓存会保留，下次准备可复用。\n' if terminated
-                        else f'\n操作超过总时长上限（{int(timeout)} 秒）；已下载缓存会保留，下次准备可复用。\n' if timed_out_total
-                        else f'\n操作无响应超时（{int(effective_idle)} 秒无新输出）；已下载缓存会保留，下次准备可复用。\n'
-                    )
-                    return False
-                self.stopping.wait(.2)
+                                try:
+                                    os.killpg(proc.pid, signal.SIGKILL)
+                                    proc.wait(timeout=2)
+                                except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
+                                    pass
+                        self.process = None
+                        self.log(
+                            '\n操作已被终止；已下载缓存会保留，下次准备可复用。\n' if terminated
+                            else f'\n操作超过总时长上限（{int(timeout)} 秒）；已下载缓存会保留，下次准备可复用。\n' if timed_out_total
+                            else f'\n操作无响应超时（{int(effective_idle)} 秒无新输出）；已下载缓存会保留，下次准备可复用。\n'
+                        )
+                        return False
+                    self.stopping.wait(.2)
+            finally:
+                proc = self.process
+                if proc is not None and proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        proc.wait(timeout=2)
+                    except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
+                        pass
+                self.process = None
 
     def core_ready(self):
         if not engine.readiness()['ready']:
@@ -544,6 +586,8 @@ class Environment:
             # The same pinned source tag, without cloning the current default branch first.
             source = 'https://github.com/sierra-research/tau2-bench/archive/refs/tags/v0.2.0.zip' if module == 'tau2' else requirement
             installed = self.command([str(engine.engine_python()), '-m', 'pip', 'install', '-r', self.engine_requirements(), source], timeout=600)
+            if self.stopping.is_set():
+                return
             report = self.dependency_report('optional', requirement, module)
             ok = installed and report['ready']
         self.item(key, name, 'ready' if ok else 'missing', '版本与组件加载检查通过' if ok else '组件缺失、版本不符或加载失败，在运行环境中点击“准备缺失项”修复。', True,
@@ -620,6 +664,8 @@ class Environment:
                     core = self.command([str(engine.engine_python()), '-m', 'pip', 'install', '-r', self.engine_requirements()], timeout=600, env=env)
                 else:
                     core = self.command(['bash', 'web/install-engine.sh'], timeout=600, env=env)
+                if self.stopping.is_set():
+                    return
                 core = core and self.core_ready()
             self.item('core', '评测框架核心依赖', 'ready' if core else 'missing',
                       '版本、导入及依赖冲突检查通过' if core else '依赖缺失、版本不符或加载失败，在运行环境中点击"准备缺失项"修复。', True,
@@ -941,7 +987,7 @@ class Environment:
             else:
                 failed += 1
                 self.log(f'拉取失败：{image}\n')
-            if on_progress:
+            if on_progress and not ((worker.cancelled.is_set() if worker else False) or self.stopping.is_set()):
                 on_progress(pulled, failed, idx, len(images))
         return pulled, failed
 

@@ -896,7 +896,7 @@ def _find_cache_dir(output_dir, model_name, dataset_label):
             return cand
     for root, dirs, _ in os.walk(output_dir):
         for d in dirs:
-            if 'cache' in d.lower():
+            if d.lower() == 'cache':
                 return os.path.join(root, d)
     return None
 
@@ -1022,8 +1022,11 @@ def _run_with_retry(cmd, output_dir, model_name, dataset_label):
             remaining = proc.stderr.read()
             if remaining:
                 stderr_lines.append(remaining)
+                print(remaining, end='', flush=True)
 
+            stdout_text = ''.join(stdout_lines)
             stderr_text = ''.join(stderr_lines)
+            combined_text = stderr_text + '\n' + stdout_text
             returncode = proc.returncode
 
             if returncode == 0:
@@ -1032,12 +1035,12 @@ def _run_with_retry(cmd, output_dir, model_name, dataset_label):
                       f"{' (已重试)' if attempt > 1 else ''}")
                 return True, output_dir, attempt - 1, rate_limited
 
-            is_import_error = 'ImportError' in stderr_text or 'check_import' in stderr_text
+            is_import_error = 'ImportError' in combined_text or 'check_import' in combined_text
             if is_import_error:
                 print(f"\n  ❌ 缺少依赖，无法重试（请安装对应的 pip 包）")
                 return False, output_dir, attempt - 1, rate_limited
 
-            is_rate_limit = _detect_rate_limit(stderr_text)
+            is_rate_limit = _detect_rate_limit(combined_text)
             if is_rate_limit:
                 rate_limited = True
                 print(f"\n  ⚠️ 检测到限流 (429/rate limit)，等待 {RETRY_DELAY_SEC}s 后重试...")
@@ -1477,7 +1480,13 @@ def main():
         print(f"  开始时间:   {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
 
         cmd, output_dir = build_eval_command(args, ds_key, run_dir)
-        print(f"\n  执行命令:\n  {' '.join(cmd)}\n")
+        safe_cmd = list(cmd)
+        for _i, _a in enumerate(safe_cmd):
+            if _i > 0 and safe_cmd[_i - 1] == '--api-key' and _a:
+                safe_cmd[_i] = '[REDACTED]'
+            elif '"api_key"' in _a:
+                safe_cmd[_i] = re.sub(r'("api_key"\s*:\s*")[^"]*(")', r'\1[REDACTED]\2', _a)
+        print(f"\n  执行命令:\n  {' '.join(safe_cmd)}\n")
 
         # usage 流水落在数据集目录下；重试续跑追加写入，统计覆盖整个过程
         os.environ[_USAGE_LEDGER_ENV] = cache_stats.ledger_path_of(output_dir)
