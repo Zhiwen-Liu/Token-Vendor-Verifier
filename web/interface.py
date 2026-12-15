@@ -5,12 +5,14 @@ from pathlib import Path
 import sys
 
 from tvv.consistency import VERSION
-from tvv.consistency.catalog import DEFAULTS, DEFAULT_PROFILE, PROFILES, PROTOCOLS, catalog, plan, signature
+from tvv.consistency.catalog import ARCHIVE_TAGS, DEFAULTS, DEFAULT_PROFILE, PROFILES, PROTOCOLS, case_signature, catalog, plan, signature
+from . import interface_archives
 
 
 def metadata():
     def public(row): return {k:v for k,v in row.items() if k not in ('checks','source_title')}
     return dict(version=VERSION, default_profile=DEFAULT_PROFILE, defaults=DEFAULTS, profiles=PROFILES, protocols=PROTOCOLS,
+                archive_tags=ARCHIVE_TAGS, expiry_days=interface_archives.EXPIRY_DAYS,
                 catalogs={profile: [public(r) for r in catalog(profile)] for profile in PROFILES})
 
 
@@ -53,6 +55,32 @@ def references(store):
 def reference_snapshot(store, spec, source=None):
     if spec['options']['operation'] != 'compare': return None
     reference_id = spec['options']['reference']
+    if reference_id.startswith('archive:'):
+        archive_id = reference_id.split(':', 1)[1]
+        try:
+            return interface_archives.build_reference_snapshot(store, archive_id, spec)
+        except Exception as exc:
+            # If replaying a comparison whose archive was later deleted, fall back to its pinned snapshot.
+            if source:
+                original = store.task(source)
+                old = original.get('spec', {})
+                if old.get('mode') == 'consistency' and old['options'].get('reference') == reference_id:
+                    file = store.directory / 'tasks' / source / 'artifacts/consistency/reference.json'
+                    if file.is_file():
+                        saved = json.loads(file.read_text())
+                        if saved['spec']['options']['profile'] != spec['options']['profile']:
+                            raise ValueError('参考存档的厂商套件与本次配置不同')
+                        by_id = {c['id']: c for c in saved.get('cases', [])}
+                        selected = []
+                        for item in plan(spec)['cases']:
+                            row = by_id.get(item['id'])
+                            expected_cs = item.get('case_signature') or case_signature(item)
+                            sig_ok = (row.get('case_signature') == expected_cs) if (row and row.get('case_signature')) else (row and row.get('signature') == signature(spec, item))
+                            if not row or not row.get('evidence_complete', row.get('reference_usable')) or not sig_ok or not row.get('evidence'):
+                                raise ValueError('存档快照缺失、不完整或请求条件已变化，请重新采集：' + item['name'])
+                            selected.append(dict(row))
+                        return {**saved, 'cases': selected}
+            raise exc
     saved = None
     # Replaying a comparison can reuse its pinned snapshot even if the reference task was deleted.
     if source:

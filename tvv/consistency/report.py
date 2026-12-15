@@ -490,7 +490,7 @@ def render(directory, task):
     rows=[]
     for entry in report.get('cases',[]):
         stored=read(directory,entry['id']+'.json') or entry
-        if operation=='direct':
+        if operation in {'direct','offline_compare'}:
             a={**(stored.get('platform_a') or {}), **read(directory,entry['id']+'.a.json')}
             b={**(stored.get('platform_b') or {}), **read(directory,entry['id']+'.b.json')}
         else:
@@ -508,7 +508,7 @@ def render(directory, task):
     sev_counts=Counter(c.get('comparison',{}).get('severity') for c,_,_ in rows if c.get('comparison',{}).get('status')=='different' and c.get('comparison',{}).get('severity') in SEVERITY_RANK)
     has_severity=paired and sum(sev_counts.values())>0
     passes={side:sum(row[i].get('verdict')=='pass' for row in rows) for side,i in [('a',1),('b',2)]}
-    title='接口一致性测试报告' if paired else '接口功能测试报告'
+    title='接口一致性离线对比报告' if operation=='offline_compare' else ('接口一致性测试报告' if paired else '接口存档采集报告')
     stats=[('测试用例',selected,'all'),('与 A 一致',counts['consistent'],'consistent'),('与 A 不一致',counts['different'],'different'),('无法判定 / 未执行',counts['inconclusive']+counts['not_run'],'inconclusive')] if paired else [('测试用例',selected,'all'),('通过',counts['pass'],'consistent'),('未通过',counts['fail'],'different'),('无法判定 / 未执行',counts['unknown']+counts['not_run'],'inconclusive')]
     summary=('以 A 的实际行为为基准，比较 '+str(selected)+' 个用例：B 有 '+str(counts['consistent'])+' 个一致，'+str(counts['different'])+' 个不一致，'+str(counts['inconclusive']+counts['not_run'])+' 个无法判定或未执行。') if paired else '本次测试 '+str(selected)+' 个用例，'+str(counts['pass'])+' 个通过，'+str(counts['fail'])+' 个未通过。'
     if has_severity:
@@ -546,9 +546,16 @@ def render(directory, task):
     doc_title='_'.join(p for p in [title, model_tag, (a_name+'_vs_'+b_name) if paired and a_name and b_name else a_name, task['id'][:8]] if p).replace('/', '-').replace(' ', '')
     parts=['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(doc_title)+'</title><style>',Path(__file__).with_name('report.css').read_text(),'</style></head><body><main id="report">']
     verdict_badge=('<span class="verdict-pill '+verdict_kind+'">准入结论：'+esc(verdict)+'</span>') if paired else ('<span class="verdict-pill '+verdict_kind+'">'+esc(verdict)+'</span>')
-    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time></span></div><div class="hero-actions">'+verdict_badge+'<button type="button" id="export-html" class="export-html-btn">导出 HTML</button></div></div>')
+    op_pill = ''
+    if operation == 'offline_compare':
+        op_pill = ' · 离线对比（0 请求）'
+    elif operation == 'compare':
+        op_pill = ' · 对比存档基准'
+    elif operation == 'record':
+        op_pill = ' · 存档采集'
+    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time>'+esc(op_pill)+'</span></div><div class="hero-actions">'+verdict_badge+'<button type="button" id="export-html" class="export-html-btn">导出 HTML</button></div></div>')
     parts.append('<div class="targets-compact">')
-    for side,label in [('a','基准'),('b','对比')] if paired else [('a','平台')]:
+    for side,label in [('a','基准'),('b','对比')] if paired else [('a','采集对象')]:
         t=targets.get(side,{})
         obj_name=t.get('name') or t.get('object_name') or ''
         if operation == 'compare':
@@ -556,7 +563,19 @@ def render(directory, task):
         else:
             ch = t.get('channel') or ((spec.get('options') or {}).get('channel') if side == 'a' else (spec.get('target_b') or {}).get('channel')) or ''
         ch_tag=('<span class="target-role">渠道 '+esc(ch)+'</span>') if ch else ''
-        parts.append('<div class="target-compact"><span class="letter '+side+'">'+side.upper()+'</span><div class="target-info"><div class="target-main"><strong>'+esc(t.get('provider_name') or 'unknown')+'</strong><span class="target-model">'+esc(t.get('model',''))+'</span>'+ch_tag+'<span class="target-role">'+label+'</span></div><div class="target-sub">'+(esc(obj_name)+' · ' if obj_name else '')+'<span class="endpoint">'+esc(t.get('url',''))+'</span></div></div></div>')
+        src_tag=''
+        cap_raw = t.get('captured_at') or t.get('created') or ''
+        cap_date = cap_raw[:10] if isinstance(cap_raw, str) and len(cap_raw) >= 10 else ''
+        if (operation == 'compare' and side == 'a') or operation == 'offline_compare':
+            arc_name = t.get('archive_name') or ''
+            src_text = ('存档 ' + arc_name if arc_name else '存档基准') + (' · ' + cap_date if cap_date else '')
+            src_tag = '<span class="target-role">' + esc(src_text) + '</span>'
+            age_d = t.get('max_age_days')
+            if isinstance(age_d, int) and age_d >= 30:
+                src_tag += '<span class="target-role" style="background:#fff3df;color:#805718">采于 '+str(age_d)+' 天前</span>'
+        elif operation == 'compare' and side == 'b':
+            src_tag = '<span class="target-role">本次实时实测</span>'
+        parts.append('<div class="target-compact"><span class="letter '+side+'">'+side.upper()+'</span><div class="target-info"><div class="target-main"><strong>'+esc(t.get('provider_name') or 'unknown')+'</strong><span class="target-model">'+esc(t.get('model',''))+'</span>'+ch_tag+src_tag+'<span class="target-role">'+label+'</span></div><div class="target-sub">'+(esc(obj_name)+' · ' if obj_name else '')+'<span class="endpoint">'+esc(t.get('url',''))+'</span></div></div></div>')
     parts.append('</div>')
     parts.append('<div class="hero-metrics"><div class="kpi-bar">')
     for label,n,kind in stats:
@@ -600,8 +619,15 @@ def render(directory, task):
             else:
                 parts.append('<div class="blocker-tier tier-'+lvl.lower()+'"><div class="tier-head sev-'+lvl.lower()+'"><strong>'+tier_title+'</strong><span class="tier-count">'+str(len(items))+' 项能力 · '+str(tier_cases)+' 个用例</span><span class="tier-desc">'+tier_desc+'</span></div><div class="blocker-list">'+''.join(cards_html)+'</div></div>')
         parts.append('</section>')
-    if operation!='direct':
-        parts.append('<p class="notice">这是历史任务，保留当时的判断，不重新判分。“一致”只表示原记录中的对照结果；基础规则检查保留在展开明细中。</p>')
+    if operation == 'offline_compare':
+        parts.append('<p class="notice">本次为 0 请求离线对比：直接基于两侧已存档证据按当前对比规则生成结论，不向模型发起任何网络请求。</p>')
+    elif operation == 'compare':
+        ref_ident = report.get('reference') or targets.get('a') or {}
+        ref_label = ref_ident.get('archive_name') or ref_ident.get('provider_name') or '基准存档'
+        ref_date = str(ref_ident.get('captured_at') or ref_ident.get('created') or '')[:10]
+        parts.append('<p class="notice">本次以接口存档「'+esc(ref_label)+'」'+(('（采集于 '+esc(ref_date)+'）') if ref_date else '')+'为基准 A，仅实时请求平台 B，已固化当次基准快照以确保历史报告可复现。</p>')
+    elif operation == 'record':
+        parts.append('<p class="notice">本次为单平台接口存档采集，用于记录该平台各用例的真实行为与原始证据，可供后续对比存档与离线互比复用。</p>')
     parts.append('<section class="toolbar"><input id="search" type="search" placeholder="搜索测试内容、差异或等级（如 A 级）" aria-label="搜索用例"><select id="status" aria-label="按结果筛选"><option value="">全部结果</option><option value="issues">只看差异与问题</option>')
     for s in (['consistent','different','inconclusive','not_run'] if paired else ['pass','fail','unknown','not_run']):
         parts.append('<option value="'+s+'">'+(COMPARISON_LABELS if paired else LABELS)[s]+'</option>')

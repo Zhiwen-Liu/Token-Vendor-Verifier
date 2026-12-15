@@ -882,6 +882,27 @@ _CATALOG_CACHE: dict[tuple[str, str | None], list[dict]] = {}
 _CATALOG_CACHE_LOCK = threading.Lock()
 
 
+def _estimate_input_tokens(item):
+    """Rough input-token estimate across all steps of a case for user cost preview."""
+    kind = item.get('kind', '')
+    steps = int(item.get('steps', 1) or 1)
+    rules = item.get('rules') or {}
+    if kind in ('prefix_cache_probe', 'prefix_cache_tier'):
+        target = int(rules.get('target_tokens') or 3000)
+        return target * steps
+    if kind == 'input_token_context_fidelity':
+        return 3000
+    if kind == 'input_token_baseline_slope':
+        return 900
+    if kind == 'input_token_image_cost':
+        return 1200
+    if kind == 'input_token_repeat':
+        return 250 * steps
+    if kind == 'thinking_clear_true':
+        return 1000
+    return 200 * steps
+
+
 def catalog(profile=DEFAULT_PROFILE, protocol=None):
     from .wire import request_body
 
@@ -900,7 +921,10 @@ def catalog(profile=DEFAULT_PROFILE, protocol=None):
         item = deepcopy(template)
         item['id'] = current + '__' + item['id']
         item['name'] = '[' + PROTOCOLS[current] + '] ' + item['name']
-        body = request_body({'model': 'preview'}, item)
+        try:
+            body = request_body({'model': 'preview'}, item, nonce='tvv-preview')
+        except TypeError:
+            body = request_body({'model': 'preview'}, item)
         field = ('max_output_tokens' if current == 'responses'
                  else 'max_completion_tokens' if 'max_completion_tokens' in body
                  else 'max_tokens')
@@ -908,6 +932,10 @@ def catalog(profile=DEFAULT_PROFILE, protocol=None):
         if field in body:
             item['output_limit']['value'] = body[field]
         item['summary_params'] = _summary_params(body)
+        est_tokens = _estimate_input_tokens(item)
+        item['est_input_tokens'] = est_tokens
+        item['high_cost'] = est_tokens >= 100_000
+        item['case_signature'] = case_signature(item)
         rows.append(item)
     with _CATALOG_CACHE_LOCK:
         _CATALOG_CACHE[cache_key] = deepcopy(rows)
@@ -930,21 +958,29 @@ def _normalize_channel(raw, label='渠道号'):
     return ch
 
 
+ARCHIVE_TAGS = {'official': '官方参考', 'platform': '常用平台', 'snapshot': '版本快照'}
+
+
 def normalize(data):
     options = data.get('options', {})
     if 'output-tokens' in options:
         raise ValueError('输出上限已由各用例定义，请移除全局 output-tokens 参数')
-    if set(options) - {'operation', 'profile', 'reference', 'timeout', 'provider-name', 'channel'}:
+    allowed_opts = {
+        'operation', 'profile', 'reference', 'timeout', 'provider-name', 'channel',
+        'archive-id', 'archive-name', 'archive-tag', 'archive-notes', 'skip-existing',
+        'sync-archive-id', 'sync-archive-name', 'sync-archive-tag',
+    }
+    if set(options) - allowed_opts:
         raise ValueError('包含未支持的接口测试参数')
     operation = options.get('operation', 'direct')
     profile = options.get('profile', DEFAULT_PROFILE)
-    if operation not in {'direct', 'record', 'compare'}:
+    if operation not in {'direct', 'record', 'compare', 'offline_compare'}:
         raise ValueError('请选择支持的接口测试方式')
     available = {c['id']: c for c in catalog(profile)}
     ids = selected_ids(data)
     if not ids or set(ids) - available.keys():
         raise ValueError('请选择当前测试套件支持的测试用例')
-    normalized = dict(operation=operation, profile=profile, reference=options.get('reference', ''))
+    normalized = dict(operation=operation, profile=profile, reference=str(options.get('reference') or '').strip())
     provider = options.get('provider-name', '').strip() or 'unknown'
     if not re.fullmatch(r'[\w.-]+', provider):
         raise ValueError('供应商名称仅支持文字、数字、点、连字符和下划线')
@@ -958,11 +994,53 @@ def normalize(data):
             raise ValueError(f'{key} 应为 1–{high} 的整数')
         normalized[key] = str(int(raw))
     if operation == 'compare' and not normalized['reference']:
-        raise ValueError('请选择已经采集的原厂参考任务')
-    if operation == 'direct':
-        normalized.pop('reference')
+        raise ValueError('请选择基准接口存档或已采集的参考任务')
+    if operation in {'direct', 'offline_compare'}:
+        normalized.pop('reference', None)
+    if operation == 'record':
+        arc_id = str(options.get('archive-id') or '').strip()
+        arc_name = str(options.get('archive-name') or '').strip()
+        arc_tag = str(options.get('archive-tag') or '').strip()
+        arc_notes = str(options.get('archive-notes') or '').strip()
+        if arc_id:
+            if len(arc_id) > 64 or not re.fullmatch(r'[0-9A-Za-z_-]+', arc_id):
+                raise ValueError('目标存档 ID 格式无效')
+            normalized['archive-id'] = arc_id
+        if arc_name:
+            if len(arc_name) > 120 or any(ord(c) < 32 for c in arc_name):
+                raise ValueError('存档名称无效（最多 120 字且不能含控制字符）')
+            normalized['archive-name'] = arc_name
+        if arc_tag:
+            if arc_tag not in ARCHIVE_TAGS:
+                raise ValueError('存档标签无效')
+            normalized['archive-tag'] = arc_tag
+        if arc_notes:
+            if len(arc_notes) > 500 or any(ord(c) < 32 and c not in '\n\r\t' for c in arc_notes):
+                raise ValueError('存档备注无效（最多 500 字）')
+            normalized['archive-notes'] = arc_notes
+        if 'skip-existing' in options:
+            raw_skip = str(options.get('skip-existing', '')).strip().lower()
+            normalized['skip-existing'] = '0' if raw_skip in {'0', 'false', 'no'} else '1'
+        elif arc_id:
+            normalized['skip-existing'] = '1'
+    if operation in {'compare', 'direct'}:
+        sync_id = str(options.get('sync-archive-id') or '').strip()
+        sync_name = str(options.get('sync-archive-name') or '').strip()
+        sync_tag = str(options.get('sync-archive-tag') or '').strip()
+        if sync_id:
+            if len(sync_id) > 64 or not re.fullmatch(r'[0-9A-Za-z_-]+', sync_id):
+                raise ValueError('同步目标存档 ID 格式无效')
+            normalized['sync-archive-id'] = sync_id
+        elif sync_name:
+            if len(sync_name) > 120 or any(ord(c) < 32 for c in sync_name):
+                raise ValueError('同步存档名称无效（最多 120 字且不能含控制字符）')
+            normalized['sync-archive-name'] = sync_name
+            if sync_tag:
+                if sync_tag not in ARCHIVE_TAGS:
+                    raise ValueError('同步存档标签无效')
+                normalized['sync-archive-tag'] = sync_tag
     model = data.get('model', '').strip()
-    if not model or any(ord(c) < 32 for c in model):
+    if operation != 'offline_compare' and (not model or any(ord(c) < 32 for c in model)):
         raise ValueError('请填写有效模型名称')
     target_b = None
     if operation == 'direct':
@@ -985,12 +1063,33 @@ def normalize(data):
     return result
 
 
+def case_signature(item):
+    """Per-case signature decoupled from global suite VERSION and profile."""
+    from .wire import request_body
+
+    try:
+        body = request_body({'model': 'deployment-alias'}, item, nonce='tvv-sig')
+    except TypeError:
+        body = request_body({'model': 'deployment-alias'}, item)
+    canonical = {
+        k: item[k] for k in ('id', 'protocol', 'kind', 'steps', 'overrides', 'rules', 'extra_body', 'request_key')
+        if k in item
+    }
+    raw = [item['protocol'], canonical, body]
+    return hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 def signature(spec, item):
     from .wire import request_body
 
     # Endpoints, credentials and deployment aliases differ between the two sides.
-    body = request_body({'model': 'deployment-alias'}, item)
-    raw = [VERSION, item['protocol'], spec['options']['profile'], item, body]
+    try:
+        body = request_body({'model': 'deployment-alias'}, item, nonce='tvv-sig')
+    except TypeError:
+        body = request_body({'model': 'deployment-alias'}, item)
+    # Exclude dynamic display/computed metadata from item hash for stability.
+    stable_item = {k: v for k, v in item.items() if k not in ('case_signature', 'est_input_tokens', 'high_cost')}
+    raw = [VERSION, item['protocol'], spec['options']['profile'], stable_item, body]
     return hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -998,7 +1097,13 @@ def plan(spec):
     ids = selected_ids(spec)
     selected = [c for c in catalog(spec['options']['profile']) if c['id'] in ids]
     executions = {c.get('request_key', c['id']): c['steps'] for c in selected}
-    return dict(cases=selected, requests_max=sum(executions.values()) * (2 if spec['options']['operation'] == 'direct' else 1),
+    side_mult = 0 if spec['options']['operation'] == 'offline_compare' else (2 if spec['options']['operation'] == 'direct' else 1)
+    est_tokens_single = sum(
+        {c.get('request_key', c['id']): c.get('est_input_tokens', 200 * c['steps']) for c in selected}.values()
+    )
+    return dict(cases=selected, requests_max=sum(executions.values()) * side_mult,
                 request_groups=len(executions), defaults=DEFAULTS,
+                est_input_tokens=est_tokens_single * side_mult,
+                high_cost_count=sum(1 for c in selected if c.get('high_cost')),
                 protocols=[p for p in PROTOCOLS if any(c['protocol'] == p for c in selected)],
                 rules_version=VERSION, profile=PROFILES[spec['options']['profile']])

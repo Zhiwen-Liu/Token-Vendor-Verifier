@@ -80,6 +80,30 @@
 #tvv-concept a.th-link-button{display:inline-flex;align-items:center;text-decoration:none}
 #tvv-concept .th-bl-cell .th-bl-del-btn{opacity:0;pointer-events:none;font-size:11px;margin-left:4px;padding:0 4px;transition:opacity .15s}
 #tvv-concept .th-bl-cell:hover .th-bl-del-btn,#tvv-concept .th-bl-cell:focus-within .th-bl-del-btn{opacity:1;pointer-events:auto}
+#tvv-concept .th-op-tabs{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 12px}
+#tvv-concept .th-op-tabs button{border:1px solid var(--th-line);border-radius:999px;padding:6px 13px;background:var(--th-bg);color:var(--th-text);font-size:13px}
+#tvv-concept .th-op-tabs button[aria-pressed=true]{color:var(--th-accent);border-color:var(--th-accent);background:var(--th-tint);font-weight:600}
+#tvv-concept .th-arc-badge{display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:500;line-height:1.45;vertical-align:middle}
+#tvv-concept .th-arc-badge.is-valid{background:light-dark(#e8f5ec,#1b3124);color:light-dark(#22543d,#9ae6b4)}
+#tvv-concept .th-arc-badge.is-warn{background:light-dark(#fff3df,#2c2313);color:light-dark(#805718,#f6d38b)}
+#tvv-concept .th-arc-badge.is-miss{background:var(--th-bg);color:var(--th-muted);border:1px solid var(--th-line)}
+#tvv-concept .th-arc-badge.is-cost{background:light-dark(#f3eefc,#2c243d);color:light-dark(#6b46c1,#d6bcfa)}
+#tvv-concept .th-arc-badge.is-official{background:var(--th-tint);color:var(--th-accent)}
+#tvv-concept .th-arc-alert{margin-top:12px;padding:12px 14px;border-radius:8px;border:1px solid light-dark(#e9c786,#6e5320);background:light-dark(#fff9ec,#262014);color:light-dark(#795515,#f3d082);font-size:13px}
+#tvv-concept .th-arc-alert-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+#tvv-concept .th-arc-card{padding:16px;background:var(--th-panel);border:1px solid var(--th-line);border-radius:10px;margin-bottom:12px}
+#tvv-concept .th-arc-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+#tvv-concept .th-arc-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#tvv-concept .th-arc-title strong{font-size:15px}
+#tvv-concept .th-arc-proto-strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+#tvv-concept .th-arc-proto-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;background:var(--th-bg);border:1px solid var(--th-line);font-size:12px;font-variant-numeric:tabular-nums}
+#tvv-concept .th-arc-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+#tvv-concept .th-arc-case-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
+#tvv-concept .th-arc-case-table th,#tvv-concept .th-arc-case-table td{padding:7px 8px;text-align:left;border-bottom:1px solid var(--th-line);vertical-align:middle}
+#tvv-concept .th-arc-case-table td{color:var(--th-text)}
+#tvv-concept .th-case-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+#tvv-concept .th-sync-box{margin-top:12px;padding-top:12px;border-top:1px dashed var(--th-line)}
+#tvv-concept .th-evidence-pre{max-height:360px;overflow:auto;padding:10px;border-radius:6px;background:var(--th-bg);border:1px solid var(--th-line);font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:600px){#tvv-concept .th-interface-protocol-head{flex-wrap:wrap;gap:8px;padding:10px 12px}#tvv-concept .th-interface-protocol-toggle{flex-basis:100%;gap:8px}#tvv-concept .th-interface-protocol-actions{margin-left:20px}#tvv-concept .th-interface-protocol-body{padding:8px}}
 </style>
 <div id="tvv-concept" aria-label="TVV 测试页面与接口配置保存">
@@ -124,10 +148,27 @@
       </section>
       <section class="th-panel" id="th-target-panel" aria-label="本次测试对象与协议">
         <div class="th-mode" aria-label="框架测试模块"><button type="button" data-mode="consistency" aria-pressed="true">接口一致性</button><button type="button" data-mode="eval" aria-pressed="false">效果评测</button><button type="button" data-mode="perf" aria-pressed="false">性能压测</button></div>
+        <div id="interface-op-bar" class="th-op-tabs" role="group" aria-label="接口一致性执行方式" hidden>
+          <button type="button" data-interface-op="compare" aria-pressed="false">对比存档（省流）</button>
+          <button type="button" data-interface-op="offline_compare" aria-pressed="false">离线互比（0 Token）</button>
+          <button type="button" data-interface-op="record" aria-pressed="false">采集 / 补全存档</button>
+          <button type="button" data-interface-op="direct" aria-pressed="true">双平台实时直比</button>
+        </div>
         <p class="th-note" id="interface-pair-note" hidden>同一组用例同时请求两个平台，以 A 的实际行为为基准，判断 B 是否与 A 一致。用例预设检查仅作辅助说明。</p>
         <div id="th-target-grid" class="th-target-grid">
+        <section id="interface-archive-a-card" class="th-target-card" aria-labelledby="interface-archive-a-heading" hidden>
+          <h3 id="interface-archive-a-heading" class="th-target-heading"><span class="th-target-letter">A</span>基准存档 A <small>不发请求</small></h3>
+          <div class="th-target-choice">
+            <div class="th-object-picker">
+              <label class="th-field"><span id="interface-archive-a-label">选择接口存档</span><div class="th-dropdown" id="interface-archive-a-wrap"><button type="button" class="th-dropdown-btn" id="interface-archive-a-btn" data-placeholder>暂无接口存档</button><div class="th-dropdown-menu" id="interface-archive-a-menu" hidden></div></div><input type="hidden" id="interface-archive-a" value=""></label>
+              <button type="button" class="th-link-button" id="interface-manage-archives">管理存档</button>
+            </div>
+            <p class="th-note" id="interface-archive-a-note">可先在「采集 / 补全存档」中采集一份，或从历史任务一键存入。</p>
+          </div>
+          <div id="interface-archive-a-summary" class="th-space"></div>
+        </section>
         <section id="interface-target-a-card" class="th-target-card" aria-label="测试对象配置">
-        <h3 id="interface-target-a-heading" class="th-target-heading" hidden><span class="th-target-letter">A</span>平台 A <small>行为基准</small></h3>
+        <h3 id="interface-target-a-heading" class="th-target-heading" hidden><span class="th-target-letter" id="interface-target-a-letter">A</span><span id="interface-target-a-title">平台 A</span> <small id="interface-target-a-sub">行为基准</small></h3>
         <div class="th-target-choice">
         <div class="th-object-picker"><label class="th-field"><span id="th-object-label">测试对象</span><div class="th-dropdown" id="th-test-object-wrap"><button type="button" class="th-dropdown-btn" id="th-test-object-btn">暂无测试对象</button><div class="th-dropdown-menu" id="th-test-object-menu" hidden></div></div><input type="hidden" id="th-test-object" value=""></label><button type="button" class="th-link-button" id="th-new-object">新增</button></div>
         <p class="th-note" id="th-object-guidance" aria-live="polite">暂无测试对象，新增后即可用于测试；也可以先配置下面的参数。</p>
@@ -138,6 +179,14 @@
           <label class="th-field" id="th-protocol-field">接口协议<div class="th-dropdown" id="th-protocol-wrap"><button type="button" class="th-dropdown-btn" id="th-protocol-btn" data-placeholder>沿用框架默认</button><div class="th-dropdown-menu" id="th-protocol-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="" aria-selected="true">沿用框架默认</button><button type="button" class="th-dropdown-item" data-dropdown-value="openai">OpenAI 兼容</button><button type="button" class="th-dropdown-item" data-dropdown-value="anthropic">Anthropic 原生</button></div></div><input type="hidden" id="th-protocol" data-native="PROTOCOL" value=""></label>
           <label class="th-field" id="th-provider-field"><span id="th-provider-label">供应商名称</span><input type="text" id="th-provider-name" data-native="PROVIDER" placeholder="留空默认 unknown"></label>
           <label class="th-field" id="th-channel-field">指定渠道（可选）<input type="text" id="th-channel" placeholder="留空不指定；如 12" autocomplete="off"></label>
+        </div>
+        <div id="interface-sync-b-box" class="th-sync-box" hidden>
+          <label class="th-check"><input type="checkbox" id="interface-sync-b-enabled"><span>测试完成后将本次有效结果顺手写入接口存档</span></label>
+          <div id="interface-sync-b-fields" class="th-fields th-space" hidden>
+            <label class="th-field th-wide">写入方式<div class="th-dropdown" id="interface-sync-b-target-wrap"><button type="button" class="th-dropdown-btn" id="interface-sync-b-target-btn">新建接口存档</button><div class="th-dropdown-menu" id="interface-sync-b-target-menu" hidden></div></div><input type="hidden" id="interface-sync-b-target" value="__new__"></label>
+            <label class="th-field" id="interface-sync-b-name-field">新存档名称<input id="interface-sync-b-name" type="text" placeholder="如：火山方舟 · GLM-5.4" autocomplete="off"></label>
+            <label class="th-field" id="interface-sync-b-tag-field">存档标签<div class="th-dropdown" id="interface-sync-b-tag-wrap"><button type="button" class="th-dropdown-btn" id="interface-sync-b-tag-btn">常用平台</button><div class="th-dropdown-menu" id="interface-sync-b-tag-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="official">官方参考</button><button type="button" class="th-dropdown-item" data-dropdown-value="platform" aria-selected="true">常用平台</button><button type="button" class="th-dropdown-item" data-dropdown-value="snapshot">版本快照</button></div></div><input type="hidden" id="interface-sync-b-tag" value="platform"></label>
+          </div>
         </div>
         </section>
         <section id="interface-target-b-card" class="th-target-card" aria-labelledby="interface-target-b-heading" hidden>
@@ -152,10 +201,34 @@
             <label class="th-field">指定渠道（可选）<input id="interface-channel-b" type="text" placeholder="留空不指定；如 12" autocomplete="off"><small class="th-default">留空不指定；填写后请求时在平台 B 密钥后追加 -渠道号，仅填写时生效。</small></label>
           </div>
         </section>
+        <section id="interface-record-target-card" class="th-target-card" aria-labelledby="interface-record-target-heading" hidden>
+          <h3 id="interface-record-target-heading" class="th-target-heading"><span class="th-target-letter" style="background:#eaf6ee;color:#28603b">存</span>写入目标存档 <small>增量合并 · 断电不丢</small></h3>
+          <div class="th-target-choice">
+            <label class="th-field">目标接口存档<div class="th-dropdown" id="interface-record-archive-wrap"><button type="button" class="th-dropdown-btn" id="interface-record-archive-btn">新建接口存档</button><div class="th-dropdown-menu" id="interface-record-archive-menu" hidden></div></div><input type="hidden" id="interface-record-archive" value="__new__"></label>
+            <p class="th-note" id="interface-record-archive-note">选已有存档可增量补采缺失/过期项；新建存档将自动落库。</p>
+          </div>
+          <div class="th-fields th-target-fields" style="margin-top:12px">
+            <label class="th-field" id="interface-record-name-field">存档名称<input id="interface-record-name" type="text" placeholder="如：智谱官方 · GLM-5.4" autocomplete="off"><small class="th-default">建议包含平台与模型名，跨 OpenAI / Messages / Responses 自动合并在同一存档。</small></label>
+            <label class="th-field" id="interface-record-tag-field">用途标签<div class="th-dropdown" id="interface-record-tag-wrap"><button type="button" class="th-dropdown-btn" id="interface-record-tag-btn">官方参考</button><div class="th-dropdown-menu" id="interface-record-tag-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="official" aria-selected="true">官方参考</button><button type="button" class="th-dropdown-item" data-dropdown-value="platform">常用平台</button><button type="button" class="th-dropdown-item" data-dropdown-value="snapshot">版本快照</button></div></div><input type="hidden" id="interface-record-tag" value="official"></label>
+            <label class="th-field" id="interface-record-notes-field">备注（可选）<input id="interface-record-notes" type="text" placeholder="如：2026-12 官方基线，含缓存探测" autocomplete="off"></label>
+            <div id="interface-record-skip-wrap" hidden>
+              <label class="th-check"><input type="checkbox" id="interface-record-skip" checked><span>自动跳过存档中已有且有效的用例（省流推荐）</span></label>
+              <p class="th-note">取消勾选则对所选用例强制重测并覆盖更新；采集遇到异常时不会覆盖原本有效的旧存档。</p>
+            </div>
+          </div>
+        </section>
+        <section id="interface-archive-b-card" class="th-target-card" aria-labelledby="interface-archive-b-heading" hidden>
+          <h3 id="interface-archive-b-heading" class="th-target-heading"><span class="th-target-letter" style="background:#f0ebfa;color:#7651ad">B</span>对比存档 B <small>0 请求离线重比</small></h3>
+          <div class="th-target-choice">
+            <label class="th-field">选择对比来源（存档或历史任务）<div class="th-dropdown" id="interface-archive-b-wrap"><button type="button" class="th-dropdown-btn" id="interface-archive-b-btn" data-placeholder>请选择对比存档 B</button><div class="th-dropdown-menu" id="interface-archive-b-menu" hidden></div></div><input type="hidden" id="interface-archive-b" value=""></label>
+            <p class="th-note" id="interface-archive-b-note">可选另一份接口存档或已完成的历史接口任务，直接 0 Token 离线生成对比报告。</p>
+          </div>
+          <div id="interface-archive-b-summary" class="th-space"></div>
+        </section>
         </div>
         <p class="th-note" id="th-protocol-note">效果评测按当前代码使用 OpenAI 兼容接口。</p>
         <p class="th-note" id="th-resolved-url" aria-live="polite" hidden></p>
-        <div class="th-save-row"><button type="button" class="th-link-button" id="web-check-connection">检查连通性</button><span id="web-connection-result" class="th-small" role="status">尚未检查</span></div>
+        <div class="th-save-row" id="th-connection-check-row"><button type="button" class="th-link-button" id="web-check-connection">检查连通性</button><span id="web-connection-result" class="th-small" role="status">尚未检查</span></div>
       </section>
       <section class="th-panel" id="interface-panel" hidden aria-label="接口一致性配置">
         <h3>共用测试配置</h3>
@@ -174,6 +247,8 @@
           <h3>按协议选择测试用例 <small id="interface-total-count"></small></h3>
           <button type="button" class="th-link-button" id="interface-clear-all" disabled>清空全部已选</button>
         </div>
+        <div id="interface-smart-bar" class="th-interface-cat-bar th-space" aria-label="智能与成本分层快选"></div>
+        <div id="interface-option-a-box" class="th-arc-alert" role="alert" hidden></div>
         <div class="th-interface-groups" id="interface-protocols"></div>
         <p class="th-note">A、B 两侧并发执行同一用例，用例之间顺序执行、不自动重试。基础 VLM 识图使用极轻量的内置 256×256 纯色 PNG，无需下载数据集。</p>
         <p class="th-notice" id="interface-plan" role="status">请选择测试用例。</p>
@@ -325,12 +400,15 @@
     <div class="th-mode" style="margin-bottom:0">
       <button type="button" data-bl-tab="eval" aria-pressed="true">效果基线</button>
       <button type="button" data-bl-tab="perf">性能基线</button>
+      <button type="button" data-bl-tab="interface">接口存档</button>
     </div>
     <span style="flex:1"></span>
+    <span id="web-bl-rollback-bar" style="display:inline-flex;gap:8px;flex-wrap:wrap">
     <button type="button" class="th-link-button" id="web-bl-rollback-prev" style="font-size:12px">回退上一版</button>
     <button type="button" class="th-link-button" id="web-bl-rollback-1d" style="font-size:12px">回退到1天前</button>
     <button type="button" class="th-link-button" id="web-bl-rollback-7d" style="font-size:12px">回退到7天前</button>
     <button type="button" class="th-link-button" id="web-bl-snapshots" style="font-size:12px">快照历史</button>
+    </span>
   </div>
   <div id="web-bl-snapshots-panel" hidden style="margin-bottom:14px"></div>
   <div id="web-bl-eval-panel">
@@ -346,6 +424,16 @@
     </div>
     <div id="web-perf-bl-dialog" hidden></div>
     <div id="web-perf-bl-cards"></div>
+  </div>
+  <div id="web-bl-interface-panel" hidden>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center">
+      <button type="button" class="th-link-button" id="web-arc-new-record">+ 采集新存档</button>
+      <button type="button" class="th-link-button" id="web-arc-import-btn">导入存档包（.json / .json.gz）</button>
+      <button type="button" class="th-link-button" id="web-arc-offline-compare-btn">发起 0-Token 离线互比</button>
+      <input type="file" id="web-arc-import-file" accept=".json,.gz,.json.gz" hidden>
+    </div>
+    <div id="web-bl-interface-dialog" hidden></div>
+    <div id="web-bl-interface-cards"></div>
   </div>
 </div>
 

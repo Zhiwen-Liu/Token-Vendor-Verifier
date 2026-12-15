@@ -10,7 +10,7 @@ import signal
 import sys
 import uuid
 
-from .catalog import plan, signature
+from .catalog import case_signature, plan, signature
 from .checks import compare, evaluate
 from .wire import capture, continuation
 from . import wire
@@ -57,7 +57,8 @@ async def execute(spec, url, key, output, reference=None, transport=None, anthro
             protocol = item['protocol']
             report['current'] = item['name']; persist()
             row = dict(id=item['id'], name=item['name'], purpose=item['purpose'], group=item['group'], protocol=protocol,
-                       signature=signature(spec, item), evidence=[], verdict='unknown', reference_usable=False)
+                       signature=signature(spec, item), case_signature=case_signature(item),
+                       evidence=[], verdict='unknown', reference_usable=False)
             cache_key = item.get('request_key', item['id'])
             cached = cache.get(cache_key)
             if cached:
@@ -82,6 +83,7 @@ async def execute(spec, url, key, output, reference=None, transport=None, anthro
                         break
             cache.setdefault(cache_key,dict(id=item['id'],evidence=row['evidence']))
             row.update(evaluate(protocol, item, row['evidence']))
+            row['captured_at'] = datetime.now(timezone.utc).isoformat()
             if spec['options']['operation'] == 'compare':
                 row['comparison'] = compare(row, references.get(item['id']))
             save(output / (item['id']+'.json'), row, save_keys)
@@ -151,6 +153,7 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
                         row['continuation_note']=str(exc); break
             cache[side][cache_key]=dict(id=item['id'],evidence=row['evidence'])
             row.update(evaluate(item['protocol'], item, row['evidence']))
+            row['captured_at'] = datetime.now(timezone.utc).isoformat()
         finally:
             save(output/(item['id']+'.'+side+'.json'), row, save_keys)
     persist()
@@ -158,7 +161,8 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
         for item in selected['cases']:
             report['current'] = item['name']
             def side_row():
-                return dict(signature=signature(spec, item), evidence=[], checks=[], facts={}, verdict='unknown',
+                return dict(signature=signature(spec, item), case_signature=case_signature(item),
+                            evidence=[], checks=[], facts={}, verdict='unknown',
                             reference_usable=False, evidence_complete=False, reason='尚未完成采集')
             row = {**{k: item[k] for k in ('id', 'name', 'purpose', 'group', 'protocol')},
                    'platform_a': side_row(), 'platform_b': side_row(), 'finished': False,

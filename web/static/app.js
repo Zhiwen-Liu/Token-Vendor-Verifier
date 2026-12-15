@@ -66,7 +66,40 @@
     el.dataset.lastLog=content;
     if(autoScroll&&nearBottom)el.scrollTop=el.scrollHeight;
   }
-  const interfaceUI=window.TVVInterface({root,api,esc,legacyProtocol:()=>q('#th-protocol').value||'openai',objects:()=>state.connections,objectsReady:()=>state.connectionsLoaded,replayTargetB:()=>state.replay?.target_b,replay:()=>state.replay?.id||null,changed:()=>{update();save();invalidateChecks();},showError,withButton,renderDropdown,setDropdown});
+  const interfaceUI=window.TVVInterface({
+    root,api,esc,
+    legacyProtocol:()=>q('#th-protocol').value||'openai',
+    objects:()=>state.connections,
+    objectsReady:()=>state.connectionsLoaded,
+    replayTargetB:()=>state.replay?.target_b,
+    replay:()=>state.replay?.id||null,
+    changed:()=>{update();save();invalidateChecks();environmentButtons();},
+    showError,withButton,renderDropdown,setDropdown,
+    feedback:(m,k)=>feedback(m,k),
+    displayDate:v=>displayDate(v),
+    tasks:()=>tasks,
+    currentTask:()=>currentTask,
+    navigateToStage:(stageNum,modeOverride,blTab)=>{
+      state.stage=stageNum;
+      if(modeOverride)state.mode=modeOverride;
+      if(stageNum===6&&blTab){
+        currentBlTab=blTab;
+        switchBaselineTab(blTab);
+      }
+      render();
+      if(stageNum===3)loadTasks().catch(showError);
+      if(stageNum===6&&!blTab)switchBaselineTab(currentBlTab);
+    },
+    onTaskCreated:async task=>{await viewTask(task.id);await loadTasks();},
+    selectLiveTarget:({object_id,model,provider_name,channel})=>{
+      state.replay=null;
+      if(object_id&&state.connections.some(c=>c.id===object_id))state.connectionId=object_id;
+      if(model!==undefined)q('#th-model').value=model||'';
+      if(provider_name!==undefined)q('#th-provider-name').value=provider_name==='unknown'?'':(provider_name||'');
+      if(channel!==undefined)q('#th-channel').value=channel||'';
+      renderConnections();
+    },
+  });
   q('#th-bucket-numbers').innerHTML=buckets.map(b=>'<label class="th-field">'+b+' 档请求数<input type="number" step="1" id="th-n-'+b+'" data-native="N_'+b+'" placeholder="留空沿用框架规则"></label>').join('');
   const tokenizerRules=[
     [/glm|chatglm/,'glm / chatglm','zai-org/GLM-4.6'],
@@ -148,13 +181,21 @@
   function update(){
     if(state.mode==='consistency'){
       interfaceUI.update();
+      const op=interfaceUI.operation();
       const protocols=interfaceUI.protocols();
       const protocolNames={openai:'Chat Completions',anthropic:'Messages',responses:'Responses'};
-      q('#th-protocol-note').textContent='协议由勾选的用例决定，无需额外选择；可在同一任务中测试不同协议。';
+      q('#th-protocol-note').textContent=op==='offline_compare'?'离线对比直接读取两侧已存档证据，不发起任何网络请求。':'协议由勾选的用例决定，无需额外选择；可在同一任务中测试不同协议。';
       const current=state.replay?.object||state.connections.find(c=>c.id===state.connectionId);
       const second=state.replay?.target_b||state.connections.find(c=>c.id===interfaceUI.targetB().object_id);
-      let address='';try{address=[['A',current],['B',second]].filter(([,o])=>o).map(([side,o])=>'平台 '+side+' · '+protocols.map(p=>protocolNames[p]+'：'+requestAddress(o,p)).join('；')).join(' ｜ ');}catch{}
+      let address='';
+      try{
+        if(op==='direct')address=[['平台 A',current],['平台 B',second]].filter(([,o])=>o).map(([side,o])=>side+' · '+protocols.map(p=>protocolNames[p]+'：'+requestAddress(o,p)).join('；')).join(' ｜ ');
+        else if(op==='compare'&&current&&protocols.length)address='待测平台 B · '+protocols.map(p=>protocolNames[p]+'：'+requestAddress(current,p)).join('；');
+        else if(op==='record'&&current&&protocols.length)address='采集平台 · '+protocols.map(p=>protocolNames[p]+'：'+requestAddress(current,p)).join('；');
+      }catch{}
       q('#th-resolved-url').hidden=!address;q('#th-resolved-url').textContent=address?'用例请求地址：'+address:'';
+      q('#web-start-note').textContent=interfaceUI.startNoteText();
+      environmentButtons();
       return;
     }
     renderEnginePolicy();
@@ -264,7 +305,9 @@
     return t.target_b&&mB&&mB!==mA?mA+' ↔ '+mB:mA||'未命名模型';
   }
   function taskTargetSummary(t){
-    return t.target_b?(t.object.name+' ↔ '+t.target_b.name):t.object.name;
+    if(t.target_b)return t.object.name+' ↔ '+t.target_b.name;
+    if(t.reference_identity)return (t.reference_identity.archive_name||t.reference_identity.provider_name||'存档 A')+' ↔ '+t.object.name;
+    return t.object.name;
   }
   function renderTaskAvailability(){
     const task=activeTask();q('#web-active-task').hidden=!task;
@@ -402,9 +445,19 @@
     qa('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===state.mode)));
     const isInterface=state.mode==='consistency';
     q('#th-target-grid').classList.toggle('is-pair',isInterface);
+    q('#interface-op-bar').hidden=!isInterface;
     q('#interface-target-a-heading').hidden=!isInterface;
-    q('#interface-target-b-card').hidden=!isInterface;
     q('#interface-pair-note').hidden=!isInterface;
+    if(!isInterface){
+      q('#interface-archive-a-card').hidden=true;
+      q('#interface-archive-b-card').hidden=true;
+      q('#interface-target-a-card').hidden=false;
+      q('#interface-target-a-card').style.borderTopColor='';
+      q('#interface-target-b-card').hidden=true;
+      q('#interface-record-target-card').hidden=true;
+      q('#interface-sync-b-box').hidden=true;
+      q('#th-connection-check-row').hidden=false;
+    }
     if(!isInterface&&q('#th-protocol').value==='responses')setDropdown('th-protocol','');
     q('#th-perf-panel').hidden=!perf;q('#th-eval-panel').hidden=state.mode!=='eval';q('#th-provider-field').hidden=perf;
     q('#interface-panel').hidden=!isInterface;q('#th-protocol-field').hidden=isInterface;
@@ -412,7 +465,7 @@
     q('#web-cleanup-confirm').hidden=true;
     q('#th-protocol').parentElement.querySelector('.th-default').textContent=defaultRules['th-protocol'];
     q('#th-provider-name').parentElement.querySelector('.th-default').textContent=isInterface?'用于标记任务和报告；留空默认 unknown，不影响请求路由。':defaultRules['th-provider-name'];
-    q('#web-start-note').textContent=isInterface?'开始前复用现有运行环境与连通性检查；本次直接请求平台 A、B，只执行勾选用例。':'已就绪后可直接开始测试，无需再次准备。开始前复用有效检查并验证服务连通性；发现缺失项时由你选择准备，不会自动安装或下载。';
+    q('#web-start-note').textContent=isInterface?interfaceUI.startNoteText():'已就绪后可直接开始测试，无需再次准备。开始前复用有效检查并验证服务连通性；发现缺失项时由你选择准备，不会自动安装或下载。';
     renderConnections();renderDatasets();update();renderStages();
   }
   async function loadObjects(){state.connections=await api('/objects');state.connectionsLoaded=true;if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';connectionSelection='';q('#web-connection-result').textContent='尚未检查';renderConnections();renderStages();update();}
@@ -457,7 +510,7 @@
         let dsNames=[];
         if(t.spec.mode==='consistency'){
           const op=t.spec.options?.operation;
-          dsNames.push(op==='direct'?'双平台对比':op==='record'?'原厂参考采集':'与原厂对比');
+          dsNames.push(op==='direct'?'实时直比':op==='record'?'存档采集':op==='offline_compare'?'离线互比 · 0请求':'对比存档');
           const protos=Array.isArray(t.spec.protocols)&&t.spec.protocols.length?t.spec.protocols:(t.spec.protocol?[t.spec.protocol]:[]);
           protos.forEach(p=>dsNames.push(protoLabels[p]||p));
           if(t.spec.case_ids?.length)dsNames.push(t.spec.case_ids.length+' 个用例');
@@ -497,6 +550,9 @@
         if(t.target_b){
           const extraB=providerExtra(t.spec.target_b?.provider_name,t.target_b?.name,t.spec.target_b?.model||t.spec?.model);
           targetLine='<div class="th-task-pair"><span class="th-side-tag is-a">A</span><span>'+sideLabel(t.object.name,extraA,t.spec.options?.channel)+'</span><span class="th-task-vs">↔</span><span class="th-side-tag is-b">B</span><span>'+sideLabel(t.target_b.name,extraB,t.spec.target_b?.channel)+'</span></div>';
+        }else if(t.reference_identity){
+          const refLabel=t.reference_identity.archive_name||t.reference_identity.provider_name||'基准存档';
+          targetLine='<div class="th-task-pair"><span class="th-side-tag is-a">存档 A</span><span>'+esc(refLabel)+'</span><span class="th-task-vs">↔</span><span class="th-side-tag is-b">B</span><span>'+sideLabel(t.object.name,extraA,t.spec.options?.channel)+'</span></div>';
         }else{
           targetLine='<div class="th-task-pair"><span class="th-side-tag is-obj">对象</span><span>'+sideLabel(t.object.name,extraA,t.spec.options?.channel)+'</span></div>';
         }
@@ -536,6 +592,12 @@
     const b=q('#web-start');starting=true;b.disabled=true;q('#web-error').hidden=true;
     const body=taskBody(),replayId=state.replay?.id;
     try{
+      if(state.mode==='consistency'&&interfaceUI.operation()==='offline_compare'){
+        buttonBusy(b,true,'正在离线对比…');
+        const task=await interfaceUI.startOfflineCompare();
+        await viewTask(task.id);await loadTasks();save();feedback('离线对比已完成（0 请求）');
+        return;
+      }
       await loadTasks();
       if(activeTask())throw new Error('已有测试任务正在进行，请等待结束后再开始测试');
       if(!body.object_id||!body.model)throw new Error('请选择测试对象并填写模型名称');
@@ -566,8 +628,8 @@
   function connectionBody(){
     const protocols=state.mode==='consistency'?interfaceUI.protocols():[q('#th-protocol').value||'openai'];
     const chA=q('#th-channel').value.trim();
-    const targets=[{object_id:state.connectionId,replay_id:state.replay?.id||null,model:q('#th-model').value.trim(),side:'a',...(chA?{channel:chA}:{})}];
-    if(state.mode==='consistency'){const b=interfaceUI.targetB();targets.push({object_id:b.object_id,replay_id:state.replay?.id||null,model:b.model,side:'b',...(b.channel?{channel:b.channel}:{})});}
+    const liveA={object_id:state.connectionId,replay_id:state.replay?.id||null,model:q('#th-model').value.trim(),side:'a',...(chA?{channel:chA}:{})};
+    const targets=state.mode==='consistency'?interfaceUI.connectionTargets(liveA):[liveA];
     return targets.flatMap(t=>protocols.map(protocol=>({...t,protocol})));
   }
   function judgeBody(){
@@ -589,8 +651,12 @@
       const stopBtn=q('#web-stop-'+scope);
       if(stopBtn){stopBtn.hidden=!(busy&&activeScope===scope);stopBtn.disabled=false;}
     }
-    q('#web-start').disabled=busy||starting||!tasksKnown||!!activeTask();
-    if(!starting)buttonText(q('#web-start'),!tasksKnown?'正在确认任务状态…':activeTask()?'等待当前任务结束':'开始测试');
+    const isOffline=state.mode==='consistency'&&interfaceUI.operation()==='offline_compare';
+    q('#web-start').disabled=isOffline?starting:(busy||starting||!tasksKnown||!!activeTask());
+    if(!starting){
+      const idleLabel=state.mode==='consistency'?interfaceUI.startButtonLabel():'开始测试';
+      buttonText(q('#web-start'),isOffline?idleLabel:(!tasksKnown?'正在确认任务状态…':activeTask()?'等待当前任务结束':idleLabel));
+    }
     q('#web-confirm-cleanup').disabled=busy||starting||!cleanupPlan?.items.length;
   }
   function renderEnvironment(){
@@ -737,8 +803,8 @@
     const b=q('#web-check-connection'),body=connectionBody();
     b.disabled=true;connectionSelection=JSON.stringify(body);q('#web-connection-result').textContent='正在发送最小请求…';
     try{
-      if(!body.length)throw new Error('请先选择接口测试用例，再检查连通性');
-      if(body.some(r=>!r.model||(!r.object_id&&!r.replay_id)))throw new Error(state.mode==='consistency'?'请先为两个平台选择测试对象并填写模型名称':'请先选择测试对象并填写模型名称');
+      if(!body.length)throw new Error('请先选择需要实测的接口测试用例，再检查连通性');
+      if(body.some(r=>!r.model||(!r.object_id&&!r.replay_id)))throw new Error(state.mode==='consistency'&&interfaceUI.operation()==='direct'?'请先为两个平台选择测试对象并填写模型名称':'请先选择测试对象并填写模型名称');
       const results=[];
       for(const request of body)results.push({protocol:request.protocol,side:request.side,...await api('/connectivity','POST',request)});
       const names={openai:'Chat Completions',anthropic:'Messages',responses:'Responses'};
@@ -941,7 +1007,7 @@
     if(t.spec.mode==='consistency')view.接口用例=t.spec.case_ids.join('、');
     if(t.target_b){view['平台 B · 测试对象']=t.target_b.name;view['平台 B · 接口地址']=t.target_b.url+(t.target_b.anthropic_url?'（Anthropic：'+t.target_b.anthropic_url+'）':'');view['平台 B · 模型名称']=t.spec.target_b.model;view['平台 B · 供应商名称']=t.spec.target_b.provider_name;if(t.spec.target_b.channel)view['平台 B · 指定渠道']=t.spec.target_b.channel;}
     if(t.spec.mode==='eval')view.数据集=t.spec.datasets.map(id=>datasets.find(d=>d.id===id)?.name||id).join('、');
-    const labels={'perf-command':'执行方式',bucket:'输入长度',number:'请求数',parallel:'并发数',buckets:'输入长度列表',ladder:'并发梯度',cooldown:'档间冷却（秒）',success:'成功率早停阈值（%）',warmup:'预热请求数','warmup-max-tokens':'预热 max_tokens','admission-model':'准入判定模型','admission-ratio':'分桶准入比例',tokenizer:'Tokenizer',limit:'每数据集题数上限',repeats:'重复次数',batch:'同时评测题数','provider-name':'供应商名称',channel:'指定渠道',timeout:'单请求超时（秒）','judge-model':'裁判模型','judge-url':'裁判基础地址',sandbox:'Sandbox 配置',operation:'接口测试操作',profile:'原厂模型规则',reference:'参考任务','output-tokens':'输出 Token 上限'};
+    const labels={'perf-command':'执行方式',bucket:'输入长度',number:'请求数',parallel:'并发数',buckets:'输入长度列表',ladder:'并发梯度',cooldown:'档间冷却（秒）',success:'成功率早停阈值（%）',warmup:'预热请求数','warmup-max-tokens':'预热 max_tokens','admission-model':'准入判定模型','admission-ratio':'分桶准入比例',tokenizer:'Tokenizer',limit:'每数据集题数上限',repeats:'重复次数',batch:'同时评测题数','provider-name':'供应商名称',channel:'指定渠道',timeout:'单请求超时（秒）','judge-model':'裁判模型','judge-url':'裁判基础地址',sandbox:'Sandbox 配置',operation:'接口测试操作',profile:'厂商测试套件',reference:'参考基准','output-tokens':'输出 Token 上限','archive-id':'写入目标存档 ID','archive-name':'新建存档名称','archive-tag':'存档标签','archive-notes':'存档备注','skip-existing':'跳过已有有效存档','sync-archive-id':'同步写入存档 ID','sync-archive-name':'同步新建存档名称','sync-archive-tag':'同步存档标签'};
     for(const [key,value] of Object.entries(t.spec.options))view[labels[key]||(key.startsWith('n-')?key.slice(2)+' 档请求数':key)]=value;
     q('#web-task-config').innerHTML='<h3>当次配置</h3><dl class="th-fields th-space">'+Object.entries(view).map(([label,value])=>'<div><dt class="th-small">'+esc(label)+'</dt><dd style="margin:5px 0 0">'+esc(value)+'</dd></div>').join('')+'</dl><p class="th-note">未填写的参数沿用框架默认值。此处记录运行时的配置，之后修改测试对象不会更改历史记录。</p><p class="th-note">框架版本：'+esc(t.framework_commit)+'</p>';
     q('#web-artifacts').innerHTML=t.artifacts.length?t.artifacts.map(a=>{const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');return '<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="'+u+'">'+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB'+(a.path.endsWith('.html')?' · <a href="'+u+'?download=1" download>下载 HTML</a>':'')+'</p>';}).join(''):'<p class="th-note">报告尚未生成。</p>';
@@ -959,8 +1025,12 @@
     if(loadingTask){pendingTaskRefresh=true;return;}
     loadingTask=true;
     try{const id=state.taskId;const [task,log]=await Promise.all([api('/tasks/'+id),api('/tasks/'+id+'/logs'),loadBaseline()]);if(id===state.taskId){
+      const prevStatus=currentTask?.status;
       const statusChanged=!currentTask||currentTask.status!==task.status||lastTaskRenderStatus!==task.status;
       currentTask=task;
+      if(prevStatus&&['queued','running'].includes(prevStatus)&&!['queued','running'].includes(task.status)&&task.spec.mode==='consistency'){
+        interfaceUI.loadArchives().catch(()=>{});
+      }
       state.historyTab=task.spec.mode==='consistency'?'consistency':task.spec.mode==='perf'?'perf':'eval';
       if(statusChanged||['queued','running'].includes(task.status)){renderTask();lastTaskRenderStatus=task.status;}
       renderLogView(q('#web-task-log'),log.text||'等待运行日志…',['queued','running'].includes(task.status));
@@ -1031,7 +1101,7 @@
       if(b.id==='web-perf-bl-add'){const dlg=q('#web-perf-bl-dialog');if(!dlg.hidden){dlg.hidden=true;}else{showPerfBaselineForm();}return;}
       if(b.id==='web-perf-bl-form-submit'){await withButton(b,'保存中…',submitPerfBaselineForm);return;}
       if(b.id==='web-perf-bl-dialog-close'){q('#web-perf-bl-dialog').hidden=true;return;}
-      if(b.dataset.blTab){currentBlTab=b.dataset.blTab;qa('[data-bl-tab]').forEach(t=>t.setAttribute('aria-pressed',String(t.dataset.blTab===currentBlTab)));q('#web-bl-eval-panel').hidden=currentBlTab!=='eval';q('#web-bl-perf-panel').hidden=currentBlTab!=='perf';if(currentBlTab==='eval')loadBaselineDB();else loadPerfBaselineDB();return;}
+      if(b.dataset.blTab){switchBaselineTab(b.dataset.blTab);return;}
       if(b.id==='web-bl-rollback-prev'){if(confirm('确定回退到上一版基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'previous'});baseline=null;baselineRequest=null;feedback('已回退到 '+res.label+'（'+displayDate(res.restored_from)+'）');loadBaselineDB();loadPerfBaselineDB();});return;}
       if(b.id==='web-bl-rollback-1d'){if(confirm('确定回退到1天前的基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'1day'});baseline=null;baselineRequest=null;feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();});return;}
       if(b.id==='web-bl-rollback-7d'){if(confirm('确定回退到7天前的基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'7days'});baseline=null;baselineRequest=null;feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();});return;}
@@ -1039,11 +1109,12 @@
       if(b.dataset.snapshotRestore){if(confirm('确定回退到此快照？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'snapshot:'+b.dataset.snapshotRestore});baseline=null;baselineRequest=null;feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();q('#web-bl-snapshots-panel').hidden=true;});return;}
       if(b.dataset.taskTab){state.taskTab=b.dataset.taskTab;lastTaskRenderStatus=null;renderTask();if(state.taskTab==='reports'&&currentTask&&['queued','running'].includes(currentTask.status)){const logEl=q('#web-task-log');if(logEl)logEl.scrollTop=logEl.scrollHeight;}return;}
       if(b.dataset.historyTab){state.historyTab=b.dataset.historyTab;renderHistory();return;}
-      if(b.dataset.stage){state.stage=Number(b.dataset.stage);returnToTest=false;render();if(state.stage===3)await withButton(b,'加载历史…',loadTasks);if(state.stage===5)refreshSystemStats(true);if(state.stage===6){if(currentBlTab==='eval')loadBaselineDB();else loadPerfBaselineDB();}return;}
+      if(b.dataset.stage){state.stage=Number(b.dataset.stage);returnToTest=false;render();if(state.stage===3)await withButton(b,'加载历史…',loadTasks);if(state.stage===5)refreshSystemStats(true);if(state.stage===6){switchBaselineTab(currentBlTab);}return;}
       if(b.dataset.mode){state.mode=b.dataset.mode;render();save();invalidateChecks();}
     }catch(error){showError(error);}
   });
   root.addEventListener('change',e=>{const el=e.target;
+    if(el.closest('#web-bl-interface-panel, #task-save-archive-panel'))return;
     if(el.id==='th-all-datasets'){state.all=el.checked;renderDatasets();}
     if(el.dataset.dataset){state.datasets=el.checked?[...new Set([...state.datasets,el.dataset.dataset])]:state.datasets.filter(id=>id!==el.dataset.dataset);updateDatasetSelection();}
     update();save();invalidateChecks();
@@ -1141,6 +1212,17 @@
     try{await api('/baselines','POST',{model,dataset,score});q('#web-bl-dialog').hidden=true;baseline=null;baselineRequest=null;feedback('基线已保存');loadBaselineDB();}catch(e){showError(e);}
   }
   let perfBaselineDB=null,currentBlTab='eval';
+  function switchBaselineTab(tab){
+    currentBlTab=tab;
+    qa('[data-bl-tab]').forEach(t=>t.setAttribute('aria-pressed',String(t.dataset.blTab===currentBlTab)));
+    q('#web-bl-eval-panel').hidden=currentBlTab!=='eval';
+    q('#web-bl-perf-panel').hidden=currentBlTab!=='perf';
+    q('#web-bl-interface-panel').hidden=currentBlTab!=='interface';
+    const rb=q('#web-bl-rollback-bar');if(rb)rb.hidden=currentBlTab==='interface';
+    if(currentBlTab==='interface'){const sp=q('#web-bl-snapshots-panel');if(sp)sp.hidden=true;interfaceUI.loadArchives();}
+    else if(currentBlTab==='eval')loadBaselineDB();
+    else loadPerfBaselineDB();
+  }
   async function loadPerfBaselineDB(){try{perfBaselineDB=await api('/perf-baselines');renderPerfBaselineCards();}catch(e){showError(e);}}
   function renderPerfBaselineCards(){
     const el=q('#web-perf-bl-cards');

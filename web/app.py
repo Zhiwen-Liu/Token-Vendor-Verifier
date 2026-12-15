@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from typing import Literal
 
-from . import connectivity, engine, interface
+from . import connectivity, engine, interface, interface_archives
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import format_log, task_progress
@@ -405,6 +405,68 @@ class BaselineRollback(BaseModel):
     target: str = Field(min_length=1, max_length=200)
 
 
+class ArchiveCreateInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str = Field(min_length=1, max_length=120)
+    profile: str = Field(default='zhipu', max_length=64)
+    tag: str = Field(default='platform', max_length=32)
+    notes: str = Field(default='', max_length=500)
+    object_id: str = Field(default='', max_length=128)
+    model: str = Field(default='', max_length=300)
+    provider_name: str = Field(default='', max_length=128)
+    channel: str = Field(default='', max_length=256)
+
+
+class ArchiveUpdateInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str | None = Field(default=None, max_length=120)
+    tag: str | None = Field(default=None, max_length=32)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class ArchiveCloneInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str = Field(min_length=1, max_length=120)
+    tag: str = Field(default='snapshot', max_length=32)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class ArchiveFromTaskInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    task_id: str = Field(min_length=1, max_length=128)
+    side: Literal['a', 'b'] = 'a'
+    archive_id: str | None = Field(default=None, max_length=64)
+    name: str | None = Field(default=None, max_length=120)
+    tag: str = Field(default='platform', max_length=32)
+    notes: str = Field(default='', max_length=500)
+    case_ids: list[str] | None = None
+    merge_mode: Literal['safe_overwrite', 'only_missing', 'keep_newer', 'force_overwrite'] = 'safe_overwrite'
+
+
+class ArchiveRecaptureCaseInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    case_id: str = Field(min_length=1, max_length=128)
+    object_id: str | None = Field(default=None, max_length=128)
+    model: str | None = Field(default=None, max_length=300)
+    provider_name: str | None = Field(default=None, max_length=128)
+    channel: str | None = Field(default=None, max_length=256)
+    timeout: str | None = Field(default=None, max_length=16)
+
+
+class OfflineCompareSideInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['archive', 'task']
+    id: str = Field(min_length=1, max_length=128)
+    side: Literal['a', 'b'] = 'a'
+
+
+class OfflineCompareInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    source_a: OfflineCompareSideInput
+    source_b: OfflineCompareSideInput
+    case_ids: list[str] | None = None
+
+
 class Store:
     def __init__(self, directory):
         self.directory = Path(directory)
@@ -428,6 +490,7 @@ class Store:
         CREATE TABLE IF NOT EXISTS baselines(model TEXT NOT NULL,dataset TEXT NOT NULL,score REAL NOT NULL,source TEXT NOT NULL DEFAULT 'manual',updated TEXT NOT NULL,PRIMARY KEY(model,dataset));
         CREATE TABLE IF NOT EXISTS perf_baselines(model TEXT NOT NULL,scenario TEXT NOT NULL,metric TEXT NOT NULL,value REAL NOT NULL,source TEXT NOT NULL DEFAULT 'manual',updated TEXT NOT NULL,PRIMARY KEY(model,scenario,metric));
         CREATE TABLE IF NOT EXISTS baseline_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,label TEXT NOT NULL,eval_data TEXT NOT NULL DEFAULT '[]',perf_data TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE IF NOT EXISTS interface_archives(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,profile TEXT NOT NULL,tag TEXT NOT NULL DEFAULT 'platform',notes TEXT NOT NULL DEFAULT '',object_id TEXT NOT NULL DEFAULT '',object_name TEXT NOT NULL DEFAULT '',url TEXT NOT NULL DEFAULT '',anthropic_url TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT '',provider_name TEXT NOT NULL DEFAULT 'unknown',channel TEXT NOT NULL DEFAULT '',created TEXT NOT NULL,updated TEXT NOT NULL);
         ''')
         obj_cols = {r['name'] for r in self.db.execute('PRAGMA table_info(objects)').fetchall()}
         if 'anthropic_url' not in obj_cols:
@@ -633,7 +696,9 @@ class Runner:
             folder = self.store.directory / 'tasks' / row['id']
             if (folder / 'work').exists():
                 try:
-                    publish_artifacts(folder / 'work', folder / 'artifacts', _redact_secrets(task))
+                    redacted = _redact_secrets(task)
+                    publish_artifacts(folder / 'work', folder / 'artifacts', redacted)
+                    interface_archives.sync_from_task_if_configured(self.store, task, list(redacted.values()))
                 except Exception:
                     pass
         self.store.execute("UPDATE tasks SET status='interrupted',finished=?,error=? WHERE status='running'", (now(), "服务重启，原任务已中断；已采集证据保留，请在历史任务查看可用的恢复操作"))
@@ -737,6 +802,8 @@ class Runner:
                     log.flush()
                 code = self.process.wait()
             publish_artifacts(workspace, folder / 'artifacts', redact_secrets)
+            if task['spec']['mode'] == 'consistency':
+                interface_archives.sync_from_task_if_configured(self.store, task, list(redact_secrets.values()))
             status = 'succeeded' if code == 0 else 'failed'
             artifacts_dir = folder / 'artifacts'
             task_mode = task['spec']['mode']
@@ -942,12 +1009,163 @@ def create_app(data_dir=None, run_jobs=True):
         spec = engine.normalize_spec(data.model_dump())
         result = interface.plan(spec)
         result['reference_error'] = None
-        try:
-            snapshot = interface.reference_snapshot(store, spec, data.replay_id)
-            result['reference'] = snapshot.get('identity') if snapshot else None
-        except (ValueError, HTTPException) as exc:
-            result['reference_error'] = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        result['archive_check'] = None
+        result['record_plan'] = None
+        op = spec['options']['operation']
+        ref_val = spec['options'].get('reference', '')
+        if op == 'compare' and ref_val.startswith('archive:'):
+            try:
+                arc_id = ref_val.split(':', 1)[1]
+                chk = interface_archives.inspect_selection(store, arc_id, spec['options']['profile'], spec['case_ids'])
+                result['archive_check'] = chk
+                if not chk['ready']:
+                    result['reference_error'] = chk['error']
+                else:
+                    result['reference'] = {
+                        'archive_id': arc_id,
+                        'archive_name': chk['archive_name'],
+                        'model': chk['model'],
+                        'provider_name': chk['provider_name'],
+                        'captured_at': chk['oldest_captured_at'],
+                        'max_age_days': chk['max_age_days'],
+                    }
+            except (ValueError, HTTPException) as exc:
+                result['reference_error'] = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        elif op == 'compare':
+            try:
+                snapshot = interface.reference_snapshot(store, spec, data.replay_id)
+                result['reference'] = snapshot.get('identity') if snapshot else None
+            except (ValueError, HTTPException) as exc:
+                result['reference_error'] = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        elif op == 'record' and spec['options'].get('archive-id'):
+            try:
+                arc_id = spec['options']['archive-id']
+                skip_ex = spec['options'].get('skip-existing', '1') != '0'
+                result['record_plan'] = interface_archives.plan_record_skip(
+                    store, arc_id, spec['options']['profile'], spec['case_ids'], skip_existing=skip_ex
+                )
+            except (ValueError, HTTPException) as exc:
+                result['reference_error'] = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
         return result
+
+    @app.get('/api/interface/archives')
+    def list_interface_archives():
+        return {'archives': interface_archives.list_archives(store)}
+
+    @app.get('/api/interface/archives/{archive_id}')
+    def get_interface_archive(archive_id: str):
+        return interface_archives.get_archive(store, archive_id)
+
+    @app.get('/api/interface/archives/{archive_id}/cases/{case_id}')
+    def get_interface_archive_case(archive_id: str, case_id: str):
+        return interface_archives.get_archive_case(store, archive_id, case_id)
+
+    @app.post('/api/interface/archives', status_code=201)
+    def create_interface_archive(data: ArchiveCreateInput):
+        obj_name = ''
+        obj_url = ''
+        anth_url = ''
+        if data.object_id:
+            rows = store.rows('SELECT * FROM objects WHERE id=?', (data.object_id,))
+            if rows:
+                obj_name = rows[0]['name']
+                obj_url = rows[0]['url']
+                anth_url = rows[0]['anthropic_url']
+        ch = engine.normalize_channel(data.channel) if data.channel else ''
+        return interface_archives.create_archive(
+            store, name=data.name, profile=data.profile, tag=data.tag, notes=data.notes,
+            object_id=data.object_id, object_name=obj_name, url=obj_url, anthropic_url=anth_url,
+            model=data.model, provider_name=data.provider_name or 'unknown', channel=ch,
+        )
+
+    @app.patch('/api/interface/archives/{archive_id}')
+    def update_interface_archive(archive_id: str, data: ArchiveUpdateInput):
+        return interface_archives.update_archive(store, archive_id, name=data.name, tag=data.tag, notes=data.notes)
+
+    @app.delete('/api/interface/archives/{archive_id}')
+    def delete_interface_archive(archive_id: str):
+        return interface_archives.delete_archive(store, archive_id)
+
+    @app.delete('/api/interface/archives/{archive_id}/cases/{case_id}')
+    def delete_interface_archive_case(archive_id: str, case_id: str):
+        return interface_archives.delete_archive_case(store, archive_id, case_id)
+
+    @app.post('/api/interface/archives/{archive_id}/clone', status_code=201)
+    def clone_interface_archive(archive_id: str, data: ArchiveCloneInput):
+        return interface_archives.clone_archive(store, archive_id, name=data.name, tag=data.tag, notes=data.notes)
+
+    @app.post('/api/interface/archives/from-task', status_code=201)
+    def import_archive_from_task(data: ArchiveFromTaskInput):
+        task = store.task(data.task_id, private=True)
+        redact_vals = list(_redact_secrets(task).values())
+        return interface_archives.import_from_task(
+            store, data.task_id, side=data.side, archive_id=data.archive_id, name=data.name,
+            tag=data.tag, notes=data.notes, case_ids=data.case_ids, merge_mode=data.merge_mode,
+            secrets=redact_vals,
+        )
+
+    @app.get('/api/interface/archives/{archive_id}/export')
+    def export_interface_archive(archive_id: str):
+        from urllib.parse import quote
+        filename, payload = interface_archives.export_archive_bytes(store, archive_id)
+        return Response(
+            payload,
+            media_type='application/gzip',
+            headers={'Content-Disposition': f'attachment; filename="{filename}"; filename*=UTF-8\'\'{quote(filename)}'},
+        )
+
+    @app.post('/api/interface/archives/import', status_code=201)
+    async def import_interface_archive(
+        request: Request,
+        target_archive_id: str | None = None,
+        name: str | None = None,
+        tag: str | None = None,
+        merge_mode: str = 'safe_overwrite',
+    ):
+        raw = await request.body()
+        return interface_archives.import_archive_bundle(
+            store, raw, target_archive_id=target_archive_id or None, name=name or None,
+            tag=tag or None, merge_mode=merge_mode,
+        )
+
+    @app.post('/api/interface/archives/{archive_id}/recapture-case', status_code=201)
+    def recapture_interface_archive_case(archive_id: str, data: ArchiveRecaptureCaseInput):
+        arc = interface_archives.get_archive(store, archive_id)
+        obj_id = (data.object_id or arc.get('object_id') or '').strip()
+        model = (data.model or arc.get('model') or '').strip()
+        provider = (data.provider_name or arc.get('provider_name') or 'unknown').strip() or 'unknown'
+        channel = data.channel if data.channel is not None else (arc.get('channel') or '')
+        if not obj_id or not store.rows('SELECT 1 FROM objects WHERE id=?', (obj_id,)):
+            raise HTTPException(422, '该存档未绑定有效测试对象（可能已删除），请前往“采集 / 补全存档”重选对象后再采集')
+        if not model:
+            raise HTTPException(422, '该存档未绑定模型名称，请前往“采集 / 补全存档”填写模型后再采集')
+        opts = {
+            'operation': 'record',
+            'profile': arc['profile'],
+            'provider-name': provider,
+            'archive-id': archive_id,
+            'skip-existing': '0',
+            'timeout': (data.timeout or str(interface.DEFAULTS['timeout'])),
+        }
+        if channel:
+            opts['channel'] = channel
+        task_input = TaskInput(
+            object_id=obj_id,
+            model=model,
+            mode='consistency',
+            case_ids=[data.case_id],
+            options=opts,
+        )
+        return enqueue(task_input)
+
+    @app.post('/api/interface/offline-compare', status_code=201)
+    def offline_compare_interface(data: OfflineCompareInput):
+        return interface_archives.run_offline_compare(
+            store,
+            source_a=data.source_a.model_dump(),
+            source_b=data.source_b.model_dump(),
+            case_ids=data.case_ids,
+        )
 
     @app.get('/api/objects')
     def objects():
@@ -1120,7 +1338,9 @@ def create_app(data_dir=None, run_jobs=True):
         if spec['mode'] == 'consistency':
             if environment.busy(): raise HTTPException(409, '环境操作正在进行，请结束后再开始测试')
             if not interface.readiness()['ready']: raise HTTPException(409, '接口模块依赖版本不符，请按 web/requirements.txt 准备网页环境')
-            targets = [('平台 A', obj, spec['model'], effective_key_a, raw_key_a)]
+            op_now = spec.get('options', {}).get('operation', 'direct')
+            label_a = '待测平台 B' if op_now == 'compare' else ('采集平台' if op_now == 'record' else '平台 A')
+            targets = [(label_a, obj, spec['model'], effective_key_a, raw_key_a)]
             if target_b is not None:
                 raw_key_b = secrets.get('api_key_b', '')
                 effective_key_b = engine.apply_channel(raw_key_b, (spec.get('target_b') or {}).get('channel'))
@@ -1171,11 +1391,43 @@ def create_app(data_dir=None, run_jobs=True):
             secrets['judge_api_key'] = data.judge_api_key
         if any(any(ord(c) < 32 for c in v) for v in secrets.values()):
             raise ValueError('密钥不能包含控制字符')
+        skipped_from_archive = []
+        if spec['mode'] == 'consistency':
+            opts = spec['options']
+            op = opts['operation']
+            if op == 'offline_compare':
+                raise ValueError('离线对比请使用 /api/interface/offline-compare 接口')
+            if op == 'record' and opts.get('archive-id'):
+                rec_plan = interface_archives.plan_record_skip(
+                    store, opts['archive-id'], opts['profile'], spec['case_ids'],
+                    skip_existing=(opts.get('skip-existing', '1') != '0'),
+                )
+                if not rec_plan['run_ids']:
+                    raise ValueError(f"所选 {len(spec['case_ids'])} 项用例在存档「{rec_plan['archive_name']}」中均已有有效记录，无需重复采集；如需重测请开启“强制覆盖刷新”")
+                skipped_from_archive = rec_plan['skip_ids']
+                spec['case_ids'] = rec_plan['run_ids']
+                spec['protocols'] = rec_plan['run_protocols']
+            elif op == 'record' and opts.get('archive-name'):
+                existing_arc = store.rows('SELECT id, profile FROM interface_archives WHERE name=?', (opts['archive-name'],))
+                if existing_arc and existing_arc[0]['profile'] != opts['profile']:
+                    raise HTTPException(409, f"存档名称「{opts['archive-name']}」已存在于其他厂商套件，请更换名称")
+            if op in {'compare', 'direct'} and opts.get('sync-archive-id'):
+                sync_arc = interface_archives.get_archive(store, opts['sync-archive-id'])
+                if sync_arc['profile'] != opts['profile']:
+                    raise ValueError('同步写入的目标存档与当前厂商套件不一致')
+            elif op in {'compare', 'direct'} and opts.get('sync-archive-name'):
+                existing_sync = store.rows('SELECT id, profile FROM interface_archives WHERE name=?', (opts['sync-archive-name'],))
+                if existing_sync and existing_sync[0]['profile'] != opts['profile']:
+                    raise HTTPException(409, f"同步存档名称「{opts['sync-archive-name']}」已存在于其他厂商套件，请更换名称")
         reference = interface.reference_snapshot(store, spec, source) if spec['mode'] == 'consistency' else None
         resolved_url = validate_start(spec, obj, secrets, target_b)
         task_id = uuid.uuid4().hex
         payload = {'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
                    'retry_of': retry_of, 'framework_commit': '6e7a150'}
+        if skipped_from_archive:
+            payload['skipped_from_archive'] = skipped_from_archive
+        if reference is not None and reference.get('identity'):
+            payload['reference_identity'] = reference['identity']
         if resolved_url and spec['mode'] == 'perf':
             payload['resolved_url'] = resolved_url
         if target_b is not None:

@@ -1035,7 +1035,13 @@ def compare(result, reference):
         highest = next((lvl for lvl in ('A', 'B', 'C') if sev_counts[lvl] > 0), None)
         return dict(status=status, reason=reason, differences=diffs, basis='platform_a',
                     severity=highest, severity_counts=sev_counts)
-    if not reference or reference.get('signature') != result['signature']:
+    sig_ok = False
+    if reference:
+        if reference.get('case_signature') and result.get('case_signature'):
+            sig_ok = reference['case_signature'] == result['case_signature']
+        else:
+            sig_ok = reference.get('signature') == result.get('signature')
+    if not reference or not sig_ok:
         return conclusion('inconclusive', '缺少相同请求条件及规则版本的 A 平台基准')
     if not reference.get('evidence_complete', reference.get('reference_usable')) or not result.get('evidence_complete', result.get('reference_usable')):
         return conclusion('inconclusive', '至少一侧响应未完整采集，或发生鉴权、限流、服务异常，无法完成本次对比')
