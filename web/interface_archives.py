@@ -463,6 +463,8 @@ def upsert_cases(
     cat_map = _catalog_by_id(profile)
     meta = source_meta or {}
     merged = 0
+    added = 0
+    overwritten = 0
     skipped = 0
     invalid_skipped = 0
 
@@ -543,6 +545,10 @@ def upsert_cases(
             if raw_case.get('continuation_note'):
                 case_record['continuation_note'] = raw_case['continuation_note']
             _write_json(_case_path(adir, cid), case_record, secrets=secrets)
+            if existing_idx is None:
+                added += 1
+            else:
+                overwritten += 1
             idx[cid] = _index_entry_from_case(case_record)
             merged += 1
 
@@ -557,7 +563,11 @@ def upsert_cases(
         set_sql = ', '.join(f'{k}=?' for k in updates)
         store.execute(f'UPDATE interface_archives SET {set_sql} WHERE id=?', (*updates.values(), archive_id))
 
-    return {'merged': merged, 'skipped': skipped, 'invalid_skipped': invalid_skipped, 'archive': get_archive(store, archive_id)}
+    return {
+        'merged': merged, 'added': added, 'overwritten': overwritten,
+        'skipped': skipped, 'invalid_skipped': invalid_skipped,
+        'archive': get_archive(store, archive_id),
+    }
 
 
 def _extract_cases_from_task(store, task_id: str, side: str = 'a', case_ids: list[str] | None = None) -> tuple[str, dict, list[dict]]:
@@ -640,7 +650,12 @@ def _extract_cases_from_task(store, task_id: str, side: str = 'a', case_ids: lis
             'captured_at': task.get('finished') or summary.get('created') or task.get('created') or _now_iso(),
         }
 
-    want = set(case_ids) if case_ids else None
+    if case_ids is not None:
+        if len(case_ids) == 0:
+            raise ValueError('请至少勾选 1 个测试用例后再存入存档')
+        want = set(case_ids)
+    else:
+        want = None
     extracted: list[dict] = []
     for entry in summary.get('cases', []):
         cid = entry.get('id')

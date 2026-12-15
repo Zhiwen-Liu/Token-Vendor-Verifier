@@ -315,3 +315,62 @@ def test_frontend_interface_ui_exports_all_methods_called_by_app_js():
     exported = set(re.findall(r'(?:async\s+)?([A-Za-z0-9_]+)\s*(?:\(|[:,])', ret_block))
     missing = [m for m in called if m not in exported]
     assert missing == [], f'TVVInterface missing exported methods called by app.js: {missing}'
+
+
+def test_selective_case_import_and_added_vs_overwritten_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(connectivity, 'check', lambda *args, **kwargs: {'ready': True, 'elapsed_ms': 4, 'message': 'ok'})
+    app = create_app(tmp_path / 'store', run_jobs=False)
+    with AuthenticatedClient(app, headers=HEADERS) as client:
+        store = app.state.store
+        obj_a = client.post('/api/objects', json={'name': '官方A', 'url': 'http://a.example/v1', 'api_key': 'sk-a'}).json()
+        obj_b = client.post('/api/objects', json={'name': '平台B', 'url': 'http://b.example/v1', 'api_key': 'sk-b'}).json()
+        body = {
+            'mode': 'consistency', 'object_id': obj_a['id'], 'model': 'GLM-5.4',
+            'case_ids': ['openai__basic_chat', 'openai__stream_basic'],
+            'target_b': {'object_id': obj_b['id'], 'model': 'GLM-5.4', 'provider_name': '平台B'},
+            'options': {'operation': 'direct', 'profile': 'zhipu', 'provider-name': '官方A'},
+        }
+        td = client.post('/api/tasks', json=body).json()
+        fd = store.directory / 'tasks' / td['id']
+        asyncio.run(execute_pair(
+            td['spec'], obj_a, obj_b, ('sk-a', 'sk-b'), fd / 'work/consistency/results',
+            transports=(transport('openai'), transport('openai')),
+        ))
+        publish_artifacts(fd / 'work', fd / 'artifacts', {})
+        store.execute("UPDATE tasks SET status='succeeded' WHERE id=?", (td['id'],))
+
+        # Empty case_ids must be rejected rather than importing everything.
+        empty = client.post('/api/interface/archives/from-task', json={
+            'task_id': td['id'], 'side': 'a', 'name': '空选择', 'case_ids': [],
+        })
+        assert empty.status_code == 422
+
+        # Save ONLY 1 selected case into a brand-new archive.
+        r1 = client.post('/api/interface/archives/from-task', json={
+            'task_id': td['id'], 'side': 'a', 'name': '精选存档', 'tag': 'official',
+            'case_ids': ['openai__basic_chat'],
+        })
+        assert r1.status_code == 201, r1.text
+        d1 = r1.json()
+        assert d1['added'] == 1 and d1['overwritten'] == 0 and d1['skipped'] == 0
+        arc_id = d1['archive']['id']
+        assert d1['archive']['valid_count'] == 1
+
+        # Merge both cases with only_missing -> 1 added, 0 overwritten, 1 skipped.
+        r2 = client.post('/api/interface/archives/from-task', json={
+            'task_id': td['id'], 'side': 'a', 'archive_id': arc_id,
+            'case_ids': ['openai__basic_chat', 'openai__stream_basic'], 'merge_mode': 'only_missing',
+        })
+        assert r2.status_code == 201, r2.text
+        d2 = r2.json()
+        assert d2['added'] == 1 and d2['overwritten'] == 0 and d2['skipped'] == 1
+        assert d2['archive']['valid_count'] == 2
+
+        # Merge both cases with safe_overwrite -> 0 added, 2 overwritten, 0 skipped.
+        r3 = client.post('/api/interface/archives/from-task', json={
+            'task_id': td['id'], 'side': 'a', 'archive_id': arc_id,
+            'case_ids': ['openai__basic_chat', 'openai__stream_basic'], 'merge_mode': 'safe_overwrite',
+        })
+        assert r3.status_code == 201, r3.text
+        d3 = r3.json()
+        assert d3['added'] == 0 and d3['overwritten'] == 2 and d3['skipped'] == 0

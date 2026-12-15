@@ -103,6 +103,13 @@
 #tvv-concept .th-arc-case-table td{color:var(--th-text)}
 #tvv-concept .th-case-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 #tvv-concept .th-sync-box{margin-top:12px;padding-top:12px;border-top:1px dashed var(--th-line)}
+#tvv-concept .th-ts-case-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:280px;overflow:auto;padding:8px;border:1px solid var(--th-line);border-radius:8px;background:var(--th-bg);margin-top:8px}
+@media(max-width:720px){#tvv-concept .th-ts-case-list{grid-template-columns:1fr}}
+#tvv-concept .th-ts-case-item{display:flex;align-items:flex-start;gap:8px;padding:7px 9px;border:1px solid var(--th-line);border-radius:7px;background:var(--th-panel);font-size:12px;cursor:pointer}
+#tvv-concept .th-ts-case-item:has(input:checked){border-color:var(--th-accent);background:var(--th-tint)}
+#tvv-concept .th-ts-case-item.is-disabled{opacity:.6;cursor:not-allowed;background:var(--th-bg)}
+#tvv-concept .th-ts-case-item input{margin-top:2px;flex:none}
+#tvv-concept .th-ts-rule-box{margin-top:8px;padding:9px 12px;border-radius:7px;background:var(--th-bg);border:1px solid var(--th-line);font-size:12px;color:var(--th-muted);line-height:1.6}
 #tvv-concept .th-evidence-pre{max-height:360px;overflow:auto;padding:10px;border-radius:6px;background:var(--th-bg);border:1px solid var(--th-line);font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:600px){#tvv-concept .th-interface-protocol-head{flex-wrap:wrap;gap:8px;padding:10px 12px}#tvv-concept .th-interface-protocol-toggle{flex-basis:100%;gap:8px}#tvv-concept .th-interface-protocol-actions{margin-left:20px}#tvv-concept .th-interface-protocol-body{padding:8px}}
 </style>
@@ -204,16 +211,16 @@
         <section id="interface-record-target-card" class="th-target-card" aria-labelledby="interface-record-target-heading" hidden>
           <h3 id="interface-record-target-heading" class="th-target-heading"><span class="th-target-letter" style="background:#eaf6ee;color:#28603b">存</span>写入目标存档 <small>增量合并 · 断电不丢</small></h3>
           <div class="th-target-choice">
-            <label class="th-field">目标接口存档<div class="th-dropdown" id="interface-record-archive-wrap"><button type="button" class="th-dropdown-btn" id="interface-record-archive-btn">新建接口存档</button><div class="th-dropdown-menu" id="interface-record-archive-menu" hidden></div></div><input type="hidden" id="interface-record-archive" value="__new__"></label>
-            <p class="th-note" id="interface-record-archive-note">选已有存档可增量补采缺失/过期项；新建存档将自动落库。</p>
+            <label class="th-field">写入方式与目标存档<div class="th-dropdown" id="interface-record-archive-wrap"><button type="button" class="th-dropdown-btn" id="interface-record-archive-btn">新建独立接口存档</button><div class="th-dropdown-menu" id="interface-record-archive-menu" hidden></div></div><input type="hidden" id="interface-record-archive" value="__new__"></label>
+            <p class="th-note" id="interface-record-archive-note">新建模式会创建独立存档（重名不覆盖）；选已有存档则按下方规则补采或覆盖更新。</p>
           </div>
           <div class="th-fields th-target-fields" style="margin-top:12px">
-            <label class="th-field" id="interface-record-name-field">存档名称<input id="interface-record-name" type="text" placeholder="如：智谱官方 · GLM-5.4" autocomplete="off"><small class="th-default">建议包含平台与模型名，跨 OpenAI / Messages / Responses 自动合并在同一存档。</small></label>
+            <label class="th-field" id="interface-record-name-field">新存档名称<input id="interface-record-name" type="text" placeholder="如：智谱官方 · GLM-5.4" autocomplete="off"><small class="th-default">新建独立存档，不覆盖已有存档；跨 OpenAI / Messages / Responses 三协议自动归在同一存档。</small></label>
             <label class="th-field" id="interface-record-tag-field">用途标签<div class="th-dropdown" id="interface-record-tag-wrap"><button type="button" class="th-dropdown-btn" id="interface-record-tag-btn">官方参考</button><div class="th-dropdown-menu" id="interface-record-tag-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="official" aria-selected="true">官方参考</button><button type="button" class="th-dropdown-item" data-dropdown-value="platform">常用平台</button><button type="button" class="th-dropdown-item" data-dropdown-value="snapshot">版本快照</button></div></div><input type="hidden" id="interface-record-tag" value="official"></label>
             <label class="th-field" id="interface-record-notes-field">备注（可选）<input id="interface-record-notes" type="text" placeholder="如：2026-12 官方基线，含缓存探测" autocomplete="off"></label>
             <div id="interface-record-skip-wrap" hidden>
-              <label class="th-check"><input type="checkbox" id="interface-record-skip" checked><span>自动跳过存档中已有且有效的用例（省流推荐）</span></label>
-              <p class="th-note">取消勾选则对所选用例强制重测并覆盖更新；采集遇到异常时不会覆盖原本有效的旧存档。</p>
+              <label class="th-check"><input type="checkbox" id="interface-record-skip" checked><span>仅补采缺失/无效项（不覆盖存档里已有的有效用例）</span></label>
+              <p class="th-note">勾选：自动跳过已有有效存档，仅跑缺失/规则变更项；取消勾选：强制重测全部所选用例并覆盖更新（遇到异常时不刷脏旧存档）。</p>
             </div>
           </div>
         </section>

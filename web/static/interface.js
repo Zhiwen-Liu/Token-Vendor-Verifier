@@ -1065,14 +1065,18 @@ window.TVVInterface = function({
           if (!pendingImportFile) return;
           await withButton(b, '导入中…', async () => {
             const qs = new URLSearchParams();
-            const target = q('#arc-imp-target').value;
-            if (target && target !== '__new__') qs.set('target_archive_id', target);
-            else {
+            const isMerge = q('#arc-imp-write-mode')?.value === 'merge';
+            if (isMerge) {
+              const target = q('#arc-imp-target')?.value || '';
+              if (!target) throw new Error('请选择要合并到的已有存档');
+              qs.set('target_archive_id', target);
+              qs.set('merge_mode', q('#arc-imp-mode').value);
+            } else {
               const nm = q('#arc-imp-name').value.trim();
               if (nm) qs.set('name', nm);
               qs.set('tag', q('#arc-imp-tag').value);
+              qs.set('merge_mode', 'safe_overwrite');
             }
-            qs.set('merge_mode', q('#arc-imp-mode').value);
             const buf = await pendingImportFile.arrayBuffer();
             const resp = await fetch('/api/interface/archives/import?' + qs.toString(), {
               method: 'POST', headers: {'X-TVV-Request': '1', 'Content-Type': 'application/octet-stream'}, body: buf,
@@ -1081,10 +1085,31 @@ window.TVVInterface = function({
             if (!resp.ok) throw new Error(data.detail || ('导入失败 HTTP ' + resp.status));
             closeArchiveDialog();
             await loadArchives();
-            feedback('导入完成：写入 ' + data.merged + ' 项，跳过 ' + data.skipped + ' 项');
+            const parts = [];
+            if (data.added) parts.push('新增 ' + data.added + ' 项');
+            if (data.overwritten) parts.push('覆盖 ' + data.overwritten + ' 项');
+            if (data.skipped) parts.push('跳过 ' + data.skipped + ' 项');
+            feedback('导入完成（' + (data.archive?.name || '') + '）：' + (parts.join('、') || ('写入 ' + data.merged + ' 项')));
           }); return;
         }
       } catch (err) { showError(err); }
+    });
+
+    function syncImportDialogMode() {
+      const modeEl = q('#arc-imp-write-mode');
+      if (!modeEl) return;
+      const isMerge = modeEl.value === 'merge';
+      const newBox = q('#arc-imp-new-fields'); if (newBox) newBox.hidden = isMerge;
+      const mergeBox = q('#arc-imp-merge-fields'); if (mergeBox) mergeBox.hidden = !isMerge;
+      const hint = q('#arc-imp-rule-hint');
+      if (hint) {
+        hint.textContent = isMerge
+          ? '合并模式：仅向所选已有存档写入用例；按下方“同名用例规则”决定是跳过还是覆盖。'
+          : '新建模式：导入为一份全新的独立接口存档，不覆盖任何已有存档（若名称重复自动追加编号）。';
+      }
+    }
+    arcPanel.addEventListener('change', e => {
+      if (e.target.id === 'arc-imp-write-mode') syncImportDialogMode();
     });
 
     const fileInput = q('#web-arc-import-file');
@@ -1093,57 +1118,332 @@ window.TVVInterface = function({
         const f = fileInput.files?.[0];
         if (!f) return;
         pendingImportFile = f;
-        const opts = '<option value="__new__">+ 新建独立接口存档</option>' + archives.map(a => '<option value="' + esc(a.id) + '">合并到：' + esc(a.name) + '（' + esc(a.profile_name) + '）</option>').join('');
-        showArchiveDialog('<h3>导入接口存档包：' + esc(f.name) + '</h3><div class="th-fields th-space">'
-          + '<label class="th-field th-wide">导入目标<select id="arc-imp-target">' + opts + '</select></label>'
-          + '<label class="th-field">新存档名称（新建时生效，留空沿用包内原名）<input id="arc-imp-name" type="text" placeholder="留空沿用存档包名称"></label>'
-          + '<label class="th-field">用途标签（新建时生效）<select id="arc-imp-tag"><option value="official">官方参考</option><option value="platform" selected>常用平台</option><option value="snapshot">版本快照</option></select></label>'
-          + '<label class="th-field th-wide">同名用例合并策略<select id="arc-imp-mode"><option value="only_missing">仅补缺失项（保留本地已有有效项）</option><option value="keep_newer">保留采集时间较新者</option><option value="safe_overwrite" selected>安全覆盖（仅用有效记录覆盖）</option></select></label>'
-          + '</div><div class="th-save-row"><button type="button" class="th-save-button" id="web-arc-import-submit">开始导入</button><button type="button" class="th-link-button" id="web-arc-dlg-close">取消</button></div>');
+        const arcOpts = archives.map(a => '<option value="' + esc(a.id) + '">' + esc(a.name) + '（' + esc(a.profile_name) + ' · 有效 ' + a.valid_count + ' 项）</option>').join('');
+        const modeOpts = '<option value="new" selected>新建独立存档（不影响已有存档）</option>'
+          + (archives.length ? '<option value="merge">合并 / 覆盖到已有存档</option>' : '<option value="merge" disabled>合并到已有存档（当前暂无已有存档）</option>');
+        showArchiveDialog('<h3>导入接口存档包：' + esc(f.name) + '</h3>'
+          + '<div class="th-fields th-space">'
+          + '<label class="th-field th-wide">写入方式<select id="arc-imp-write-mode">' + modeOpts + '</select></label>'
+          + '</div>'
+          + '<div id="arc-imp-rule-hint" class="th-ts-rule-box"></div>'
+          + '<div id="arc-imp-new-fields" class="th-fields th-space">'
+          + '<label class="th-field">新存档名称（留空沿用包内原名）<input id="arc-imp-name" type="text" placeholder="留空沿用存档包名称"></label>'
+          + '<label class="th-field">用途标签<select id="arc-imp-tag"><option value="official">官方参考</option><option value="platform" selected>常用平台</option><option value="snapshot">版本快照</option></select></label>'
+          + '</div>'
+          + '<div id="arc-imp-merge-fields" class="th-fields th-space" hidden>'
+          + '<label class="th-field th-wide">目标已有存档<select id="arc-imp-target">' + arcOpts + '</select></label>'
+          + '<label class="th-field th-wide">同名用例处理规则<select id="arc-imp-mode"><option value="only_missing">仅补缺失项（保留目标存档已有有效项，不覆盖）</option><option value="safe_overwrite" selected>覆盖同名用例（用导入包的有效记录直接覆盖，缺失项一并新增）</option><option value="keep_newer">仅当导入记录更新时才覆盖（按采集时间对比）</option></select></label>'
+          + '</div>'
+          + '<div class="th-save-row"><button type="button" class="th-save-button" id="web-arc-import-submit">开始导入</button><button type="button" class="th-link-button" id="web-arc-dlg-close">取消</button></div>');
+        syncImportDialogMode();
       });
     }
   }
 
-  // ---- Stage 4 Task Detail: Save to Interface Archive ----
-  function renderTaskSavePanel(task) {
-    if (taskSaveOpenFor !== task.id) return '';
+  // ---- Stage 4 Task Detail: Save to Interface Archive (Selective Cases + Explicit New vs Merge/Overwrite Rules) ----
+  const tsState = {
+    taskId: '',
+    side: 'a',
+    writeMode: 'new', // 'new' | 'merge'
+    targetArchiveId: '',
+    mergeMode: 'only_missing', // 'only_missing' | 'safe_overwrite' | 'keep_newer'
+    name: '',
+    tag: 'platform',
+    notes: '',
+    search: '',
+    selectedIds: new Set(),
+  };
+
+  function getFullTaskById(tid) {
+    const cur = typeof getCurrentTask === 'function' ? getCurrentTask() : null;
+    if (cur && cur.id === tid) return cur;
+    const tList = typeof getTasks === 'function' ? getTasks() : [];
+    return tList.find(x => x.id === tid) || null;
+  }
+
+  function defaultArchiveNameForTaskSide(task, side) {
+    const top = task.spec?.options?.operation || 'direct';
+    let prov = '', mod = '', ch = '';
+    if ((top === 'direct' || top === 'offline_compare') && side === 'b') {
+      prov = task.spec?.target_b?.provider_name || task.target_b?.name || '平台B';
+      mod = task.spec?.target_b?.model || task.spec?.model || '';
+      ch = task.spec?.target_b?.channel || '';
+    } else if (top === 'compare' && side === 'a') {
+      const ref = task.reference_identity || task.interface_results?.reference || {};
+      prov = ref.archive_name || ref.provider_name || '基准A';
+      mod = ref.model || '';
+      ch = ref.channel || '';
+    } else {
+      prov = task.spec?.options?.['provider-name'] || task.object?.name || '平台';
+      mod = task.spec?.model || '';
+      ch = task.spec?.options?.channel || '';
+    }
+    if (prov === 'unknown') prov = task.object?.name || '平台';
+    return [prov, mod ? (mod + (ch ? '-' + ch : '')) : ''].filter(Boolean).join(' · ');
+  }
+
+  function extractTaskSideCaseSummaries(task, side) {
+    const top = task.spec?.options?.operation || 'direct';
+    const rawCases = task.interface_results?.cases || [];
+    const fallbackTs = task.finished || task.interface_results?.created || task.created || '';
+    return rawCases.map(c => {
+      const proto = c.protocol || (c.id.includes('__') ? c.id.split('__')[0] : 'openai');
+      const shortName = c.name?.includes('] ') ? c.name.split('] ').slice(1).join('] ') : (c.name || c.id);
+      let sideObj = c;
+      if (top === 'direct' || top === 'offline_compare') {
+        sideObj = side === 'b' ? (c.platform_b || {}) : (c.platform_a || {});
+      } else if (top === 'compare' && side === 'a') {
+        // Reference snapshot cases were validated complete when snapshot was created.
+        sideObj = {verdict: 'pass', evidence_complete: true, reference_usable: true, captured_at: fallbackTs};
+      }
+      const complete = Boolean(sideObj.evidence_complete ?? sideObj.reference_usable);
+      const verdict = sideObj.verdict || 'unknown';
+      const capturedAt = sideObj.captured_at || fallbackTs;
+      return {id: c.id, name: shortName, fullName: c.name || c.id, protocol: proto, category: c.category || '', complete, verdict, capturedAt};
+    });
+  }
+
+  function initTaskSaveState(task) {
     const top = task.spec?.options?.operation || 'direct';
     const prof = task.spec?.options?.profile || defaultProfile();
     const sameProf = archives.filter(a => a.profile === prof);
+    tsState.taskId = task.id;
+    tsState.side = top === 'compare' ? 'b' : 'a';
+    tsState.writeMode = 'new';
+    tsState.targetArchiveId = sameProf[0]?.id || '';
+    tsState.mergeMode = 'only_missing';
+    tsState.name = defaultArchiveNameForTaskSide(task, tsState.side);
+    tsState.tag = 'platform';
+    tsState.notes = '';
+    tsState.search = '';
+    const items = extractTaskSideCaseSummaries(task, tsState.side);
+    tsState.selectedIds = new Set(items.filter(x => x.complete).map(x => x.id));
+  }
+
+  function previewCaseAction(caseItem, targetArc) {
+    if (!caseItem.complete) return {kind: 'disabled', label: '不完整不可存', cls: 'is-miss'};
+    if (tsState.writeMode === 'new' || !targetArc) return {kind: 'add', label: '+ 将存入', cls: 'is-valid'};
+    const ex = targetArc.case_statuses?.[caseItem.id];
+    if (!ex) return {kind: 'add', label: '+ 新增', cls: 'is-valid'};
+    if (ex.status !== 'valid') return {kind: 'overwrite', label: '↻ 修复更新', cls: 'is-valid'};
+    if (tsState.mergeMode === 'only_missing') return {kind: 'skip', label: '↷ 已有将跳过', cls: 'is-miss'};
+    if (tsState.mergeMode === 'keep_newer') {
+      const oldTs = ex.captured_at || '';
+      const newTs = caseItem.capturedAt || '';
+      if (oldTs && newTs && oldTs >= newTs) return {kind: 'skip', label: '↷ 存档较新跳过', cls: 'is-miss'};
+      return {kind: 'overwrite', label: '↻ 较新将覆盖', cls: 'is-warn'};
+    }
+    return {kind: 'overwrite', label: '↻ 将覆盖', cls: 'is-warn'};
+  }
+
+  function renderTaskSavePanel(task) {
+    if (taskSaveOpenFor !== task.id) return '';
+    if (tsState.taskId !== task.id) initTaskSaveState(task);
+    const top = task.spec?.options?.operation || 'direct';
+    const prof = task.spec?.options?.profile || defaultProfile();
+    const sameProf = archives.filter(a => a.profile === prof);
+    if (tsState.writeMode === 'merge' && !sameProf.some(a => a.id === tsState.targetArchiveId)) {
+      tsState.targetArchiveId = sameProf[0]?.id || '';
+      if (!tsState.targetArchiveId) tsState.writeMode = 'new';
+    }
+    const targetArc = tsState.writeMode === 'merge' ? sameProf.find(a => a.id === tsState.targetArchiveId) || null : null;
+
     const sideOpts = [];
     if (top === 'direct' || top === 'offline_compare') {
-      sideOpts.push('<option value="a">平台 A · ' + esc(task.spec?.options?.['provider-name'] || task.object?.name || 'A') + ' (' + esc(task.spec?.model || '') + ')</option>');
-      sideOpts.push('<option value="b">平台 B · ' + esc(task.spec?.target_b?.provider_name || task.target_b?.name || 'B') + ' (' + esc(task.spec?.target_b?.model || '') + ')</option>');
+      sideOpts.push('<option value="a"' + (tsState.side === 'a' ? ' selected' : '') + '>平台 A · ' + esc(task.spec?.options?.['provider-name'] || task.object?.name || 'A') + ' (' + esc(task.spec?.model || '') + ')</option>');
+      sideOpts.push('<option value="b"' + (tsState.side === 'b' ? ' selected' : '') + '>平台 B · ' + esc(task.spec?.target_b?.provider_name || task.target_b?.name || 'B') + ' (' + esc(task.spec?.target_b?.model || '') + ')</option>');
     } else if (top === 'compare') {
-      sideOpts.push('<option value="b" selected>待测平台 B · ' + esc(task.spec?.options?.['provider-name'] || task.object?.name || 'B') + ' (' + esc(task.spec?.model || '') + ')</option>');
-      sideOpts.push('<option value="a">基准平台 A（本次引用快照）</option>');
+      sideOpts.push('<option value="b"' + (tsState.side === 'b' ? ' selected' : '') + '>待测平台 B · ' + esc(task.spec?.options?.['provider-name'] || task.object?.name || 'B') + ' (' + esc(task.spec?.model || '') + ')</option>');
+      sideOpts.push('<option value="a"' + (tsState.side === 'a' ? ' selected' : '') + '>基准平台 A（本次引用快照）</option>');
     } else {
       sideOpts.push('<option value="a" selected>采集平台 · ' + esc(task.spec?.options?.['provider-name'] || task.object?.name || 'A') + ' (' + esc(task.spec?.model || '') + ')</option>');
     }
-    const arcOpts = '<option value="__new__">+ 新建独立接口存档</option>' + sameProf.map(a => '<option value="' + esc(a.id) + '">合并到：' + esc(a.name) + '（已有 ' + a.valid_count + ' 项）</option>').join('');
-    return '<section class="th-panel" id="task-save-archive-panel" style="margin:10px 0;border-color:var(--th-accent)"><h3>将本次任务结果存入接口存档</h3>'
+
+    const items = extractTaskSideCaseSummaries(task, tsState.side);
+    const validItems = items.filter(x => x.complete);
+    const protoShort = {openai: 'Chat', anthropic: 'Messages', responses: 'Responses'};
+
+    let countAdd = 0, countOverwrite = 0, countSkip = 0;
+    for (const it of validItems) {
+      if (!tsState.selectedIds.has(it.id)) continue;
+      const act = previewCaseAction(it, targetArc);
+      if (act.kind === 'add') countAdd++;
+      else if (act.kind === 'overwrite') countOverwrite++;
+      else if (act.kind === 'skip') countSkip++;
+    }
+    const selectedValidCount = countAdd + countOverwrite + countSkip;
+    const effectiveWriteCount = countAdd + countOverwrite;
+
+    const searchQ = tsState.search.trim().toLowerCase();
+    const shownItems = searchQ
+      ? items.filter(it => [it.name, it.id, it.category, protoShort[it.protocol] || it.protocol].join(' ').toLowerCase().includes(searchQ))
+      : items;
+
+    const ruleText = tsState.writeMode === 'new'
+      ? '<strong>当前规则（新建独立存档）：</strong>创建一份全新的接口存档，绝不修改或覆盖任何已有存档；若名称与已有存档重复会提示改名。'
+      : tsState.mergeMode === 'only_missing'
+        ? '<strong>当前规则（仅补缺失项 · 不覆盖）：</strong>只把目标存档「' + esc(targetArc?.name || '') + '」中尚未有效覆盖（缺失 / 规则变更 / 不完整）的勾选用例补录进去，已有有效记录保持不变。'
+        : tsState.mergeMode === 'safe_overwrite'
+          ? '<strong>当前规则（覆盖同名用例 · 安全覆写）：</strong>用本次勾选的有效记录直接覆盖目标存档「' + esc(targetArc?.name || '') + '」中的同名用例，缺失项一并新增；异常不完整记录绝不刷脏旧存档。'
+          : '<strong>当前规则（仅当本次更新时才覆盖）：</strong>逐条对比采集时间，本次记录更新才覆盖，否则跳过并保留目标存档里的较新记录。';
+
+    const caseListHtml = shownItems.length
+      ? shownItems.map(it => {
+          const checked = it.complete && tsState.selectedIds.has(it.id);
+          const act = previewCaseAction(it, targetArc);
+          const vTag = !it.complete
+            ? '<span class="th-arc-badge is-miss">证据不完整</span>'
+            : it.verdict === 'pass' ? '<span class="th-arc-badge is-valid">单侧通过</span>'
+            : it.verdict === 'fail' ? '<span class="th-arc-badge is-warn">单侧未通过</span>'
+            : '<span class="th-arc-badge is-miss">未知</span>';
+          const actTag = (checked || !it.complete) ? '<span class="th-arc-badge ' + act.cls + '">' + esc(act.label) + '</span>' : '';
+          return '<label class="th-ts-case-item' + (it.complete ? '' : ' is-disabled') + '">'
+            + '<input type="checkbox" data-ts-case="' + esc(it.id) + '"' + (checked ? ' checked' : '') + (it.complete ? '' : ' disabled') + '>'
+            + '<span style="min-width:0;flex:1"><div style="font-weight:500;line-height:1.4">' + esc(it.name) + '</div>'
+            + '<div class="th-case-tags"><span class="th-arc-badge is-miss">' + esc(protoShort[it.protocol] || it.protocol) + '</span>' + vTag + actTag + '</div></span></label>';
+        }).join('')
+      : '<p class="th-note" style="grid-column:1/-1;margin:4px">没有匹配的用例。</p>';
+
+    const summaryText = selectedValidCount === 0
+      ? '请至少勾选 1 个有效用例。'
+      : tsState.writeMode === 'new'
+        ? ('将新建独立存档并写入 <strong>' + countAdd + '</strong> 项用例（共 ' + validItems.length + ' 项可存）。')
+        : ('已勾选 ' + selectedValidCount + ' 项 → 预计 <strong>新增 ' + countAdd + ' 项</strong>、<strong>覆盖 ' + countOverwrite + ' 项</strong>、跳过 ' + countSkip + ' 项' + (effectiveWriteCount === 0 ? '（当前所选均会被跳过，可改选用例或切换为“覆盖同名用例”）' : '。'));
+
+    const submitLabel = tsState.writeMode === 'new'
+      ? ('新建存档并写入（' + countAdd + ' 项）')
+      : ('确认写入（新增 ' + countAdd + ' / 覆盖 ' + countOverwrite + '）');
+
+    return '<section class="th-panel" id="task-save-archive-panel" style="margin:10px 0;border-color:var(--th-accent)">'
+      + '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h3 style="margin:0">将本次任务结果存入接口存档</h3><span class="th-small">套件：' + esc(meta?.profiles?.[prof]?.name || prof) + ' · 可存 ' + validItems.length + ' / ' + items.length + ' 项</span></div>'
       + '<div class="th-fields th-space">'
-      + '<label class="th-field">提取哪一侧<select id="ts-arc-side">' + sideOpts.join('') + '</select></label>'
-      + '<label class="th-field">目标接口存档<select id="ts-arc-target">' + arcOpts + '</select></label>'
-      + '<label class="th-field">新存档名称（新建时生效，留空自动命名）<input id="ts-arc-name" type="text" placeholder="如：智谱官方 · ' + esc(task.spec?.model || 'GLM-5.4') + '"></label>'
-      + '<label class="th-field">用途标签（新建时生效）<select id="ts-arc-tag"><option value="official">官方参考</option><option value="platform" selected>常用平台</option><option value="snapshot">版本快照</option></select></label>'
-      + '<label class="th-field th-wide">合并策略<select id="ts-arc-mode"><option value="safe_overwrite" selected>安全覆盖（有效记录覆盖旧记录）</option><option value="only_missing">仅补缺失项</option><option value="keep_newer">保留较新记录</option></select></label>'
-      + '</div><div class="th-save-row">'
-      + '<button type="button" class="th-save-button" data-task-arc-submit="' + esc(task.id) + '">确认存入存档</button>'
+      + '<label class="th-field">1. 提取哪一侧<select id="ts-arc-side">' + sideOpts.join('') + '</select></label>'
+      + '<div class="th-field"><span>2. 写入方式（新建 vs 合并/覆盖）</span><div class="th-op-tabs" style="margin:0">'
+      + '<button type="button" data-ts-write-mode="new" aria-pressed="' + String(tsState.writeMode === 'new') + '">新建独立存档</button>'
+      + '<button type="button" data-ts-write-mode="merge" aria-pressed="' + String(tsState.writeMode === 'merge') + '"' + (sameProf.length ? '' : ' disabled title="当前套件下暂无已有存档"') + '>合并 / 覆盖到已有存档' + (sameProf.length ? '（' + sameProf.length + '）' : '（无）') + '</button>'
+      + '</div></div>'
+      + '</div>'
+      + '<div class="th-ts-rule-box">' + ruleText + '</div>'
+      + (tsState.writeMode === 'new'
+          ? '<div class="th-fields th-space">'
+            + '<label class="th-field">新存档名称（重名会提示，不覆盖已有存档）<input id="ts-arc-name" type="text" value="' + esc(tsState.name) + '" placeholder="如：智谱官方 · GLM-5.4"></label>'
+            + '<label class="th-field">用途标签<select id="ts-arc-tag"><option value="official"' + (tsState.tag === 'official' ? ' selected' : '') + '>官方参考</option><option value="platform"' + (tsState.tag === 'platform' ? ' selected' : '') + '>常用平台</option><option value="snapshot"' + (tsState.tag === 'snapshot' ? ' selected' : '') + '>版本快照</option></select></label>'
+            + '<label class="th-field th-wide">备注（可选）<input id="ts-arc-notes" type="text" value="' + esc(tsState.notes) + '" placeholder="如：来自 #' + esc(task.id.slice(0, 8)) + ' 实测"></label>'
+            + '</div>'
+          : '<div class="th-fields th-space">'
+            + '<label class="th-field">目标已有存档<select id="ts-arc-target">' + sameProf.map(a => '<option value="' + esc(a.id) + '"' + (a.id === tsState.targetArchiveId ? ' selected' : '') + '>' + esc(a.name) + '（有效 ' + a.valid_count + '/' + a.total_catalog + ' 项 · ' + esc(shortDate(a.last_captured_at)) + '）</option>').join('') + '</select></label>'
+            + '<label class="th-field">同名用例处理规则<select id="ts-arc-mode">'
+            + '<option value="only_missing"' + (tsState.mergeMode === 'only_missing' ? ' selected' : '') + '>仅补缺失项（不覆盖目标已有有效用例）</option>'
+            + '<option value="safe_overwrite"' + (tsState.mergeMode === 'safe_overwrite' ? ' selected' : '') + '>覆盖同名用例（安全覆写，缺失项一并新增）</option>'
+            + '<option value="keep_newer"' + (tsState.mergeMode === 'keep_newer' ? ' selected' : '') + '>仅当本次更新时才覆盖（按采集时间）</option>'
+            + '</select></label>'
+            + '</div>')
+      + '<div class="th-space">'
+      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">'
+      + '<strong style="font-size:13px">3. 勾选要存入的用例（已选 ' + selectedValidCount + ' / ' + validItems.length + '）</strong>'
+      + '<input id="ts-arc-search" type="search" value="' + esc(tsState.search) + '" placeholder="筛选用例…" style="max-width:220px;padding:5px 9px;font-size:12px">'
+      + '</div>'
+      + '<div class="th-interface-cat-bar" style="margin:8px 0 0;padding-bottom:8px">'
+      + '<span class="th-interface-cat-label">快捷勾选：</span>'
+      + '<button type="button" class="th-cat-chip" data-ts-quick="all">全选有效项 (' + validItems.length + ')</button>'
+      + '<button type="button" class="th-cat-chip" data-ts-quick="pass">只选单侧通过项 (' + validItems.filter(x => x.verdict === 'pass').length + ')</button>'
+      + (targetArc ? '<button type="button" class="th-cat-chip" data-ts-quick="missing">只选目标存档缺失/需修项 (' + validItems.filter(x => { const s = targetArc.case_statuses?.[x.id]; return !s || s.status !== 'valid'; }).length + ')</button>' : '')
+      + '<button type="button" class="th-cat-chip" data-ts-quick="none">清空勾选</button>'
+      + '</div>'
+      + '<div class="th-ts-case-list">' + caseListHtml + '</div>'
+      + '</div>'
+      + '<div class="th-save-row" style="justify-content:space-between;align-items:center">'
+      + '<span class="th-small" style="color:var(--th-text)">' + summaryText + '</span>'
+      + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
+      + '<button type="button" class="th-save-button" data-task-arc-submit="' + esc(task.id) + '"' + (effectiveWriteCount === 0 ? ' disabled' : '') + '>' + esc(submitLabel) + '</button>'
       + '<button type="button" class="th-link-button" data-task-arc-cancel>取消</button>'
-      + '</div></section>';
+      + '</div></div></section>';
   }
+
+  function refreshTaskSaveHost(tid, restoreFocusId = null) {
+    const host = q('#task-save-archive-host');
+    const t = getFullTaskById(tid);
+    if (!host || !t) return;
+    host.innerHTML = renderTaskSavePanel(t);
+    if (restoreFocusId) {
+      const el = q('#' + restoreFocusId);
+      if (el) { el.focus(); if (el.setSelectionRange && typeof el.value === 'string') el.setSelectionRange(el.value.length, el.value.length); }
+    }
+  }
+
+  root.addEventListener('change', e => {
+    const el = e.target;
+    if (!el.closest('#task-save-archive-panel')) return;
+    const t = getFullTaskById(taskSaveOpenFor);
+    if (!t) return;
+    if (el.id === 'ts-arc-side') {
+      tsState.side = el.value;
+      tsState.name = defaultArchiveNameForTaskSide(t, tsState.side);
+      const items = extractTaskSideCaseSummaries(t, tsState.side);
+      tsState.selectedIds = new Set(items.filter(x => x.complete).map(x => x.id));
+      refreshTaskSaveHost(t.id);
+    } else if (el.id === 'ts-arc-target') {
+      tsState.targetArchiveId = el.value;
+      refreshTaskSaveHost(t.id);
+    } else if (el.id === 'ts-arc-mode') {
+      tsState.mergeMode = el.value;
+      refreshTaskSaveHost(t.id);
+    } else if (el.id === 'ts-arc-tag') {
+      tsState.tag = el.value;
+    } else if (el.dataset.tsCase) {
+      const cid = el.dataset.tsCase;
+      if (el.checked) tsState.selectedIds.add(cid); else tsState.selectedIds.delete(cid);
+      refreshTaskSaveHost(t.id);
+    }
+  });
+
+  root.addEventListener('input', e => {
+    const el = e.target;
+    if (!el.closest('#task-save-archive-panel')) return;
+    if (el.id === 'ts-arc-name') { tsState.name = el.value; return; }
+    if (el.id === 'ts-arc-notes') { tsState.notes = el.value; return; }
+    if (el.id === 'ts-arc-search') {
+      tsState.search = el.value;
+      refreshTaskSaveHost(taskSaveOpenFor, 'ts-arc-search');
+    }
+  });
 
   root.addEventListener('click', async e => {
     const openBtn = e.target.closest('[data-task-save-archive]');
     if (openBtn) {
       const tid = openBtn.dataset.taskSaveArchive;
-      taskSaveOpenFor = taskSaveOpenFor === tid ? '' : tid;
-      const host = q('#task-save-archive-host');
-      const tList = typeof getTasks === 'function' ? getTasks() : [];
-      const cur = typeof getCurrentTask === 'function' ? getCurrentTask() : null;
-      const t = tList.find(x => x.id === tid) || (cur && cur.id === tid ? cur : null);
-      if (host && t) host.innerHTML = renderTaskSavePanel(t);
+      if (taskSaveOpenFor === tid) {
+        taskSaveOpenFor = '';
+        const host = q('#task-save-archive-host'); if (host) host.innerHTML = '';
+        return;
+      }
+      taskSaveOpenFor = tid;
+      const t = getFullTaskById(tid);
+      if (t) {
+        initTaskSaveState(t);
+        refreshTaskSaveHost(tid);
+      }
+      return;
+    }
+    const modeBtn = e.target.closest('[data-ts-write-mode]');
+    if (modeBtn && !modeBtn.disabled) {
+      tsState.writeMode = modeBtn.dataset.tsWriteMode;
+      refreshTaskSaveHost(taskSaveOpenFor);
+      return;
+    }
+    const qBtn = e.target.closest('[data-ts-quick]');
+    if (qBtn) {
+      const t = getFullTaskById(taskSaveOpenFor);
+      if (!t) return;
+      const items = extractTaskSideCaseSummaries(t, tsState.side).filter(x => x.complete);
+      const act = qBtn.dataset.tsQuick;
+      if (act === 'all') tsState.selectedIds = new Set(items.map(x => x.id));
+      else if (act === 'pass') tsState.selectedIds = new Set(items.filter(x => x.verdict === 'pass').map(x => x.id));
+      else if (act === 'missing') {
+        const arc = findArchive(tsState.targetArchiveId);
+        tsState.selectedIds = new Set(items.filter(x => { const s = arc?.case_statuses?.[x.id]; return !s || s.status !== 'valid'; }).map(x => x.id));
+      } else if (act === 'none') tsState.selectedIds = new Set();
+      refreshTaskSaveHost(t.id);
       return;
     }
     if (e.target.closest('[data-task-arc-cancel]')) {
@@ -1155,18 +1455,25 @@ window.TVVInterface = function({
     if (subBtn) {
       const tid = subBtn.dataset.taskArcSubmit;
       await withButton(subBtn, '存入中…', async () => {
-        const target = q('#ts-arc-target').value;
+        const chosenIds = [...tsState.selectedIds];
+        if (!chosenIds.length) throw new Error('请至少勾选 1 个测试用例');
         const body = {
           task_id: tid,
-          side: q('#ts-arc-side').value,
-          merge_mode: q('#ts-arc-mode').value,
-          ...(target !== '__new__' ? {archive_id: target} : {name: q('#ts-arc-name').value.trim() || null, tag: q('#ts-arc-tag').value}),
+          side: tsState.side,
+          case_ids: chosenIds,
+          ...(tsState.writeMode === 'merge'
+            ? {archive_id: tsState.targetArchiveId, merge_mode: tsState.mergeMode}
+            : {name: tsState.name.trim() || null, tag: tsState.tag, notes: tsState.notes.trim(), merge_mode: 'safe_overwrite'}),
         };
         const res = await api('/interface/archives/from-task', 'POST', body);
         taskSaveOpenFor = '';
         const host = q('#task-save-archive-host'); if (host) host.innerHTML = '';
         await loadArchives();
-        feedback('已存入接口存档「' + res.archive.name + '」（新增/更新 ' + res.merged + ' 项，跳过 ' + res.skipped + ' 项）');
+        const parts = [];
+        if (res.added) parts.push('新增 ' + res.added + ' 项');
+        if (res.overwritten) parts.push('覆盖 ' + res.overwritten + ' 项');
+        if (res.skipped) parts.push('跳过 ' + res.skipped + ' 项');
+        feedback('已存入接口存档「' + res.archive.name + '」（' + (parts.join('、') || ('写入 ' + res.merged + ' 项')) + '）');
       }).catch(showError);
     }
   });
