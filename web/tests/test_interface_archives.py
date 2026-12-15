@@ -298,3 +298,20 @@ def test_offline_compare_zero_token_and_portable_export_import(tmp_path, monkeyp
         assert imp_merge.status_code == 201, imp_merge.text
         assert imp_merge.json()['merged'] == 1 and imp_merge.json()['skipped'] == 1
         assert imp_merge.json()['archive']['valid_count'] == 2
+
+
+def test_frontend_interface_ui_exports_all_methods_called_by_app_js():
+    """Prevent missing exports like interfaceUI.results from breaking task detail rendering."""
+    import pathlib, re
+    root = pathlib.Path(__file__).resolve().parents[2]
+    app_src = (root / 'web/static/app.js').read_text(encoding='utf-8')
+    iface_src = (root / 'web/static/interface.js').read_text(encoding='utf-8')
+    called = sorted(set(re.findall(r'\binterfaceUI\.([A-Za-z0-9_]+)\b', app_src)))
+    assert 'results' in called
+    # Extract the final returned object literal from TVVInterface.
+    ret_idx = iface_src.rfind('\n  return {')
+    assert ret_idx != -1
+    ret_block = iface_src[ret_idx:]
+    exported = set(re.findall(r'(?:async\s+)?([A-Za-z0-9_]+)\s*(?:\(|[:,])', ret_block))
+    missing = [m for m in called if m not in exported]
+    assert missing == [], f'TVVInterface missing exported methods called by app.js: {missing}'

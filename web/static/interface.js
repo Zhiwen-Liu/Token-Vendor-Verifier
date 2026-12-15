@@ -1242,6 +1242,7 @@ window.TVVInterface = function({
     update,
     protocols,
     targetB,
+    results,
     operation() { return op; },
     startButtonLabel,
     startNoteText,
