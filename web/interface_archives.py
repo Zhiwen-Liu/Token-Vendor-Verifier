@@ -4,6 +4,12 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 import gzip
+import io
+from contextlib import nullcontext
+from functools import wraps
+
+from . import archive_versions as versions
+from .evidence import rebuild
 import json
 import os
 from pathlib import Path
@@ -35,6 +41,14 @@ BUNDLE_SCHEMA = 'tvv-interface-archive/v1'
 _ARCHIVE_LOCK = threading.RLock()
 _ID_RE = re.compile(r'^[0-9A-Za-z_-]{1,64}$')
 _CASE_ID_RE = re.compile(r'^[0-9A-Za-z_.-]{1,128}$')
+
+
+def _locked(fn):
+    @wraps(fn)
+    def invoke(*args, **kwargs):
+        with _ARCHIVE_LOCK:
+            return fn(*args, **kwargs)
+    return invoke
 
 
 def _now_iso() -> str:
@@ -140,7 +154,8 @@ def _legacy_spec_for_sig(profile: str) -> dict:
 
 
 def _entry_is_complete(entry: dict) -> bool:
-    return bool(entry.get('evidence_complete', entry.get('reference_usable'))) and bool(entry.get('evidence') or entry.get('evidence_count', 0) > 0)
+    return (entry.get('evidence_complete', entry.get('reference_usable')) is True
+            and bool(entry.get('evidence') or (type(entry.get('evidence_count')) is int and entry['evidence_count'] > 0)))
 
 
 def _entry_sig_matches(entry: dict, profile: str, item: dict) -> bool:
@@ -303,16 +318,19 @@ def _summarize_archive(store, row: dict, *, include_case_list: bool = False) -> 
     return out
 
 
+@_locked
 def list_archives(store) -> list[dict]:
     rows = store.rows('SELECT * FROM interface_archives ORDER BY updated DESC, created DESC')
     return [_summarize_archive(store, r, include_case_list=False) for r in rows]
 
 
+@_locked
 def get_archive(store, archive_id: str) -> dict:
     row = _get_row(store, archive_id)
     return _summarize_archive(store, row, include_case_list=True)
 
 
+@_locked
 def get_archive_case(store, archive_id: str, case_id: str) -> dict:
     _get_row(store, archive_id)
     adir = _archive_dir(store, archive_id)
@@ -337,6 +355,7 @@ def _validate_archive_fields(name: str, profile: str, tag: str, notes: str = '')
     return clean_name, profile, clean_tag, clean_notes
 
 
+@_locked
 def create_archive(
     store,
     *,
@@ -377,6 +396,7 @@ def create_archive(
     return get_archive(store, archive_id)
 
 
+@_locked
 def update_archive(store, archive_id: str, *, name: str | None = None, tag: str | None = None, notes: str | None = None) -> dict:
     row = _get_row(store, archive_id)
     new_name = row['name'] if name is None else name
@@ -394,6 +414,7 @@ def update_archive(store, archive_id: str, *, name: str | None = None, tag: str 
     return get_archive(store, archive_id)
 
 
+@_locked
 def delete_archive(store, archive_id: str) -> dict:
     _get_row(store, archive_id)
     with _ARCHIVE_LOCK:
@@ -404,22 +425,24 @@ def delete_archive(store, archive_id: str) -> dict:
     return {'deleted': True}
 
 
+@_locked
 def delete_archive_case(store, archive_id: str, case_id: str) -> dict:
     _get_row(store, archive_id)
     with _ARCHIVE_LOCK:
         adir = _archive_dir(store, archive_id)
         cpath = _case_path(adir, case_id)
         existed = cpath.is_file()
-        if existed:
-            cpath.unlink()
         idx = _load_index(store, archive_id)
-        if case_id in idx:
-            del idx[case_id]
-            _save_index(store, archive_id, idx)
-        store.execute('UPDATE interface_archives SET updated=? WHERE id=?', (_now_iso(), archive_id))
+        if existed or case_id in idx:
+            with versions.before_change(store, adir, _get_row(store, archive_id), idx, [case_id], '删除前'):
+                cpath.unlink(missing_ok=True)
+                idx.pop(case_id, None)
+                _save_index(store, archive_id, idx)
+                store.execute('UPDATE interface_archives SET updated=? WHERE id=?', (_now_iso(), archive_id))
     return {'deleted': existed, 'archive': get_archive(store, archive_id)}
 
 
+@_locked
 def clone_archive(store, archive_id: str, *, name: str, tag: str = 'snapshot', notes: str | None = None) -> dict:
     src = _get_row(store, archive_id)
     created = create_archive(
@@ -446,128 +469,159 @@ def clone_archive(store, archive_id: str, *, name: str, tag: str = 'snapshot', n
     return get_archive(store, created['id'])
 
 
-def upsert_cases(
-    store,
-    archive_id: str,
-    cases: list[dict],
-    *,
-    source_meta: dict | None = None,
-    merge_mode: str = 'safe_overwrite',
-    secrets=(),
-) -> dict:
-    """Safely merge case results into an archive without clobbering good entries with failed captures."""
-    if merge_mode not in {'safe_overwrite', 'only_missing', 'keep_newer', 'force_overwrite'}:
+def source_differences(row, meta):
+    """A renamed object or refreshed API key does not change its identity."""
+    fields = {'model': '模型', 'provider_name': '供应商', 'channel': '渠道',
+              'url': '主地址', 'anthropic_url': 'Messages 地址'}
+    changes = []
+    for key, label in fields.items():
+        old, new = row.get(key) or '', meta.get(key) or ''
+        if key == 'channel':
+            if key not in meta:
+                continue
+        elif not old or not new or (key == 'provider_name' and 'unknown' in (old, new)):
+            continue
+        if old.rstrip('/') != new.rstrip('/'):
+            changes.append(f'{label} {old or "默认"} → {new or "默认"}')
+    return changes
+
+
+def checked_case(profile, item, raw):
+    if not _entry_sig_matches(raw, profile, item):
+        raise ValueError('用例签名缺失或请求规则已变化')
+    if not _entry_is_complete(raw):
+        raise ValueError('未完整采集')
+    return rebuild(item, raw)
+
+
+@_locked
+def upsert_cases(store, archive_id, cases, *, source_meta=None, merge_mode='only_missing',
+                 secrets=(), allow_mixed=False, preview=False, new_archive=None, expected_updated=None):
+    """Validate the entire write plan first. Only explicit IDs permit merging."""
+    if merge_mode not in {'safe_overwrite', 'only_missing', 'keep_newer'}:
         raise ValueError('无效的存档合并策略')
-    row = _get_row(store, archive_id)
-    profile = row['profile']
-    cat_map = _catalog_by_id(profile)
     meta = source_meta or {}
-    merged = 0
-    added = 0
-    overwritten = 0
-    skipped = 0
-    invalid_skipped = 0
-
-    with _ARCHIVE_LOCK:
-        adir = _archive_dir(store, archive_id)
-        (adir / 'cases').mkdir(parents=True, exist_ok=True)
+    if new_archive:
+        name, profile, tag, notes = _validate_archive_fields(**new_archive)
+        ensure_new_name(store, name)
+        row = {**meta, 'profile': profile}
+        idx = {}
+    else:
+        row = _get_row(store, archive_id)
+        if expected_updated and row['updated'] != expected_updated:
+            raise HTTPException(409, '存档在预览后已更新，请刷新后重新确认')
+        profile = row['profile']
         idx = _load_index(store, archive_id)
-
-        for raw_case in cases:
-            cid = str(raw_case.get('id') or '').strip()
-            item = cat_map.get(cid)
-            if not cid or item is None:
-                invalid_skipped += 1
+    catalog_map = _catalog_by_id(profile)
+    planned, reasons, conflicts = {}, [], set()
+    skipped = 0
+    for raw in cases:
+        if not isinstance(raw, dict) or not isinstance(raw.get('id'), str):
+            raise ValueError('存档用例格式无效')
+        cid = raw['id']
+        item = catalog_map.get(cid)
+        existing = idx.get(cid)
+        if cid in planned:
+            raise ValueError('重复的用例 ID')
+        if not item:
+            reasons.append({'id': cid, 'reason': '不属于当前套件'})
+            continue
+        try:
+            raw = checked_case(profile, item, raw)
+            captured = _parse_iso(raw.get('captured_at') or meta.get('captured_at'))
+            if not captured:
+                raise ValueError('缺少有效采集时间')
+            tokens = _extract_tokens(raw['evidence'])
+        except (ValueError, TypeError, OverflowError) as exc:
+            reasons.append({'id': cid, 'reason': str(exc)})
+            continue
+        if existing and _entry_is_complete(existing) and _entry_sig_matches(existing, profile, item):
+            previous = _parse_iso(existing.get('captured_at'))
+            if merge_mode == 'only_missing' or (merge_mode == 'keep_newer' and previous and previous >= captured):
+                skipped += 1
                 continue
-            evidence = raw_case.get('evidence') or []
-            incoming_complete = bool(raw_case.get('evidence_complete', raw_case.get('reference_usable'))) and bool(evidence)
-            if not evidence:
-                invalid_skipped += 1
-                continue
+        origin = raw.get('source') or {}
+        fields = ('task_id', 'side', 'model', 'provider_name', 'object_name', 'url', 'anthropic_url', 'channel')
+        if not isinstance(origin, dict) or any(not isinstance(origin.get(k, ''), str) for k in fields):
+            raise ValueError('存档来源格式无效')
+        source = {k: origin.get(k, meta.get(k, row.get(k, ''))) for k in fields}
+        if idx or new_archive:
+            conflicts.update(source_differences(row, source))
+        planned[cid] = {
+            'id': cid, 'name': item['name'], 'purpose': item.get('purpose', ''),
+            'group': item.get('group', 'common'), 'protocol': item['protocol'],
+            'signature': raw.get('signature', ''), 'case_signature': _expected_case_sig(item),
+            **{k: raw[k] for k in ('verdict', 'checks', 'facts', 'reason', 'evidence')},
+            'evidence_complete': True, 'reference_usable': True,
+            'captured_at': captured.astimezone(timezone.utc).isoformat(),
+            'tokens': tokens, 'source': source,
+        }
+    overwritten = len(planned.keys() & idx.keys())
+    plan = dict(merged=len(planned), added=len(planned)-overwritten, overwritten=overwritten,
+                skipped=skipped, invalid_skipped=len(reasons), rejected=reasons,
+                conflicts=sorted(conflicts), updated=row.get('updated'))
+    if preview:
+        return plan
+    if conflicts and not allow_mixed:
+        raise HTTPException(409, '存档来源不一致，请确认后合并：' + '、'.join(sorted(conflicts)))
+    if not planned:
+        if new_archive:
+            raise ValueError('没有可写入的有效证据，请检查签名和采集结果')
+        return {**plan, 'archive': get_archive(store, archive_id)}
+    if new_archive:
+        created = create_archive(store, name=name, profile=profile, tag=tag, notes=notes,
+                                 **{k: meta[k] for k in versions.BINDINGS if k in meta})
+        archive_id = created['id']
+        row = _get_row(store, archive_id)
+    adir = _archive_dir(store, archive_id)
+    try:
+        with versions.before_change(store, adir, row, idx, planned, '写入前') if not new_archive else nullcontext():
+            if not idx:
+                row.update({k: meta[k] for k in versions.BINDINGS if k in meta and meta[k]})
+            for cid, record in planned.items():
+                path = _case_path(adir, cid)
+                _write_json(path, record, secrets=secrets)
+                idx[cid] = _index_entry_from_case(_read_json(path))
+            _save_index(store, archive_id, idx)
+            versions.bind(store, archive_id, row)
+    except Exception:
+        if new_archive:
+            delete_archive(store, archive_id)
+        raise
+    return {**plan, 'archive': get_archive(store, archive_id)}
 
-            existing_idx = idx.get(cid)
-            existing_complete = bool(existing_idx and _entry_is_complete(existing_idx))
-            existing_sig_ok = bool(existing_idx and _entry_sig_matches(existing_idx, profile, item))
-            incoming_ts = str(raw_case.get('captured_at') or meta.get('captured_at') or _now_iso())
 
-            if merge_mode == 'only_missing':
-                if existing_complete and existing_sig_ok:
-                    skipped += 1
-                    continue
-                if not incoming_complete and existing_complete:
-                    invalid_skipped += 1
-                    continue
-            elif merge_mode == 'keep_newer':
-                if not incoming_complete and existing_complete:
-                    invalid_skipped += 1
-                    continue
-                if existing_complete and existing_sig_ok and (existing_idx.get('captured_at') or '') >= incoming_ts:
-                    skipped += 1
-                    continue
-            elif merge_mode == 'safe_overwrite':
-                if not incoming_complete and existing_complete:
-                    invalid_skipped += 1
-                    continue
+def ensure_new_name(store, name):
+    if store.rows('SELECT 1 FROM interface_archives WHERE name=?', (name.strip(),)):
+        raise HTTPException(409, '存档名称已存在，请更换名称或明确选择合并目标')
 
-            # Compute case_signature cleanly: prefer incoming case_signature; else backfill if legacy signature matches.
-            cs = str(raw_case.get('case_signature') or '').strip()
-            sig = str(raw_case.get('signature') or '').strip()
-            if not cs and sig and sig == signature(_legacy_spec_for_sig(profile), item):
-                cs = _expected_case_sig(item)
 
-            case_record = {
-                'id': cid,
-                'name': item['name'],
-                'purpose': item.get('purpose') or raw_case.get('purpose') or '',
-                'group': item.get('group') or raw_case.get('group') or 'common',
-                'protocol': item['protocol'],
-                'signature': sig or signature(_legacy_spec_for_sig(profile), item),
-                'case_signature': cs,
-                'verdict': raw_case.get('verdict') or 'unknown',
-                'evidence_complete': incoming_complete,
-                'reference_usable': bool(raw_case.get('reference_usable', incoming_complete)),
-                'reason': raw_case.get('reason') or '',
-                'checks': raw_case.get('checks') or [],
-                'facts': raw_case.get('facts') or {},
-                'evidence': evidence,
-                'captured_at': incoming_ts,
-                'tokens': _extract_tokens(evidence),
-                'source': {
-                    'task_id': meta.get('task_id') or (raw_case.get('source') or {}).get('task_id', ''),
-                    'side': meta.get('side') or (raw_case.get('source') or {}).get('side', ''),
-                    'model': meta.get('model') or (raw_case.get('source') or {}).get('model', '') or row['model'],
-                    'provider_name': meta.get('provider_name') or (raw_case.get('source') or {}).get('provider_name', '') or row['provider_name'],
-                    'object_name': meta.get('object_name') or (raw_case.get('source') or {}).get('object_name', '') or row['object_name'],
-                    'url': meta.get('url') or (raw_case.get('source') or {}).get('url', '') or row['url'],
-                    'channel': meta.get('channel') if meta.get('channel') is not None else ((raw_case.get('source') or {}).get('channel', '') or row['channel']),
-                },
-            }
-            if raw_case.get('continuation_note'):
-                case_record['continuation_note'] = raw_case['continuation_note']
-            _write_json(_case_path(adir, cid), case_record, secrets=secrets)
-            if existing_idx is None:
-                added += 1
-            else:
-                overwritten += 1
-            idx[cid] = _index_entry_from_case(case_record)
-            merged += 1
-
-        _save_index(store, archive_id, idx)
-
-        # Update default source binding on archive metadata when provided.
-        updates = {'updated': _now_iso()}
-        for col in ('object_id', 'object_name', 'url', 'anthropic_url', 'model', 'provider_name', 'channel'):
-            val = meta.get(col)
-            if val is not None and (col == 'channel' or str(val).strip()):
-                updates[col] = str(val).strip()
-        set_sql = ', '.join(f'{k}=?' for k in updates)
-        store.execute(f'UPDATE interface_archives SET {set_sql} WHERE id=?', (*updates.values(), archive_id))
-
-    return {
-        'merged': merged, 'added': added, 'overwritten': overwritten,
-        'skipped': skipped, 'invalid_skipped': invalid_skipped,
-        'archive': get_archive(store, archive_id),
-    }
+@_locked
+def archive_history(store, archive_id, version_id=None, action=None, name=None):
+    row = _get_row(store, archive_id)
+    root = _archive_dir(store, archive_id)
+    if not version_id:
+        return versions.versions(root)
+    path, info = versions.get(root, version_id)
+    if action == 'delete':
+        shutil.rmtree(path)
+        return {'deleted': True}
+    if action == 'clone':
+        dest = create_archive(store, name=name, profile=row['profile'], tag='snapshot', **info['binding'])
+        try:
+            versions.checkout(store, _archive_dir(store, dest['id']), path, info)
+        except Exception:
+            delete_archive(store, dest['id'])
+            raise
+        return get_archive(store, dest['id'])
+    if action != 'restore':
+        raise ValueError('版本操作无效')
+    idx = _load_index(store, archive_id)
+    old = _read_json(path / 'index.json')['cases']
+    changed = [cid for cid in idx.keys() | old.keys() if idx.get(cid) != old.get(cid)]
+    with versions.before_change(store, root, row, idx, changed, '回退前'):
+        versions.checkout(store, root, path, info)
+    return get_archive(store, archive_id)
 
 
 def _extract_cases_from_task(store, task_id: str, side: str = 'a', case_ids: list[str] | None = None) -> tuple[str, dict, list[dict]]:
@@ -693,43 +747,19 @@ def import_from_task(
     tag: str = 'platform',
     notes: str = '',
     case_ids: list[str] | None = None,
-    merge_mode: str = 'safe_overwrite',
-    secrets=(),
+    merge_mode: str = 'only_missing',
+    secrets=(), allow_mixed=False, preview=False, expected_updated=None,
 ) -> dict:
-    profile, source_meta, extracted = _extract_cases_from_task(store, task_id, side=side, case_ids=case_ids)
-    valid_extracted = [c for c in extracted if _entry_is_complete(c)]
-    if not valid_extracted:
-        raise ValueError('所选任务该侧没有完整有效的测试用例结果可存入存档')
-
+    profile, meta, cases = _extract_cases_from_task(store, task_id, side=side, case_ids=case_ids)
+    new = None
     if archive_id:
-        existing = _get_row(store, archive_id)
-        if existing['profile'] != profile:
+        if _get_row(store, archive_id)['profile'] != profile:
             raise ValueError('目标存档的厂商套件与该任务不一致')
-        target_id = archive_id
     else:
-        auto_name = (name or '').strip()
-        if not auto_name:
-            prov = source_meta.get('provider_name') or source_meta.get('object_name') or '平台'
-            mod = source_meta.get('model') or 'model'
-            ch = f"-{source_meta['channel']}" if source_meta.get('channel') else ''
-            auto_name = f'{prov} · {mod}{ch}'
-        created = create_archive(
-            store,
-            name=auto_name,
-            profile=profile,
-            tag=tag or 'platform',
-            notes=notes,
-            object_id=source_meta.get('object_id', ''),
-            object_name=source_meta.get('object_name', ''),
-            url=source_meta.get('url', ''),
-            anthropic_url=source_meta.get('anthropic_url', ''),
-            model=source_meta.get('model', ''),
-            provider_name=source_meta.get('provider_name', 'unknown'),
-            channel=source_meta.get('channel', ''),
-        )
-        target_id = created['id']
-
-    return upsert_cases(store, target_id, valid_extracted, source_meta=source_meta, merge_mode=merge_mode, secrets=secrets)
+        default = f"{meta['provider_name']} · {meta['model']}" + ('-' + meta['channel'] if meta['channel'] else '')
+        new = dict(name=(name or '').strip() or default, profile=profile, tag=tag, notes=notes)
+    return upsert_cases(store, archive_id, cases, source_meta=meta, merge_mode=merge_mode, secrets=secrets,
+                        new_archive=new, allow_mixed=allow_mixed, preview=preview, expected_updated=expected_updated)
 
 
 def sync_from_task_if_configured(store, task: dict, secrets=()) -> dict | None:
@@ -766,30 +796,16 @@ def sync_from_task_if_configured(store, task: dict, secrets=()) -> dict | None:
     if not target_id and not create_name:
         return None
 
-    # If create_name already exists for same profile, merge into it instead of failing with 409.
-    if not target_id and create_name:
-        existing = store.rows('SELECT id, profile FROM interface_archives WHERE name=?', (create_name,))
-        if existing:
-            if existing[0]['profile'] != opts.get('profile', DEFAULT_PROFILE):
-                return None
-            target_id = existing[0]['id']
-
-    try:
-        return import_from_task(
-            store,
-            task['id'],
-            side=side,
-            archive_id=target_id,
-            name=create_name,
-            tag=create_tag,
-            notes=create_notes,
-            merge_mode=merge_mode,
-            secrets=secrets,
-        )
-    except Exception:
-        return None
+    if op != 'record':
+        merge_mode = opts.get('sync-mode', 'only_missing')
+    return import_from_task(
+        store, task['id'], side=side, archive_id=target_id, name=create_name, tag=create_tag,
+        notes=create_notes, merge_mode=merge_mode, secrets=secrets,
+        allow_mixed=opts.get('allow-mixed') == '1', expected_updated=task.get('archive_updated'),
+    )
 
 
+@_locked
 def inspect_selection(store, archive_id: str, profile: str, case_ids: list[str]) -> dict:
     """Analyze how well an archive covers a selected set of case_ids (Option A support)."""
     row = _get_row(store, archive_id)
@@ -874,6 +890,7 @@ def plan_record_skip(store, archive_id: str, profile: str, case_ids: list[str], 
     }
 
 
+@_locked
 def build_reference_snapshot(store, archive_id: str, spec: dict) -> dict:
     """Build an immutable reference.json snapshot from a first-class archive (strict Option A)."""
     profile = spec['options']['profile']
@@ -885,11 +902,12 @@ def build_reference_snapshot(store, archive_id: str, spec: dict) -> dict:
     row = _get_row(store, archive_id)
     adir = _archive_dir(store, archive_id)
     selected_cases = []
+    items = _catalog_by_id(profile)
     for cid in case_ids:
         data = _read_json(_case_path(adir, cid))
         if not data or not data.get('evidence'):
             raise ValueError(f'存档原始证据缺失，请重新采集：{cid}')
-        selected_cases.append(data)
+        selected_cases.append(checked_case(profile, items[cid], data))
 
     return {
         'schema': 'tvv-interface/v1',
@@ -916,6 +934,7 @@ def build_reference_snapshot(store, archive_id: str, spec: dict) -> dict:
     }
 
 
+@_locked
 def export_archive_bytes(store, archive_id: str) -> tuple[str, bytes]:
     """Export a portable, secret-free gzipped JSON archive bundle."""
     row = _get_row(store, archive_id)
@@ -960,14 +979,19 @@ def import_archive_bundle(
     name: str | None = None,
     tag: str | None = None,
     notes: str | None = None,
-    merge_mode: str = 'safe_overwrite',
+    merge_mode: str = 'only_missing', allow_mixed=False, preview=False, expected_updated=None,
 ) -> dict:
     if not raw_bytes:
         raise ValueError('上传的存档文件为空')
     if len(raw_bytes) > 80 * 1024 * 1024:
         raise ValueError('存档文件超过 80 MB 限制')
     try:
-        payload_bytes = gzip.decompress(raw_bytes) if raw_bytes[:2] == b'\x1f\x8b' else raw_bytes
+        payload_bytes = raw_bytes
+        if raw_bytes.startswith(b'\x1f\x8b'):
+            with gzip.GzipFile(fileobj=io.BytesIO(raw_bytes)) as gz:
+                payload_bytes = gz.read(256 * 1024 * 1024 + 1)
+            if len(payload_bytes) > 256 * 1024 * 1024:
+                raise ValueError('解压后的存档超过限制')
         bundle = json.loads(payload_bytes.decode('utf-8'))
     except Exception:
         raise ValueError('无法解析存档文件，请上传有效的 .json 或 .json.gz 接口存档包')
@@ -977,49 +1001,25 @@ def import_archive_bundle(
     cases = bundle.get('cases')
     if not isinstance(meta, dict) or not isinstance(cases, list):
         raise ValueError('存档包结构损坏')
-    profile = meta.get('profile') or DEFAULT_PROFILE
+    if any(not isinstance(meta.get(k, ''), str) for k in (*versions.BINDINGS, 'name', 'tag', 'notes', 'profile')):
+        raise ValueError('存档包来源信息无效')
+    profile = meta.get('profile')
     if profile not in PROFILES:
-        raise ValueError(f'存档包所属套件不受支持：{profile}')
-
+        raise ValueError('存档包缺少有效的厂商套件')
+    new = None
     if target_archive_id:
-        existing = _get_row(store, target_archive_id)
-        if existing['profile'] != profile:
+        if _get_row(store, target_archive_id)['profile'] != profile:
             raise ValueError('目标存档与导入包的厂商套件不一致')
-        dest_id = target_archive_id
     else:
-        base_name = (name or meta.get('name') or '导入接口存档').strip()
-        # Deduplicate name cleanly if importing a new archive with a colliding name.
-        candidate_name = base_name
-        suffix = 2
-        while store.rows('SELECT 1 FROM interface_archives WHERE name=?', (candidate_name,)):
-            candidate_name = f'{base_name} ({suffix})'
-            suffix += 1
-        created = create_archive(
-            store,
-            name=candidate_name,
-            profile=profile,
-            tag=tag or meta.get('tag') or 'platform',
-            notes=meta.get('notes', '') if notes is None else notes,
-            object_name=meta.get('object_name', ''),
-            url=meta.get('url', ''),
-            anthropic_url=meta.get('anthropic_url', ''),
-            model=meta.get('model', ''),
-            provider_name=meta.get('provider_name', 'unknown'),
-            channel=meta.get('channel', ''),
-        )
-        dest_id = created['id']
-
-    source_meta = {
-        'object_name': meta.get('object_name', ''),
-        'url': meta.get('url', ''),
-        'anthropic_url': meta.get('anthropic_url', ''),
-        'model': meta.get('model', ''),
-        'provider_name': meta.get('provider_name', 'unknown'),
-        'channel': meta.get('channel', ''),
-    }
-    return upsert_cases(store, dest_id, cases, source_meta=source_meta, merge_mode=merge_mode)
+        new = dict(name=name or meta.get('name') or '导入接口存档', profile=profile,
+                   tag=tag or meta.get('tag') or 'platform', notes=meta.get('notes', '') if notes is None else notes)
+    # Portable archives must not bind to an arbitrary local object ID.
+    source = {k: meta.get(k, '') for k in versions.BINDINGS if k != 'object_id'}
+    return upsert_cases(store, target_archive_id, cases, source_meta=source, merge_mode=merge_mode,
+                        new_archive=new, allow_mixed=allow_mixed, preview=preview, expected_updated=expected_updated)
 
 
+@_locked
 def _load_offline_side(store, source: dict) -> tuple[str, dict, dict[str, dict]]:
     """Load (profile, target_identity, cases_by_id) for either an archive or a historical task side."""
     src_type = (source or {}).get('type')
@@ -1082,7 +1082,13 @@ def run_offline_compare(store, *, source_a: dict, source_b: dict, case_ids: list
     def side_valid(cases_map: dict[str, dict], cid: str) -> bool:
         entry = cases_map.get(cid)
         item = cat_map.get(cid)
-        return bool(entry and item and _entry_is_complete(entry) and _entry_sig_matches(entry, profile, item))
+        if not entry or not item:
+            return False
+        try:
+            cases_map[cid] = checked_case(profile, item, entry)
+        except ValueError:
+            return False
+        return True
 
     if case_ids:
         chosen = list(dict.fromkeys(case_ids))

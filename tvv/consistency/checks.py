@@ -1045,6 +1045,8 @@ def compare(result, reference):
         return conclusion('inconclusive', '缺少相同请求条件及规则版本的 A 平台基准')
     if not reference.get('evidence_complete', reference.get('reference_usable')) or not result.get('evidence_complete', result.get('reference_usable')):
         return conclusion('inconclusive', '至少一侧响应未完整采集，或发生鉴权、限流、服务异常，无法完成本次对比')
+    if not reference.get('facts') or not result.get('facts'):
+        return conclusion('inconclusive', '缺少有效比较字段，无法判定')
     differences = []
     labels = {c['id']: c['name'] for c in reference['checks'] + result['checks']}
     for key in sorted(reference['facts']):

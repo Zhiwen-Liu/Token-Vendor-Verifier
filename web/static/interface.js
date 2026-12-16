@@ -128,11 +128,12 @@ window.TVVInterface = function({
       'provider-name': q('#th-provider-name').value.trim(),
       ...(ch ? {channel: ch} : {}),
     };
-    if (op === 'compare') {
-      opts.reference = archiveAVal ? ('archive:' + archiveAVal) : '';
+    if (op === 'compare' || op === 'direct') {
+      if (op === 'compare') opts.reference = archiveAVal ? ('archive:' + archiveAVal) : '';
       if (q('#interface-sync-b-enabled')?.checked) {
         if (syncArchiveVal && syncArchiveVal !== '__new__') {
           opts['sync-archive-id'] = syncArchiveVal;
+          opts['sync-mode'] = q('#interface-sync-mode').value;
         } else {
           const sn = q('#interface-sync-b-name').value.trim();
           if (sn) {
@@ -173,6 +174,7 @@ window.TVVInterface = function({
 
   function bodyForApi() {
     const out = {case_ids: ids, options: buildOptions()};
+    if (op === 'compare' && replay()) out.latest_reference = q('#interface-latest').checked;
     if (op === 'direct') out.target_b = targetB();
     return out;
   }
@@ -216,7 +218,7 @@ window.TVVInterface = function({
     if (op === 'compare') {
       if (archiveAVal && archiveAVal.startsWith('archive:')) archiveAVal = archiveAVal.slice(8);
       if (archiveAVal && archiveAVal.startsWith('task:')) archiveAVal = '';
-      if (archivesLoaded && archiveAVal && !pArcs.some(a => a.id === archiveAVal)) archiveAVal = '';
+      if (!replay() && archivesLoaded && archiveAVal && !pArcs.some(a => a.id === archiveAVal)) archiveAVal = '';
       if (!archiveAVal && pArcs.length) archiveAVal = pArcs[0].id;
     } else if (op === 'offline_compare') {
       if (archiveAVal && !archiveAVal.includes(':')) archiveAVal = 'archive:' + archiveAVal;
@@ -241,6 +243,8 @@ window.TVVInterface = function({
             {value: '', label: pArcs.length ? '请选择基准接口存档' : '当前套件暂无接口存档'},
             ...pArcs.map(a => ({value: a.id, label: '[' + (a.tag_label || '存档') + '] ' + a.name, sub: (a.model || '未填模型') + ' · 有效 ' + a.valid_count + '/' + a.total_catalog + ' 项 · ' + shortDate(a.last_captured_at)})),
           ];
+      if (op === 'compare' && replay() && archiveAVal && !arcItemsA.some(i => i.value === archiveAVal))
+        arcItemsA.push({value: archiveAVal, label: '原任务参考快照（原存档不可用）'});
       renderDropdown('interface-archive-a', arcItemsA, archiveAVal);
 
       const arcItemsB = [
@@ -293,6 +297,7 @@ window.TVVInterface = function({
     const syncOn = !!q('#interface-sync-b-enabled')?.checked;
     q('#interface-sync-b-fields').hidden = !syncOn;
     const isNewSync = syncArchiveVal === '__new__';
+    q('#interface-sync-mode-field').hidden = isNewSync;
     q('#interface-sync-b-name-field').hidden = !isNewSync;
     q('#interface-sync-b-tag-field').hidden = !isNewSync;
   }
@@ -326,7 +331,8 @@ window.TVVInterface = function({
     q('#interface-target-a-card').hidden = op === 'offline_compare';
     q('#interface-target-b-card').hidden = op !== 'direct';
     q('#interface-record-target-card').hidden = op !== 'record';
-    q('#interface-sync-b-box').hidden = op !== 'compare';
+    q('#interface-sync-b-box').hidden = !['compare','direct'].includes(op);
+    q('#interface-replay-ref').hidden = !replay() || op !== 'compare';
     q('#th-connection-check-row').hidden = op === 'offline_compare';
 
     const letterEl = q('#interface-target-a-letter');
@@ -686,6 +692,9 @@ window.TVVInterface = function({
     if (saved.options?.['archive-tag']) q('#interface-record-tag').value = saved.options['archive-tag'];
     if (saved.options?.['archive-notes']) q('#interface-record-notes').value = saved.options['archive-notes'];
     if (saved.options?.['skip-existing'] !== undefined) q('#interface-record-skip').checked = saved.options['skip-existing'] !== '0';
+    q('#interface-latest').checked = false;
+    q('#interface-sync-mode').value = saved.options?.['sync-mode'] || 'only_missing';
+    q('#interface-sync-b-enabled').checked = false;
     if (saved.sync_b_enabled !== undefined) q('#interface-sync-b-enabled').checked = !!saved.sync_b_enabled;
     if (saved.sync_b_target) syncArchiveVal = saved.sync_b_target;
     if (saved.sync_b_name !== undefined) q('#interface-sync-b-name').value = saved.sync_b_name;
@@ -885,7 +894,7 @@ window.TVVInterface = function({
           : '<span class="th-arc-badge is-warn">不完整</span>';
         const vBadge = c.verdict === 'pass' ? '<span class="th-arc-badge is-valid">通过</span>' : c.verdict === 'fail' ? '<span class="th-arc-badge is-warn">未通过</span>' : '<span class="th-arc-badge is-miss">未知</span>';
         const shortName = c.name.includes('] ') ? c.name.split('] ')[1] : c.name;
-        return '<tr><td><strong>' + esc(shortName) + '</strong><div class="th-small">' + esc(c.category || '') + (c.high_cost ? ' · 高消耗' : '') + '</div></td>'
+        return '<tr><td><strong>' + esc(shortName) + '</strong><div class="th-small">' + esc(c.category || '') + ' · ' + esc([c.source?.provider_name,c.source?.model,c.source?.channel,c.source?.url].filter(Boolean).join(' / ') || '来源未知') + (c.high_cost ? ' · 高消耗' : '') + '</div></td>'
           + '<td>' + vBadge + '</td>'
           + '<td>' + stBadge + '</td>'
           + '<td style="white-space:nowrap">' + esc(shortDate(c.captured_at)) + (c.age_days != null ? ' <span class="th-small">(' + c.age_days + '天)</span>' : '') + '</td>'
@@ -930,6 +939,7 @@ window.TVVInterface = function({
         + '<button type="button" class="th-link-button" data-arc-use-compare="' + esc(a.id) + '">以此对比</button>'
         + '<button type="button" class="th-link-button" data-arc-fill-gaps="' + esc(a.id) + '">补采缺口</button>'
         + '<button type="button" class="th-link-button" data-arc-offline="' + esc(a.id) + '">离线互比</button>'
+        + '<button type="button" class="th-link-button" data-arc-versions="' + esc(a.id) + '">版本历史</button>'
         + '<button type="button" class="th-link-button" data-arc-clone="' + esc(a.id) + '">另存快照</button>'
         + '<a class="th-link-button" href="/api/interface/archives/' + encodeURIComponent(a.id) + '/export" download>导出</a>'
         + '<button type="button" class="th-link-button" data-arc-edit="' + esc(a.id) + '">编辑</button>'
@@ -939,6 +949,14 @@ window.TVVInterface = function({
         + '<details class="th-advanced" style="margin-top:12px;padding-top:10px" data-arc-expand="' + esc(a.id) + '"' + (cachedDetail ? ' open' : '') + '><summary>展开逐用例存档明细（有效 ' + a.valid_count + ' / ' + a.total_catalog + ' 项 · 支持单条重采与查看证据）</summary><div data-arc-cases="' + esc(a.id) + '">' + (cachedDetail ? renderArchiveCaseTable(cachedDetail) : '<p class="th-note">展开后加载…</p>') + '</div></details>'
         + '</article>';
     }).join('');
+  }
+
+  function confirmPlan(plan) {
+    const mixed = plan.conflicts.length ? '\n来源不一致（' + plan.conflicts.join('、') + '），确认混合来源？' : '';
+    const summary = '新增 ' + plan.added + '，覆盖 ' + plan.overwritten + '，跳过 ' + plan.skipped + '，无效 ' + plan.invalid_skipped;
+    const errors = plan.rejected.slice(0,5).map(r => '\n' + r.id + ' · ' + r.reason).join('');
+    if (!plan.merged) throw new Error('没有可写入的证据。' + summary + errors);
+    return confirm(summary + errors + mixed + '\n确认写入存档？');
   }
 
   function showArchiveDialog(html) {
@@ -983,6 +1001,23 @@ window.TVVInterface = function({
         if (b.id === 'web-arc-import-btn') { q('#web-arc-import-file').value = ''; q('#web-arc-import-file').click(); return; }
         if (b.id === 'web-arc-dlg-close') { closeArchiveDialog(); return; }
 
+        if (b.dataset.arcVersions) {
+          const id = b.dataset.arcVersions;
+          const versions = await api('/interface/archives/' + encodeURIComponent(id) + '/versions');
+          showArchiveDialog('<h3>变更前的存档版本</h3>' + (versions.map(v =>
+            '<p class="th-note">' + esc(shortDate(v.created)) + ' · ' + esc(v.action) + ' · ' + v.count + ' 项 · 变更用例 ' + esc(v.changed.join('、')) + '</p>'
+            + [['restore','回退'],['clone','另存'],['delete','删除版本']].map(([action,label]) =>
+              '<button type="button" class="th-link-button" data-arc-version="' + esc(id) + '" data-version="' + esc(v.id) + '" data-action="' + action + '">' + label + '</button>').join('')
+          ).join('') || '<p>尚无变更记录</p>') + '<button class="th-link-button" id="web-arc-dlg-close">关闭</button>');
+          return;
+        }
+        if (b.dataset.arcVersion) {
+          const action = b.dataset.action;
+          const name = action === 'clone' ? prompt('请填写新存档名称')?.trim() : undefined;
+          if (action === 'clone' ? !name : !confirm(action === 'restore' ? '回退到该版本？当前内容会自动备份。' : '永久删除这个历史版本？')) return;
+          await api('/interface/archives/' + encodeURIComponent(b.dataset.arcVersion) + '/versions/' + encodeURIComponent(b.dataset.version), 'POST', {action,name});
+          closeArchiveDialog(); await loadArchives(); feedback('版本操作已完成'); return;
+        }
         if (b.dataset.arcUseCompare) { jumpToCompareArchive(b.dataset.arcUseCompare); return; }
         if (b.dataset.arcOffline) { jumpToOfflineCompare(b.dataset.arcOffline); return; }
         if (b.dataset.arcFillGaps) {
@@ -1078,11 +1113,21 @@ window.TVVInterface = function({
               qs.set('merge_mode', 'safe_overwrite');
             }
             const buf = await pendingImportFile.arrayBuffer();
-            const resp = await fetch('/api/interface/archives/import?' + qs.toString(), {
+            async function upload() {
+              const resp = await fetch('/api/interface/archives/import?' + qs.toString(), {
               method: 'POST', headers: {'X-TVV-Request': '1', 'Content-Type': 'application/octet-stream'}, body: buf,
             });
             const data = await resp.json().catch(() => ({}));
             if (!resp.ok) throw new Error(data.detail || ('导入失败 HTTP ' + resp.status));
+              return data;
+            }
+            qs.set('preview', 'true');
+            const plan = await upload();
+            if (!confirmPlan(plan)) return;
+            qs.delete('preview');
+            if (plan.updated) qs.set('expected_updated', plan.updated);
+            if (plan.conflicts.length) qs.set('allow_mixed', 'true');
+            const data = await upload();
             closeArchiveDialog();
             await loadArchives();
             const parts = [];
@@ -1105,7 +1150,7 @@ window.TVVInterface = function({
       if (hint) {
         hint.textContent = isMerge
           ? '合并模式：仅向所选已有存档写入用例；按下方“同名用例规则”决定是跳过还是覆盖。'
-          : '新建模式：导入为一份全新的独立接口存档，不覆盖任何已有存档（若名称重复自动追加编号）。';
+          : '新建模式：导入为一份全新的独立接口存档，不覆盖任何已有存档（重名时请更换名称）。';
       }
     }
     arcPanel.addEventListener('change', e => {
@@ -1132,7 +1177,7 @@ window.TVVInterface = function({
           + '</div>'
           + '<div id="arc-imp-merge-fields" class="th-fields th-space" hidden>'
           + '<label class="th-field th-wide">目标已有存档<select id="arc-imp-target">' + arcOpts + '</select></label>'
-          + '<label class="th-field th-wide">同名用例处理规则<select id="arc-imp-mode"><option value="only_missing">仅补缺失项（保留目标存档已有有效项，不覆盖）</option><option value="safe_overwrite" selected>覆盖同名用例（用导入包的有效记录直接覆盖，缺失项一并新增）</option><option value="keep_newer">仅当导入记录更新时才覆盖（按采集时间对比）</option></select></label>'
+          + '<label class="th-field th-wide">同名用例处理规则<select id="arc-imp-mode"><option value="only_missing">仅补缺失项（保留目标存档已有有效项，不覆盖）</option><option value="safe_overwrite">覆盖同名用例（用导入包的有效记录直接覆盖，缺失项一并新增）</option><option value="keep_newer">仅当导入记录更新时才覆盖（按采集时间对比）</option></select></label>'
           + '</div>'
           + '<div class="th-save-row"><button type="button" class="th-save-button" id="web-arc-import-submit">开始导入</button><button type="button" class="th-link-button" id="web-arc-dlg-close">取消</button></div>');
         syncImportDialogMode();
@@ -1465,7 +1510,9 @@ window.TVVInterface = function({
             ? {archive_id: tsState.targetArchiveId, merge_mode: tsState.mergeMode}
             : {name: tsState.name.trim() || null, tag: tsState.tag, notes: tsState.notes.trim(), merge_mode: 'safe_overwrite'}),
         };
-        const res = await api('/interface/archives/from-task', 'POST', body);
+        const plan = await api('/interface/archives/from-task', 'POST', {...body,preview:true});
+        if (!confirmPlan(plan)) return;
+        const res = await api('/interface/archives/from-task', 'POST', {...body,expected_updated:plan.updated,allow_mixed:!!plan.conflicts.length});
         taskSaveOpenFor = '';
         const host = q('#task-save-archive-host'); if (host) host.innerHTML = '';
         await loadArchives();

@@ -33,7 +33,8 @@ from typing import Literal
 from . import connectivity, engine, interface, interface_archives
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
-from .progress import format_log, task_progress
+from .progress import format_log, task_progress, perf_stages, perf_outcome
+from . import archive_versions, __version__
 
 
 PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)',
@@ -331,6 +332,7 @@ class TaskInput(BaseModel):
     options: dict[str, str] = {}
     judge_api_key: str | None = Field(default=None, max_length=8192)
     target_b: ComparisonTargetInput | None = None
+    latest_reference: bool = False
 
 
 class ConnectionCheckInput(BaseModel):
@@ -390,6 +392,7 @@ class PerfBaselineEntry(BaseModel):
 
 
 class BaselineImport(BaseModel):
+    stages: list[str] | None = None
     model_config = ConfigDict(extra='forbid')
     task_id: str = Field(min_length=1)
     model: str = Field(default='', max_length=200)
@@ -440,7 +443,15 @@ class ArchiveFromTaskInput(BaseModel):
     tag: str = Field(default='platform', max_length=32)
     notes: str = Field(default='', max_length=500)
     case_ids: list[str] | None = None
-    merge_mode: Literal['safe_overwrite', 'only_missing', 'keep_newer', 'force_overwrite'] = 'safe_overwrite'
+    merge_mode: Literal['safe_overwrite', 'only_missing', 'keep_newer'] = 'only_missing'
+    allow_mixed: bool = False
+    preview: bool = False
+    expected_updated: str | None = None
+
+
+class ArchiveVersionAction(BaseModel):
+    action: Literal['restore', 'delete', 'clone']
+    name: str | None = None
 
 
 class ArchiveRecaptureCaseInput(BaseModel):
@@ -522,6 +533,12 @@ class Store:
         if private:
             row['secrets'] = self.decrypt(secret)
         return row
+
+    def task_update(self, task_id, **updates):
+        with self.lock, self.db:
+            row = self.db.execute('SELECT payload FROM tasks WHERE id=?', (task_id,)).fetchone()
+            data = {**json.loads(row['payload']), **updates}
+            self.db.execute('UPDATE tasks SET payload=? WHERE id=?', (json.dumps(data), task_id))
 
     def all_tasks(self):
         result = []
@@ -690,6 +707,19 @@ class Runner:
         self.current_task_id = None
         self.paused = False
 
+    def sync_archive(self, task, secrets):
+        try:
+            result = interface_archives.sync_from_task_if_configured(self.store, task, list(secrets.values()))
+        except Exception as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            self.store.task_update(task['id'], archive_error=redact(str(detail), secrets)[:400] or '存档写入失败')
+            return
+        if result:
+            info = {k: result[k] for k in ('merged', 'skipped', 'invalid_skipped', 'added', 'overwritten')}
+            info.update(id=result['archive']['id'], name=result['archive']['name'])
+            self.store.task_update(task['id'], archive_result=info,
+                                   archive_error='部分证据不可用，请检查后重新转存' if info['invalid_skipped'] else '')
+
     def start(self):
         for row in self.store.rows("SELECT id FROM tasks WHERE status='running'"):
             task = self.store.task(row['id'], private=True)
@@ -698,7 +728,7 @@ class Runner:
                 try:
                     redacted = _redact_secrets(task)
                     publish_artifacts(folder / 'work', folder / 'artifacts', redacted)
-                    interface_archives.sync_from_task_if_configured(self.store, task, list(redacted.values()))
+                    self.sync_archive(task, redacted)
                 except Exception:
                     pass
         self.store.execute("UPDATE tasks SET status='interrupted',finished=?,error=? WHERE status='running'", (now(), "服务重启，原任务已中断；已采集证据保留，请在历史任务查看可用的恢复操作"))
@@ -803,16 +833,20 @@ class Runner:
                 code = self.process.wait()
             publish_artifacts(workspace, folder / 'artifacts', redact_secrets)
             if task['spec']['mode'] == 'consistency':
-                interface_archives.sync_from_task_if_configured(self.store, task, list(redact_secrets.values()))
+                self.sync_archive(task, redact_secrets)
             status = 'succeeded' if code == 0 else 'failed'
             artifacts_dir = folder / 'artifacts'
             task_mode = task['spec']['mode']
             if task_mode == 'perf':
                 has_summary = any(artifacts_dir.glob('**/benchmark_summary.json'))
+                stages = perf_stages(artifacts_dir / 'perf')
+                if stages:
+                    status, error = perf_outcome(stages, code)
+                    self.store.task_update(task_id, perf_stages=stages)
             elif task_mode == 'eval':
                 has_summary = any(artifacts_dir.glob('**/all_eval_summary.json')) or any(artifacts_dir.glob('**/eval_summary.json'))
             else:
-                has_summary = any(artifacts_dir.glob('**/*.json'))
+                has_summary = (artifacts_dir / 'consistency/summary.json').is_file()
             if not has_summary:
                 status, error = 'failed', '框架未生成结果摘要，请查看运行日志'
             if self.stop_event.is_set():
@@ -921,6 +955,7 @@ def create_app(data_dir=None, run_jobs=True):
         lease = (store.directory / 'server.lock').open('a')
         try:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            archive_versions.recover(store)
             if run_jobs:
                 runner.start()
             yield
@@ -989,7 +1024,7 @@ def create_app(data_dir=None, run_jobs=True):
     @app.get('/api/meta')
     def meta():
         datasets, excluded = engine.registry()
-        return {'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '6e7a150', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
+        return {'version': __version__, 'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '6e7a150', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
 
     @app.get('/api/interface/catalog')
     def interface_catalog():
@@ -1013,7 +1048,14 @@ def create_app(data_dir=None, run_jobs=True):
         result['record_plan'] = None
         op = spec['options']['operation']
         ref_val = spec['options'].get('reference', '')
-        if op == 'compare' and ref_val.startswith('archive:'):
+        if op == 'compare' and data.replay_id and not data.latest_reference:
+            try:
+                snapshot = interface.reference_snapshot(store, spec, data.replay_id)
+                result['reference'] = snapshot['identity']
+                result['pinned'] = True
+            except (ValueError, HTTPException) as exc:
+                result['reference_error'] = getattr(exc, 'detail', str(exc))
+        elif op == 'compare' and ref_val.startswith('archive:'):
             try:
                 arc_id = ref_val.split(':', 1)[1]
                 chk = interface_archives.inspect_selection(store, arc_id, spec['options']['profile'], spec['case_ids'])
@@ -1101,8 +1143,16 @@ def create_app(data_dir=None, run_jobs=True):
         return interface_archives.import_from_task(
             store, data.task_id, side=data.side, archive_id=data.archive_id, name=data.name,
             tag=data.tag, notes=data.notes, case_ids=data.case_ids, merge_mode=data.merge_mode,
-            secrets=redact_vals,
+            secrets=redact_vals, preview=data.preview, allow_mixed=data.allow_mixed, expected_updated=data.expected_updated,
         )
+
+    @app.get('/api/interface/archives/{archive_id}/versions')
+    def archive_versions_list(archive_id: str):
+        return interface_archives.archive_history(store, archive_id)
+
+    @app.post('/api/interface/archives/{archive_id}/versions/{version_id}')
+    def archive_version_action(archive_id: str, version_id: str, data: ArchiveVersionAction):
+        return interface_archives.archive_history(store, archive_id, version_id, data.action, data.name)
 
     @app.get('/api/interface/archives/{archive_id}/export')
     def export_interface_archive(archive_id: str):
@@ -1120,11 +1170,18 @@ def create_app(data_dir=None, run_jobs=True):
         target_archive_id: str | None = None,
         name: str | None = None,
         tag: str | None = None,
-        merge_mode: str = 'safe_overwrite',
+        merge_mode: str = 'only_missing',
+        allow_mixed: bool = False, preview: bool = False, expected_updated: str | None = None,
     ):
-        raw = await request.body()
-        return interface_archives.import_archive_bundle(
-            store, raw, target_archive_id=target_archive_id or None, name=name or None,
+        from starlette.concurrency import run_in_threadpool
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 80 * 1024 * 1024:
+                raise HTTPException(413, '存档文件超过 80 MB 限制')
+            raw.extend(chunk)
+        return await run_in_threadpool(
+            interface_archives.import_archive_bundle, store, bytes(raw),
+            preview=preview, allow_mixed=allow_mixed, expected_updated=expected_updated, target_archive_id=target_archive_id or None, name=name or None,
             tag=tag or None, merge_mode=merge_mode,
         )
 
@@ -1392,6 +1449,7 @@ def create_app(data_dir=None, run_jobs=True):
         if any(any(ord(c) < 32 for c in v) for v in secrets.values()):
             raise ValueError('密钥不能包含控制字符')
         skipped_from_archive = []
+        archive_updated = None
         if spec['mode'] == 'consistency':
             opts = spec['options']
             op = opts['operation']
@@ -1407,23 +1465,30 @@ def create_app(data_dir=None, run_jobs=True):
                 skipped_from_archive = rec_plan['skip_ids']
                 spec['case_ids'] = rec_plan['run_ids']
                 spec['protocols'] = rec_plan['run_protocols']
-            elif op == 'record' and opts.get('archive-name'):
-                existing_arc = store.rows('SELECT id, profile FROM interface_archives WHERE name=?', (opts['archive-name'],))
-                if existing_arc and existing_arc[0]['profile'] != opts['profile']:
-                    raise HTTPException(409, f"存档名称「{opts['archive-name']}」已存在于其他厂商套件，请更换名称")
-            if op in {'compare', 'direct'} and opts.get('sync-archive-id'):
-                sync_arc = interface_archives.get_archive(store, opts['sync-archive-id'])
-                if sync_arc['profile'] != opts['profile']:
+            target_id = opts.get('archive-id' if op == 'record' else 'sync-archive-id')
+            target_name = opts.get('archive-name' if op == 'record' else 'sync-archive-name')
+            if target_name and not target_id:
+                interface_archives.ensure_new_name(store, target_name)
+            if target_id:
+                if opts.get('reference') == 'archive:' + target_id:
+                    raise ValueError('平台 B 的结果不能同步到本次参考存档')
+                arc = interface_archives.get_archive(store, target_id)
+                if arc['profile'] != opts['profile']:
                     raise ValueError('同步写入的目标存档与当前厂商套件不一致')
-            elif op in {'compare', 'direct'} and opts.get('sync-archive-name'):
-                existing_sync = store.rows('SELECT id, profile FROM interface_archives WHERE name=?', (opts['sync-archive-name'],))
-                if existing_sync and existing_sync[0]['profile'] != opts['profile']:
-                    raise HTTPException(409, f"同步存档名称「{opts['sync-archive-name']}」已存在于其他厂商套件，请更换名称")
-        reference = interface.reference_snapshot(store, spec, source) if spec['mode'] == 'consistency' else None
+                archive_updated = arc['updated']
+                origin = spec.get('target_b') or dict(model=spec['model'], provider_name=opts.get('provider-name'))
+                binding = {**(target_b or obj), **origin, 'channel': (origin if target_b else opts).get('channel', '')}
+                conflicts = interface_archives.source_differences(arc, binding)
+                if conflicts and opts.get('allow-mixed') != '1':
+                    raise HTTPException(409, '存档来源不一致，请确认后合并：' + '、'.join(conflicts))
+        ref_source = None if data.latest_reference else source
+        reference = interface.reference_snapshot(store, spec, ref_source) if spec['mode'] == 'consistency' else None
         resolved_url = validate_start(spec, obj, secrets, target_b)
         task_id = uuid.uuid4().hex
         payload = {'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
                    'retry_of': retry_of, 'framework_commit': '6e7a150'}
+        if archive_updated:
+            payload['archive_updated'] = archive_updated
         if skipped_from_archive:
             payload['skipped_from_archive'] = skipped_from_archive
         if reference is not None and reference.get('identity'):
@@ -1787,7 +1852,12 @@ def create_app(data_dir=None, run_jobs=True):
     @app.post('/api/baselines/import')
     def import_baseline(data: BaselineImport):
         task = store.task(data.task_id)
-        if task['status'] != 'succeeded':
+        limited = task['status'] in ('partial', 'early_stopped') and task['spec']['mode'] == 'perf'
+        selectable = {f"{r['bucket']}·并发{r['parallel']}" for r in task.get('perf_stages', [])
+                      if r['state'] == 'completed' and r.get('success', 0) > 0}
+        if limited and (not data.stages or not set(data.stages) <= selectable):
+            raise HTTPException(409, '请只勾选已完成且有成功请求的压测阶段')
+        if not limited and task['status'] != 'succeeded':
             raise HTTPException(409, '只能从已成功的任务导入基线')
         folder = store.directory / 'tasks' / data.task_id
         model_name = data.model.strip() or task['spec']['model']
@@ -1817,9 +1887,12 @@ def create_app(data_dir=None, run_jobs=True):
             if (perf.get('Success Requests') or 0) <= 0:
                 continue
             enriched = _enrich_perf_result(p, artifacts_root, perf, task)
-            concurrency = enriched.get('Concurrency', '?')
+            parallel = re.fullmatch(r'parallel_(\d+)_number_\d+', p.parent.name)
+            concurrency = enriched.get('Concurrency') or (int(parallel[1]) if parallel else '?')
             bucket = enriched.get('bucket') or '?'
             scenario = f"{bucket}\u00b7\u5e76\u53d1{concurrency}"
+            if data.stages is not None and scenario not in data.stages:
+                continue
             sp = enriched.get('stream_percentiles') or {}
             for metric in PERF_METRICS:
                 val = enriched.get(metric)

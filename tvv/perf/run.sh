@@ -587,6 +587,12 @@ cmd_bench_all() {
     mkdir -p "$group_dir"
     local group_log="$group_dir/group.log"
 
+    local stages="$group_dir/stages.jsonl"
+    : > "$stages"
+    stage_event() {
+        printf '{"bucket":"%s","parallel":%s,"planned":%s,"state":"%s","code":%s}\n' \
+            "$1" "$2" "$3" "$4" "${5:-null}" >> "$stages"
+    }
     tlog() { echo -e "$*" | tee -a "$group_log"; }
 
     tlog "========================================================="
@@ -606,6 +612,7 @@ cmd_bench_all() {
         idx=$((idx+1))
         local ds="${DATASET_DIR}/perf_zh_${label}.jsonl"
         if [[ ! -f "$ds" ]]; then
+            n_fail=$((n_fail+1))
             tlog "⚠ [$label] 数据集不存在: $ds，跳过"
             continue
         fi
@@ -673,6 +680,14 @@ cmd_bench_all() {
 
         local bucket_stopped=0
         for p in "${cur_conc[@]}"; do
+            local plan_var="N_${label}"
+            local plan_n="${!plan_var:-$(parallel_number "$p")}"
+            if [[ -z "${!plan_var:-}" && "$tpm_budget" -gt 0 && $plan_n -gt $tpm_par ]]; then
+                plan_n=$tpm_par
+            fi
+            stage_event "$label" "$p" "$plan_n" planned
+        done
+        for p in "${cur_conc[@]}"; do
             local n_var="N_${label}"
             local n="${!n_var:-$(parallel_number "$p")}"
             # 仅在启用 TPM 预算时，请求数才按单分钟可发条数收敛（显式 N_<label> 优先）
@@ -695,6 +710,10 @@ cmd_bench_all() {
             # stdbuf 让 evalscope 输出无缓冲，tee 同时写日志和控制台（QCI 可实时看到进度）
             local step_log="$out/run.log"
             [[ -f "$step_log" ]] && step_log="$out/run-p${p}-n${n}.log"
+            local exit_file="$out/exit-$p.txt"
+            stage_event "$label" "$p" "$n" running
+            (
+            set +e
             PYTHONPATH="$EVALSCOPE_PYTHONPATH" line_buffered evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
         --tokenizer-path "$TOKENIZER_LOCAL_PATH" \
@@ -708,8 +727,9 @@ cmd_bench_all() {
         --max-tokens 4096 --multi-turn --max-turns 1 \
         --warmup-num "$wn" \
         --connect-timeout 60 --read-timeout 600 --db-commit-interval 5 \
-        --outputs-dir "$out" --no-timestamp --no-test-connection \
-        2>&1 | tee "$step_log" &
+        --outputs-dir "$out" --no-timestamp --no-test-connection
+            echo "$?" > "$exit_file"
+            ) 2>&1 | tee "$step_log" &
             local pid=$!
             tlog "[bench] PID=$pid  日志: $step_log"
 
@@ -724,7 +744,11 @@ cmd_bench_all() {
                     tlog "⏳ [$label/p=$p] 仍在运行 ... 已等待 ${wait_secs}s (PID=$pid)"
                 fi
             done
-            wait "$tee_pid" 2>/dev/null || true
+            local stage_rc=0
+            wait "$tee_pid" 2>/dev/null || stage_rc=$?
+            if [[ "$stage_rc" -eq 0 ]]; then
+                stage_rc=$(cat "$exit_file" 2>/dev/null || echo 1)
+            fi
             tlog "⏳ [$label/p=$p] 已结束，耗时 ${wait_secs}s"
 
             # 软链必须用相对 group 目录的路径：$out 是 results/perf-xxx，
@@ -739,12 +763,13 @@ cmd_bench_all() {
             # 跑完后精确匹配本并发步的 benchmark_summary.json（防止同分钟碰撞读到上一步结果）
             local summary
             summary=$(find "$out" -maxdepth 4 -path "*/parallel_${p}_number_${n}/benchmark_summary.json" 2>/dev/null | head -1 || true)
-            if [[ -n "$summary" ]]; then
+            if [[ -n "$summary" && "$stage_rc" == 0 ]]; then
                 # 单阶段完成后即刻回写缓存命中率，便于控制台实时展示完整阶段结果
                 python3 scripts/patch_cache_metrics.py --results-dir results --filter "$run_name" --write-back >/dev/null 2>&1 || true
                 local sr
                 sr=$(extract_success_rate "$summary")
                 tlog "✅ [$label/p=$p] done → 成功率=${sr}%"
+                stage_event "$label" "$p" "$n" completed 0
                 n_done=$((n_done+1))
 
                 # 成功率 < 阈值 → 早停该 bucket（纯 awk 浮点比较，不依赖 bc）
@@ -752,10 +777,12 @@ cmd_bench_all() {
                     :  # 阈值为 0，关闭早停
                 elif awk "BEGIN{exit !($sr < $sr_min)}"; then
                     tlog "🛑 [$label/p=$p] 成功率 ${sr}% < ${sr_min}%，停止该 bucket 剩余更高并发，切换下一个 bucket"
+                    stage_event "$label" "$p" "$n" threshold 0
                     bucket_stopped=1; break
                 fi
             else
-                tlog "❌ [$label/p=$p] 未生成 benchmark_summary.json (查看 $step_log)"
+                stage_event "$label" "$p" "$n" failed "$stage_rc"
+                tlog "❌ [$label/p=$p] 引擎退出码 $stage_rc 或未生成 benchmark_summary.json (查看 $step_log)"
                 n_fail=$((n_fail+1)); bucket_stopped=1; break
             fi
         done
@@ -831,6 +858,9 @@ cmd_bench_all() {
     if [[ $n_done -eq 0 ]]; then
         tlog "❌ 所有压测并发点均未产出有效结果（失败 $n_fail 个）"
         return 1
+    fi
+    if [[ $n_fail -gt 0 ]]; then
+        return 2
     fi
 }
 

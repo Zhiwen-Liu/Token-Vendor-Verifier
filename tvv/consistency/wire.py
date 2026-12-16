@@ -722,6 +722,24 @@ def anthropic_fallback_url(address):
     return urlunsplit((u.scheme, u.netloc, alt, u.query, u.fragment))
 
 
+def parse_response(protocol, raw, stream, status):
+    """Use identical parsing for live capture and offline re-evaluation."""
+    if stream:
+        observed = stream_result(protocol, raw)
+    else:
+        try:
+            observed = normalize(protocol, json_value(raw))
+        except ValueError:
+            # Deterministic non-JSON 4xx/501 rejections (e.g. plain-text 404/501) remain comparable.
+            if status is not None and (400 <= status < 500 or status == 501):
+                observed = dict(native={}, text='', calls=[], reasoning_visible=False, reasoning_text='',
+                                finish=None, usage=None, error=raw.strip() or f"HTTP {status}",
+                                content_chunks=0, usage_chunks=0, non_final_chunks=0, non_final_usage_chunks=0, final_usage=False)
+            else:
+                raise
+    return observed
+
+
 async def capture(url, key, protocol, body, timeout, transport=None, *, allow_anthropic_fallback=True):
     headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream' if body.get('stream') is True else 'application/json'}
     if protocol == 'anthropic': headers['anthropic-version'] = '2023-06-01'
@@ -744,19 +762,7 @@ async def capture(url, key, protocol, body, timeout, transport=None, *, allow_an
                             raw.extend(chunk)
                         result['wire_complete'] = True
             result['raw'] = raw.decode('utf-8')
-            if result['stream']:
-                observed = stream_result(protocol, result['raw'])
-            else:
-                try:
-                    observed = normalize(protocol, json_value(result['raw']))
-                except ValueError:
-                    # Deterministic non-JSON 4xx/501 rejections (e.g. plain-text 404/501) remain comparable.
-                    if result['status'] is not None and (400 <= result['status'] < 500 or result['status'] == 501):
-                        observed = dict(native={}, text='', calls=[], reasoning_visible=False, reasoning_text='',
-                                        finish=None, usage=None, error=result['raw'].strip() or f"HTTP {result['status']}",
-                                        content_chunks=0, usage_chunks=0, non_final_chunks=0, non_final_usage_chunks=0, final_usage=False)
-                    else:
-                        raise
+            observed = parse_response(protocol, result['raw'], result['stream'], result['status'])
             result['observed'] = observed
             result['complete'] = not result['stream'] or observed['terminal']
             if not result['complete']:

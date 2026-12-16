@@ -266,6 +266,8 @@ def task_progress(task, folder):
         result.update(stage='等待任务启动', percent=None)
     elif status == 'succeeded':
         result.update(stage='测试完成', percent=100)
+    elif status in ('partial', 'early_stopped'):
+        result.update(stage='部分完成' if status == 'partial' else '已按成功率阈值早停', percent=None)
     elif status in ('failed', 'interrupted'):
         result['stage'] = ('测试失败' if status == 'failed' else '任务已中断') + ' · ' + result['stage']
     result['active'] = status in ('queued', 'running')
@@ -278,3 +280,48 @@ def task_progress(task, folder):
         except (ValueError, TypeError):
             pass
     return result
+
+
+def perf_stages(root):
+    """Read only driver events and the matching stage summaries, never model payloads."""
+    stages = {}
+    stopped = set()
+    for log in root.glob('_group_*/stages.jsonl'):
+        for line in log.read_text().splitlines():
+            try:
+                event = json.loads(line)
+                key = (event['bucket'], event['parallel'])
+                if event['state'] == 'threshold':
+                    stopped.add(event['bucket'])
+                else:
+                    stages[key] = event
+            except (ValueError, KeyError, TypeError):
+                continue
+    for (bucket, parallel), stage in stages.items():
+        if stage['state'] == 'planned':
+            stage['state'] = 'early_stopped' if bucket in stopped else 'not_run'
+            continue
+        suffix = f"parallel_{parallel}_number_{stage['planned']}/benchmark_summary.json"
+        file = next(root.glob(f'perf-{bucket}-*/**/{suffix}'), None)
+        if file:
+            try:
+                doc = json.loads(file.read_text())
+                stage.update(actual=int(doc['Total Requests']), success=int(doc['Success Requests']))
+            except (OSError, ValueError, TypeError, OverflowError, KeyError):
+                pass
+        if stage['state'] == 'completed' and stage.get('actual', 0) < stage['planned']:
+            stage['state'] = 'incomplete'
+        if stage['state'] == 'completed' and bucket in stopped:
+            stage['threshold'] = True
+    return list(stages.values())
+
+
+def perf_outcome(stages, code):
+    completed = [s for s in stages if s['state'] == 'completed']
+    if not completed:
+        return 'failed', '所有并发阶段均未正常完成'
+    if code or any(s['state'] not in ('completed', 'early_stopped') for s in stages):
+        return 'partial', f'仅有 {len(completed)}/{len(stages)} 个阶段完成，请核对阶段清单和日志'
+    if any(s.get('threshold') or s['state'] == 'early_stopped' for s in stages):
+        return 'early_stopped', '触发成功率早停阈值，已保留完成阶段'
+    return 'succeeded', ''

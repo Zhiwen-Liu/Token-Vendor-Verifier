@@ -172,6 +172,7 @@
             </div>
             <p class="th-note" id="interface-archive-a-note">可先在「采集 / 补全存档」中采集一份，或从历史任务一键存入。</p>
           </div>
+          <label id="interface-replay-ref" class="th-check" hidden><input type="checkbox" id="interface-latest">改用当前存档（默认复用原任务参考快照）</label>
           <div id="interface-archive-a-summary" class="th-space"></div>
         </section>
         <section id="interface-target-a-card" class="th-target-card" aria-label="测试对象配置">
@@ -188,9 +189,10 @@
           <label class="th-field" id="th-channel-field">指定渠道（可选）<input type="text" id="th-channel" placeholder="留空不指定；如 12" autocomplete="off"></label>
         </div>
         <div id="interface-sync-b-box" class="th-sync-box" hidden>
-          <label class="th-check"><input type="checkbox" id="interface-sync-b-enabled"><span>测试完成后将本次有效结果顺手写入接口存档</span></label>
+          <label class="th-check"><input type="checkbox" id="interface-sync-b-enabled"><span>测试完成后将平台 B 的有效结果写入接口存档</span></label>
           <div id="interface-sync-b-fields" class="th-fields th-space" hidden>
             <label class="th-field th-wide">写入方式<div class="th-dropdown" id="interface-sync-b-target-wrap"><button type="button" class="th-dropdown-btn" id="interface-sync-b-target-btn">新建接口存档</button><div class="th-dropdown-menu" id="interface-sync-b-target-menu" hidden></div></div><input type="hidden" id="interface-sync-b-target" value="__new__"></label>
+            <label class="th-field" id="interface-sync-mode-field">合并规则<select id="interface-sync-mode"><option value="only_missing">仅补缺失</option><option value="keep_newer">仅更新更旧证据</option><option value="safe_overwrite">覆盖同名有效用例</option></select></label>
             <label class="th-field" id="interface-sync-b-name-field">新存档名称<input id="interface-sync-b-name" type="text" placeholder="如：火山方舟 · GLM-5.4" autocomplete="off"></label>
             <label class="th-field" id="interface-sync-b-tag-field">存档标签<div class="th-dropdown" id="interface-sync-b-tag-wrap"><button type="button" class="th-dropdown-btn" id="interface-sync-b-tag-btn">常用平台</button><div class="th-dropdown-menu" id="interface-sync-b-tag-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="official">官方参考</button><button type="button" class="th-dropdown-item" data-dropdown-value="platform" aria-selected="true">常用平台</button><button type="button" class="th-dropdown-item" data-dropdown-value="snapshot">版本快照</button></div></div><input type="hidden" id="interface-sync-b-tag" value="platform"></label>
           </div>

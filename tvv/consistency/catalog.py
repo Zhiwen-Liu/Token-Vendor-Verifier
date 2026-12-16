@@ -968,7 +968,7 @@ def normalize(data):
     allowed_opts = {
         'operation', 'profile', 'reference', 'timeout', 'provider-name', 'channel',
         'archive-id', 'archive-name', 'archive-tag', 'archive-notes', 'skip-existing',
-        'sync-archive-id', 'sync-archive-name', 'sync-archive-tag',
+        'sync-archive-id', 'sync-archive-name', 'sync-archive-tag', 'allow-mixed', 'sync-mode',
     }
     if set(options) - allowed_opts:
         raise ValueError('包含未支持的接口测试参数')
@@ -997,6 +997,12 @@ def normalize(data):
         raise ValueError('请选择基准接口存档或已采集的参考任务')
     if operation in {'direct', 'offline_compare'}:
         normalized.pop('reference', None)
+    if options.get('allow-mixed') == '1':
+        normalized['allow-mixed'] = '1'
+    if 'sync-mode' in options:
+        if options['sync-mode'] not in ('only_missing', 'safe_overwrite', 'keep_newer'):
+            raise ValueError('同步策略无效')
+        normalized['sync-mode'] = options['sync-mode']
     if operation == 'record':
         arc_id = str(options.get('archive-id') or '').strip()
         arc_name = str(options.get('archive-name') or '').strip()

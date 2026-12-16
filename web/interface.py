@@ -57,30 +57,24 @@ def reference_snapshot(store, spec, source=None):
     reference_id = spec['options']['reference']
     if reference_id.startswith('archive:'):
         archive_id = reference_id.split(':', 1)[1]
-        try:
-            return interface_archives.build_reference_snapshot(store, archive_id, spec)
-        except Exception as exc:
-            # If replaying a comparison whose archive was later deleted, fall back to its pinned snapshot.
-            if source:
-                original = store.task(source)
-                old = original.get('spec', {})
-                if old.get('mode') == 'consistency' and old['options'].get('reference') == reference_id:
-                    file = store.directory / 'tasks' / source / 'artifacts/consistency/reference.json'
-                    if file.is_file():
-                        saved = json.loads(file.read_text())
-                        if saved['spec']['options']['profile'] != spec['options']['profile']:
-                            raise ValueError('参考存档的厂商套件与本次配置不同')
-                        by_id = {c['id']: c for c in saved.get('cases', [])}
-                        selected = []
-                        for item in plan(spec)['cases']:
-                            row = by_id.get(item['id'])
-                            expected_cs = item.get('case_signature') or case_signature(item)
-                            sig_ok = (row.get('case_signature') == expected_cs) if (row and row.get('case_signature')) else (row and row.get('signature') == signature(spec, item))
-                            if not row or not row.get('evidence_complete', row.get('reference_usable')) or not sig_ok or not row.get('evidence'):
-                                raise ValueError('存档快照缺失、不完整或请求条件已变化，请重新采集：' + item['name'])
-                            selected.append(dict(row))
-                        return {**saved, 'cases': selected}
-            raise exc
+        if source:
+            old = store.task(source)['spec']
+            if old.get('options', {}).get('reference') == reference_id:
+                file = store.directory / 'tasks' / source / 'artifacts/consistency/reference.json'
+                if not file.is_file():
+                    raise ValueError('未找到原任务参考快照，请选择按最新基准重测')
+                saved = json.loads(file.read_text())
+                if saved['spec']['options']['profile'] != spec['options']['profile']:
+                    raise ValueError('参考存档的厂商套件与本次配置不同')
+                by_id = {c['id']: c for c in saved.get('cases', [])}
+                selected = []
+                for item in plan(spec)['cases']:
+                    row = by_id.get(item['id'])
+                    if not row:
+                        raise ValueError('原快照缺少用例，请选择按最新基准重测：' + item['name'])
+                    selected.append(interface_archives.checked_case(spec['options']['profile'], item, row))
+                return {**saved, 'cases': selected}
+        return interface_archives.build_reference_snapshot(store, archive_id, spec)
     saved = None
     # Replaying a comparison can reuse its pinned snapshot even if the reference task was deleted.
     if source:
@@ -117,6 +111,6 @@ def reference_snapshot(store, spec, source=None):
             if not path.is_file(): raise ValueError('参考原始证据缺失，请重新采集：' + item['name'])
             row['evidence'] = json.loads(path.read_text()).get('evidence', [])
         if not row['evidence']: raise ValueError('参考原始证据缺失，请重新采集：' + item['name'])
-        selected.append(row)
+        selected.append(interface_archives.rebuild(item, row))
     saved = {**saved, 'cases': selected}
     return saved
