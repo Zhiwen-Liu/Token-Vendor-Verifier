@@ -1,0 +1,405 @@
+{
+  "version": "2026-12-16",
+  "upstream": "2f6f484324af01b4908ab937b9b6d0f245821b2d",
+  "models": [
+    "kimi-k3",
+    "kimi-k3.1-pro",
+    "glm-5.3-flash",
+    "glm-5.3-flashx",
+    "glm-5.3",
+    "glm-5.4",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-flash"
+  ],
+  "rows": [
+    {
+      "dataset_id": "arxivmath",
+      "dataset": "ArXiv-Math",
+      "scores": {
+        "kimi-k3": 41.18,
+        "kimi-k3.1-pro": 50.5,
+        "glm-5.3-flash": 12.12,
+        "glm-5.3-flashx": 29.41,
+        "glm-5.3": 20.59,
+        "glm-5.4": 48.04,
+        "deepseek-v4.1-flash-1017": 36.27,
+        "deepseek-flash": 36.27
+      }
+    },
+    {
+      "dataset_id": "hle",
+      "dataset": "HLE",
+      "scores": {
+        "kimi-k3": 44.0,
+        "kimi-k3.1-pro": 50.0,
+        "glm-5.3-flash": 34.65,
+        "glm-5.3-flashx": 31.49,
+        "glm-5.3": 37.69,
+        "glm-5.4": 43.45,
+        "deepseek-v4.1-flash-1017": 40.15,
+        "deepseek-flash": 40.15
+      }
+    },
+    {
+      "dataset_id": "mmlu_pro",
+      "dataset": "MMLU_Pro",
+      "scores": {
+        "kimi-k3": 89.52,
+        "kimi-k3.1-pro": 90.48,
+        "glm-5.3-flash": 87.4,
+        "glm-5.3-flashx": 87.38,
+        "glm-5.3": 87.78,
+        "glm-5.4": 88.15,
+        "deepseek-v4.1-flash-1017": 88.3,
+        "deepseek-flash": 88.3
+      }
+    },
+    {
+      "dataset_id": "simple_qa",
+      "dataset": "Simple_QA",
+      "scores": {
+        "kimi-k3": 46.1,
+        "kimi-k3.1-pro": 61.0,
+        "glm-5.3-flash": 32.72,
+        "glm-5.3-flashx": 34.66,
+        "glm-5.3": 37.45,
+        "glm-5.4": 34.51,
+        "deepseek-v4.1-flash-1017": 43.69,
+        "deepseek-flash": 43.69
+      }
+    },
+    {
+      "dataset_id": "gpqa_diamond",
+      "dataset": "GPQA-Diamond",
+      "scores": {
+        "kimi-k3": 92.76,
+        "kimi-k3.1-pro": 92.76,
+        "glm-5.3-flash": 89.88,
+        "glm-5.3-flashx": 92.09,
+        "glm-5.3": 91.58,
+        "glm-5.4": 91.41,
+        "deepseek-v4.1-flash-1017": 91.25,
+        "deepseek-flash": 91.25
+      }
+    },
+    {
+      "dataset_id": "longbench_v2",
+      "dataset": "LongBench V2 (Short)",
+      "scores": {
+        "kimi-k3": 72.22,
+        "kimi-k3.1-pro": 73.33,
+        "glm-5.3-flash": 70.0,
+        "glm-5.3-flashx": 69.44,
+        "glm-5.3": 68.33,
+        "glm-5.4": 73.89,
+        "deepseek-v4.1-flash-1017": 70.56,
+        "deepseek-flash": 70.56
+      }
+    },
+    {
+      "dataset_id": "tau2_bench/retail",
+      "dataset": "τ²-Bench · 智慧零售 retail",
+      "scores": {
+        "kimi-k3": 82.22,
+        "kimi-k3.1-pro": 81.23,
+        "glm-5.3-flash": 88.38,
+        "glm-5.3-flashx": 88.77,
+        "glm-5.3": 88.07,
+        "glm-5.4": 82.11,
+        "deepseek-v4.1-flash-1017": 87.02,
+        "deepseek-flash": 87.02
+      }
+    },
+    {
+      "dataset_id": "tau2_bench/telecom",
+      "dataset": "τ²-Bench · 电力技术支持 telecom",
+      "scores": {
+        "kimi-k3": 71.53,
+        "kimi-k3.1-pro": 87.92,
+        "glm-5.3-flash": 94.66,
+        "glm-5.3-flashx": 95.69,
+        "glm-5.3": 93.95,
+        "glm-5.4": 91.2,
+        "deepseek-v4.1-flash-1017": 85.27,
+        "deepseek-flash": 85.27
+      }
+    },
+    {
+      "dataset_id": "tau2_bench/airline",
+      "dataset": "τ²-Bench · 航空客服 airline",
+      "scores": {
+        "kimi-k3": 66.52,
+        "kimi-k3.1-pro": 66.4,
+        "glm-5.3-flash": 68.0,
+        "glm-5.3-flashx": 67.87,
+        "glm-5.3": 69.2,
+        "glm-5.4": 67.2,
+        "deepseek-v4.1-flash-1017": 67.6,
+        "deepseek-flash": 67.6
+      }
+    },
+    {
+      "dataset_id": "tau2_bench",
+      "dataset": "τ²-Bench · OVERALL",
+      "scores": {
+        "kimi-k3": 75.02,
+        "kimi-k3.1-pro": 81.11,
+        "glm-5.3-flash": 86.93,
+        "glm-5.3-flashx": 87.52,
+        "glm-5.3": 86.88,
+        "glm-5.4": 82.94,
+        "deepseek-v4.1-flash-1017": 82.76,
+        "deepseek-flash": 82.76
+      }
+    },
+    {
+      "dataset_id": "live_code_bench",
+      "dataset": "LIVE-CODE-BENCH",
+      "scores": {
+        "kimi-k3": 93.18,
+        "kimi-k3.1-pro": 94.22,
+        "glm-5.3-flash": 89.73,
+        "glm-5.3-flashx": 89.48,
+        "glm-5.3": 90.61,
+        "glm-5.4": 92.32,
+        "deepseek-v4.1-flash-1017": 93.74,
+        "deepseek-flash": 93.74
+      }
+    },
+    {
+      "dataset_id": "swe_bench_verified_mini_agentic",
+      "dataset": "SWE-bench_Verified_Mini_Agentic",
+      "scores": {
+        "kimi-k3.1-pro": 87.5,
+        "glm-5.3-flash": 93.75,
+        "glm-5.3-flashx": 85.71,
+        "glm-5.3": 93.75,
+        "glm-5.4": 87.8,
+        "deepseek-v4.1-flash-1017": 91.67,
+        "deepseek-flash": 91.67
+      }
+    }
+  ],
+  "admission": {
+    "kimi-k3": {
+      "le_128k": [
+        73.1,
+        37.9,
+        3.91,
+        10.81
+      ],
+      "128_200k": [
+        73.0,
+        39.6,
+        5.8,
+        14.94
+      ],
+      "200k_1m": [
+        72.2,
+        39.3,
+        8.01,
+        22.93
+      ]
+    },
+    "kimi-k3.1-pro": {
+      "le_128k": [
+        57.2,
+        29.9,
+        3.32,
+        9.68
+      ],
+      "128_200k": [
+        60.6,
+        32.0,
+        4.21,
+        11.66
+      ],
+      "200k_1m": [
+        62.1,
+        33.1,
+        5.13,
+        15.51
+      ]
+    },
+    "glm-5.3-flashx": {
+      "le_128k": [
+        200.5,
+        129.3,
+        1.73,
+        4.53
+      ],
+      "128_200k": [
+        207.2,
+        129.4,
+        2.27,
+        5.78
+      ],
+      "200k_1m": [
+        204.8,
+        128.3,
+        3.07,
+        8.03
+      ]
+    },
+    "glm-5.3-flash": {
+      "le_128k": [
+        69.8,
+        47.0,
+        1.16,
+        3.14
+      ],
+      "128_200k": [
+        76.6,
+        51.5,
+        1.49,
+        4.44
+      ],
+      "200k_1m": [
+        79.4,
+        52.2,
+        2.0,
+        7.92
+      ]
+    },
+    "glm-5.3": {
+      "le_128k": [
+        104.5,
+        60.5,
+        1.5,
+        4.06
+      ],
+      "128_200k": [
+        109.6,
+        66.2,
+        2.13,
+        5.07
+      ],
+      "200k_1m": [
+        121.8,
+        68.9,
+        3.03,
+        7.64
+      ]
+    },
+    "glm-5.4": {
+      "le_128k": [
+        102.9,
+        66.1,
+        1.73,
+        4.99
+      ],
+      "128_200k": [
+        104.3,
+        69.5,
+        2.36,
+        6.4
+      ],
+      "200k_1m": [
+        105.0,
+        70.3,
+        3.13,
+        9.52
+      ]
+    },
+    "deepseek-v4.1-flash": {
+      "le_128k": [
+        205.0,
+        109.2,
+        1.05,
+        1.54
+      ],
+      "128_200k": [
+        250.2,
+        186.7,
+        1.4,
+        2.96
+      ],
+      "200k_1m": [
+        253.5,
+        188.7,
+        1.78,
+        4.91
+      ]
+    },
+    "deepseek-flash": {
+      "le_128k": [
+        205.0,
+        109.2,
+        1.05,
+        1.54
+      ],
+      "128_200k": [
+        250.2,
+        186.7,
+        1.4,
+        2.96
+      ],
+      "200k_1m": [
+        253.5,
+        188.7,
+        1.78,
+        4.91
+      ]
+    },
+    "hy4-flash": {
+      "le_128k": [
+        199.9,
+        141.3,
+        1.45,
+        3.45
+      ],
+      "128_200k": [
+        229.8,
+        160.8,
+        2.01,
+        4.34
+      ],
+      "200k_1m": [
+        236.8,
+        155.8,
+        3.59,
+        10.73
+      ]
+    },
+    "hy4": {
+      "le_128k": [
+        65.9,
+        48.0,
+        2.48,
+        7.72
+      ],
+      "128_200k": [
+        69.1,
+        50.0,
+        3.6,
+        10.67
+      ],
+      "200k_1m": [
+        69.4,
+        45.5,
+        5.51,
+        14.4
+      ]
+    },
+    "minimax-m4": {
+      "le_128k": [
+        125.2,
+        78.0,
+        1.37,
+        3.19
+      ],
+      "128_200k": [
+        139.4,
+        86.9,
+        1.53,
+        3.66
+      ],
+      "200k_1m": [
+        140.2,
+        89.9,
+        1.97,
+        4.52
+      ]
+    }
+  }
+}

@@ -7,9 +7,6 @@ import gzip
 import io
 from contextlib import nullcontext
 from functools import wraps
-
-from . import archive_versions as versions
-from .evidence import rebuild
 import json
 import os
 from pathlib import Path
@@ -21,6 +18,9 @@ import threading
 import uuid
 
 from fastapi import HTTPException
+
+from . import archive_versions as versions, baselines
+from .evidence import rebuild
 
 from tvv.consistency import VERSION
 from tvv.consistency.catalog import (
@@ -301,6 +301,7 @@ def _summarize_archive(store, row: dict, *, include_case_list: bool = False) -> 
         **row,
         'tag_label': ARCHIVE_TAGS.get(row.get('tag', 'platform'), '常用平台'),
         'profile_name': PROFILES.get(profile, {}).get('name', profile),
+        'mixed': any(source_differences(row, case.get('source') or {}) for case in idx_cases.values()),
         'total_catalog': len(cat_map),
         'valid_count': valid_count,
         'stale_count': stale_count,
@@ -486,11 +487,26 @@ def source_differences(row, meta):
     return changes
 
 
+def _usable_existing(store, archive_id, profile, item, entry):
+    if not _entry_is_complete(entry) or not _entry_sig_matches(entry, profile, item):
+        return False
+    data = _read_json(_case_path(_archive_dir(store, archive_id), item['id']))
+    if not isinstance(data, dict) or data.get('id') != item['id']:
+        return False
+    try:
+        checked_case(profile, item, data)
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return True
+
+
 def checked_case(profile, item, raw):
     if not _entry_sig_matches(raw, profile, item):
         raise ValueError('用例签名缺失或请求规则已变化')
     if not _entry_is_complete(raw):
         raise ValueError('未完整采集')
+    if raw.get('id') != item['id']:
+        raise ValueError('证据与用例 ID 不一致')
     return rebuild(item, raw)
 
 
@@ -535,7 +551,7 @@ def upsert_cases(store, archive_id, cases, *, source_meta=None, merge_mode='only
         except (ValueError, TypeError, OverflowError) as exc:
             reasons.append({'id': cid, 'reason': str(exc)})
             continue
-        if existing and _entry_is_complete(existing) and _entry_sig_matches(existing, profile, item):
+        if existing and _usable_existing(store, archive_id, profile, item, existing):
             previous = _parse_iso(existing.get('captured_at'))
             if merge_mode == 'only_missing' or (merge_mode == 'keep_newer' and previous and previous >= captured):
                 skipped += 1
@@ -545,7 +561,7 @@ def upsert_cases(store, archive_id, cases, *, source_meta=None, merge_mode='only
         if not isinstance(origin, dict) or any(not isinstance(origin.get(k, ''), str) for k in fields):
             raise ValueError('存档来源格式无效')
         source = {k: origin.get(k, meta.get(k, row.get(k, ''))) for k in fields}
-        if idx or new_archive:
+        if idx or new_archive or row.get('model') or row.get('url'):
             conflicts.update(source_differences(row, source))
         planned[cid] = {
             'id': cid, 'name': item['name'], 'purpose': item.get('purpose', ''),
@@ -775,7 +791,6 @@ def sync_from_task_if_configured(store, task: dict, secrets=()) -> dict | None:
     create_tag = 'platform'
     create_notes = ''
     side = 'a'
-    merge_mode = 'safe_overwrite'
 
     if op == 'record':
         target_id = opts.get('archive-id') or None
@@ -783,21 +798,19 @@ def sync_from_task_if_configured(store, task: dict, secrets=()) -> dict | None:
         create_tag = opts.get('archive-tag') or 'platform'
         create_notes = opts.get('archive-notes') or ''
         side = 'a'
-        merge_mode = 'only_missing' if opts.get('skip-existing') == '1' else 'safe_overwrite'
+        merge_mode = 'safe_overwrite' if opts.get('skip-existing') == '0' else 'only_missing'
     elif op in {'compare', 'direct'}:
         target_id = opts.get('sync-archive-id') or None
         create_name = opts.get('sync-archive-name') or None
         create_tag = opts.get('sync-archive-tag') or 'platform'
         side = 'b'
-        merge_mode = 'safe_overwrite'
+        merge_mode = opts.get('sync-mode', 'only_missing')
     else:
         return None
 
     if not target_id and not create_name:
         return None
 
-    if op != 'record':
-        merge_mode = opts.get('sync-mode', 'only_missing')
     return import_from_task(
         store, task['id'], side=side, archive_id=target_id, name=create_name, tag=create_tag,
         notes=create_notes, merge_mode=merge_mode, secrets=secrets,
@@ -829,6 +842,9 @@ def inspect_selection(store, archive_id: str, profile: str, case_ids: list[str])
             continue
         if not _entry_sig_matches(entry, profile, item):
             stale_ids.append(cid)
+            continue
+        if not _usable_existing(store, archive_id, profile, item, entry):
+            incomplete_ids.append(cid)
             continue
         valid_ids.append(cid)
         cap = entry.get('captured_at') or row['updated']
@@ -919,6 +935,7 @@ def build_reference_snapshot(store, archive_id: str, spec: dict) -> dict:
             'source_type': 'archive',
             'archive_id': archive_id,
             'archive_name': row['name'],
+            'mixed': any(source_differences(row, case.get('source') or {}) for case in selected_cases),
             'archive_tag': row['tag'],
             'archive_tag_label': ARCHIVE_TAGS.get(row['tag'], '常用平台'),
             'model': row['model'],
@@ -1216,13 +1233,14 @@ def run_offline_compare(store, *, source_a: dict, source_b: dict, case_ids: list
         encoding='utf-8',
     )
 
+    provenance = baselines.provenance(spec)
     payload = {
         'spec': spec,
         'object': {'id': '', 'name': ident_a.get('name', '存档 A'), 'url': ident_a.get('url', '')},
         'target_b': {'id': '', 'name': ident_b.get('name', '存档 B'), 'url': ident_b.get('url', '')},
         'replay_of': None,
         'retry_of': None,
-        'framework_commit': 'tvv-interface/' + VERSION,
+        'framework_commit': provenance['commit'], 'provenance': provenance,
     }
     store.execute(
         'INSERT INTO tasks(id,payload,secrets,status,created,started,finished,error,exit_code) VALUES(?,?,?,?,?,?,?,?,?)',

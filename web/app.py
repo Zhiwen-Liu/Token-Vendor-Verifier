@@ -34,7 +34,7 @@ from . import connectivity, engine, interface, interface_archives
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
-from . import archive_versions, __version__
+from . import archive_versions, baselines, __version__
 
 
 PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)',
@@ -89,6 +89,9 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
     bucket = _perf_bucket(summary_path, root, task)
     if bucket:
         item['bucket'] = bucket
+    match = re.fullmatch(r'parallel_(\d+)_number_\d+', summary_path.parent.name)
+    if match and not item.get('Concurrency'):
+        item['Concurrency'] = int(match[1])
 
     stats = None
     stats_path = summary_path.parent / 'benchmark_stream_stats.json'
@@ -146,7 +149,12 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
         success_rate = None
     success_pass = True if success_rate is None else (success_rate + 1e-12 >= 1.0)
 
-    base = sla_eval.admission_baseline(adm_model, bucket) if (adm_model and bucket) else None
+    reference = task.get('perf_reference')
+    if reference is not None:
+        base = baselines.admission(reference, item)
+        ratio_min = reference['ratio']
+    else:
+        base = sla_eval.admission_baseline(adm_model, bucket) if (adm_model and bucket) else None
     if base is None:
         item['admission'] = {
             'matched': False,
@@ -252,6 +260,7 @@ def _load_perf_results(folder: Path, task: dict) -> list[dict]:
 
     opts = task.get('spec', {}).get('options', {})
     adm_sig = (
+        baselines.digest(task['perf_reference']) if 'perf_reference' in task else None,
         (opts.get('admission-model') or task.get('spec', {}).get('model') or '').strip(),
         str(opts.get('admission-ratio') or ''),
         (opts.get('bucket') or '').strip().lower(),
@@ -333,6 +342,8 @@ class TaskInput(BaseModel):
     judge_api_key: str | None = Field(default=None, max_length=8192)
     target_b: ComparisonTargetInput | None = None
     latest_reference: bool = False
+    baseline: str = Field(default='', max_length=100)
+    baseline_model: str = Field(default='', max_length=200)
 
 
 class ConnectionCheckInput(BaseModel):
@@ -391,7 +402,15 @@ class PerfBaselineEntry(BaseModel):
     value: float = Field(allow_inf_nan=False)
 
 
+class OfficialCopy(BaseModel):
+    mode: Literal['eval', 'perf']
+    version: str
+    model: str
+    name: str = Field(min_length=1, max_length=200)
+
+
 class BaselineImport(BaseModel):
+    kind: Literal['official_test', 'vendor_test'] = 'vendor_test'
     stages: list[str] | None = None
     model_config = ConfigDict(extra='forbid')
     task_id: str = Field(min_length=1)
@@ -553,8 +572,6 @@ class Store:
         perf_data = json.dumps([dict(r) for r in self.db.execute('SELECT * FROM perf_baselines')])
         self.db.execute('INSERT INTO baseline_snapshots(created_at,label,eval_data,perf_data) VALUES(?,?,?,?)',
                         (now(), label, eval_data, perf_data))
-        self.db.execute('DELETE FROM baseline_snapshots WHERE id NOT IN '
-                        '(SELECT id FROM baseline_snapshots ORDER BY id DESC LIMIT 200)')
 
     @contextmanager
     def baseline_change(self, label):
@@ -603,8 +620,6 @@ class Store:
             for r in json.loads(snap['perf_data']):
                 self.db.execute('INSERT INTO perf_baselines VALUES(?,?,?,?,?,?)',
                                 (r['model'], r['scenario'], r['metric'], r['value'], r['source'], r['updated']))
-            self.db.execute('DELETE FROM baseline_snapshots WHERE id NOT IN '
-                            '(SELECT id FROM baseline_snapshots ORDER BY id DESC LIMIT 200)')
             return snap
 
 
@@ -1024,7 +1039,7 @@ def create_app(data_dir=None, run_jobs=True):
     @app.get('/api/meta')
     def meta():
         datasets, excluded = engine.registry()
-        return {'version': __version__, 'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': '6e7a150', 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
+        return {'version': __version__, 'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': baselines.git_revision(), 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
 
     @app.get('/api/interface/catalog')
     def interface_catalog():
@@ -1052,7 +1067,7 @@ def create_app(data_dir=None, run_jobs=True):
             try:
                 snapshot = interface.reference_snapshot(store, spec, data.replay_id)
                 result['reference'] = snapshot['identity']
-                result['pinned'] = True
+                result['pinned'] = store.task(data.replay_id)['spec']['options'].get('reference') == ref_val
             except (ValueError, HTTPException) as exc:
                 result['reference_error'] = getattr(exc, 'detail', str(exc))
         elif op == 'compare' and ref_val.startswith('archive:'):
@@ -1075,7 +1090,7 @@ def create_app(data_dir=None, run_jobs=True):
                 result['reference_error'] = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
         elif op == 'compare':
             try:
-                snapshot = interface.reference_snapshot(store, spec, data.replay_id)
+                snapshot = interface.reference_snapshot(store, spec, None if data.latest_reference else data.replay_id)
                 result['reference'] = snapshot.get('identity') if snapshot else None
             except (ValueError, HTTPException) as exc:
                 result['reference_error'] = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
@@ -1483,10 +1498,25 @@ def create_app(data_dir=None, run_jobs=True):
                     raise HTTPException(409, '存档来源不一致，请确认后合并：' + '、'.join(conflicts))
         ref_source = None if data.latest_reference else source
         reference = interface.reference_snapshot(store, spec, ref_source) if spec['mode'] == 'consistency' else None
+        baseline = None
+        if spec['mode'] != 'consistency':
+            if source and not data.latest_reference and not data.baseline:
+                prior = store.task(source)
+                if prior['spec']['mode'] != spec['mode']:
+                    raise ValueError('不能跨模块复用基线快照')
+                baseline = baselines.frozen(store, prior)
+                if baseline is None and not retry_of:
+                    raise ValueError('原任务未记录基线，请选择当前或指定版本重测')
+            if baseline is None:
+                baseline = baselines.select(store, spec, data.baseline or ('latest' if data.latest_reference else ''),
+                                            data.baseline_model, _load_perf_results)
         resolved_url = validate_start(spec, obj, secrets, target_b)
         task_id = uuid.uuid4().hex
+        provenance = baselines.provenance(spec)
         payload = {'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
-                   'retry_of': retry_of, 'framework_commit': '6e7a150'}
+                   'retry_of': retry_of, 'framework_commit': provenance['commit'], 'provenance': provenance}
+        if baseline is not None:
+            baselines.save_snapshot(store.directory / 'tasks' / task_id, payload, baseline)
         if archive_updated:
             payload['archive_updated'] = archive_updated
         if skipped_from_archive:
@@ -1497,8 +1527,6 @@ def create_app(data_dir=None, run_jobs=True):
             payload['resolved_url'] = resolved_url
         if target_b is not None:
             payload['target_b'] = target_b
-        if spec['mode'] == 'consistency':
-            payload['framework_commit'] = 'tvv-interface/' + spec['rules_version']
         if reference is not None:
             folder = store.directory / 'tasks' / task_id
             folder.mkdir(parents=True, exist_ok=True)
@@ -1622,6 +1650,32 @@ def create_app(data_dir=None, run_jobs=True):
         store.task(task_id)
         return store.directory / 'tasks' / task_id
 
+    def apply_reference(task, latest=False, *, allow_missing=False):
+        spec = task['spec']
+        if spec['mode'] == 'consistency':
+            return
+        if latest:
+            ref = baselines.select(store, spec, 'latest', '', _load_perf_results)
+            task['baseline_label'] = '离线重算 · ' + ref['label']
+        else:
+            try:
+                ref = baselines.frozen(store, task)
+            except ValueError:
+                if not allow_missing:
+                    raise
+                ref = {'rows': [], 'perf': {}, 'bands': {}, 'ratio': 0.6, 'label':'快照损坏或缺失 · 暂停比较，请按最新基线离线重算'}
+            task['baseline_label'] = ref['label'] if ref else '历史基线未知 · 仅展示当前参考值'
+        if spec['mode'] == 'eval':
+            task['baseline_rows'] = ref['rows'] if ref else baseline_lookup()['rows']
+        elif ref:
+            task['perf_reference'] = ref
+
+    @app.get('/api/tasks/{task_id}/baseline')
+    def task_baseline(task_id: str):
+        task = store.task(task_id)
+        return {'reference': baselines.frozen(store, task), 'provenance': task.get('provenance'),
+                'config': task['spec']}
+
     @app.get('/api/tasks/{task_id}')
     def task_detail(task_id: str):
         task = store.task(task_id)
@@ -1638,7 +1692,10 @@ def create_app(data_dir=None, run_jobs=True):
                 summaries.extend(json.loads(p.read_text(), parse_constant=lambda _: None).get('results', []))
             except (ValueError, OSError):
                 continue
+        apply_reference(task, allow_missing=True)
         task['eval_results'] = summaries
+        if task['spec']['mode'] == 'perf' and task['status'] == 'running':
+            task['perf_stages'] = perf_stages(folder / 'work/perf/results')
         task['perf_results'] = _load_perf_results(folder, task)
         if task['spec']['mode'] == 'consistency':
             task['interface_results'] = interface.summary(store, task_id)
@@ -1688,18 +1745,23 @@ def create_app(data_dir=None, run_jobs=True):
         return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
 
     @app.get('/api/tasks/{task_id}/report')
-    def task_report_endpoint(task_id: str, download: int = 0):
+    def task_report_endpoint(task_id: str, download: int = 0, latest: bool = False):
         task = store.task(task_id)
         mode = task['spec']['mode']
         if mode == 'consistency':
             return interface_report(task_id, download=download)
         from urllib.parse import quote
         from . import task_report as tr
+        apply_reference(task, latest)
         folder = task_folder(task_id)
         root = folder / 'artifacts'
         model_tag = re.sub(r'[^0-9A-Za-z._-]+', '-', str(task.get('spec', {}).get('model') or 'report')).strip('-') or 'report'
         if mode == 'perf':
-            native_html = None if task.get('status') in ('queued', 'running') else tr.find_native_perf_html(root)
+            # Original engine dashboards use their built-in threshold table only.
+            # Keep them downloadable as artifacts even when the selected reference differs.
+            native_html = None
+            if not latest and not task.get('baseline_ref') and task['status'] not in ('queued', 'running'):
+                native_html = tr.find_native_perf_html(root)
             if native_html is not None:
                 html_text = native_html.read_text(encoding='utf-8', errors='replace')
             else:
@@ -1718,7 +1780,7 @@ def create_app(data_dir=None, run_jobs=True):
                     continue
             if not summaries:
                 raise HTTPException(404, '尚无精度评测结果，无法导出报告')
-            bl_rows = baseline_lookup()['rows']
+            bl_rows = task['baseline_rows']
             html_text = tr.render_eval_report(task, summaries, bl_rows)
             ascii_name = f'eval-report-{model_tag}-{task_id[:8]}.html'
             utf8_name = quote(f'精度评测报告_{model_tag}_{task_id[:8]}.html')
@@ -1817,6 +1879,14 @@ def create_app(data_dir=None, run_jobs=True):
                 return {'continued': True}
             raise HTTPException(409, '未能恢复任务')
 
+    @app.get('/api/official-baselines')
+    def official_baselines():
+        return dict(latest=baselines.LATEST, versions=list(baselines.RELEASES.values()), bands=baselines.BANDS)
+
+    @app.post('/api/official-baselines/copy', status_code=201)
+    def copy_official(data: OfficialCopy):
+        return baselines.copy_to_custom(store, **data.model_dump())
+
     @app.get('/api/baselines')
     def list_baselines():
         rows = store.rows('SELECT model,dataset,score,source,updated FROM baselines ORDER BY dataset,model')
@@ -1862,7 +1932,7 @@ def create_app(data_dir=None, run_jobs=True):
         folder = store.directory / 'tasks' / data.task_id
         model_name = data.model.strip() or task['spec']['model']
         now = datetime.now(timezone.utc).isoformat()
-        source = f'task:{data.task_id}'
+        source = f'{data.kind}:{data.task_id}'
         eval_entries = []
         for p in (folder / 'artifacts').glob('**/all_eval_summary.json'):
             try:
@@ -1909,6 +1979,12 @@ def create_app(data_dir=None, run_jobs=True):
         if not eval_entries and not perf_entries:
             raise HTTPException(409, '该任务无可导入的结果')
         with store.baseline_change(f'任务导入: {data.task_id[:8]}') as db:
+            # User-entered values and different measurement sources never replace each other by accident.
+            table = 'baselines' if eval_entries else 'perf_baselines'
+            prior = db.execute(f'SELECT DISTINCT source FROM {table} WHERE model=? COLLATE NOCASE',
+                               (model_name,)).fetchall()
+            if any(r['source'].split(':')[0] != data.kind for r in prior):
+                raise HTTPException(409, '同名模型已有其他来源的数据，请使用不同的自定义模型名称')
             db.executemany('INSERT OR REPLACE INTO baselines VALUES(?,?,?,?,?)', eval_entries)
             db.executemany('INSERT OR REPLACE INTO perf_baselines VALUES(?,?,?,?,?,?)', perf_entries)
         return {'imported': len(eval_entries), 'perf_imported': len(perf_entries), 'model': model_name}

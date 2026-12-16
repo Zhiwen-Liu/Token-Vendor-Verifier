@@ -476,7 +476,7 @@ def evaluate(protocol, item, evidence):
         status = ev['status']
         check(prefix + 'http', 'HTTP 状态', '记录实际状态，对照两侧响应', status, status is not None)
         # HTTP 501 (Not Implemented) is a deterministic feature-rejection response, not a transient outage.
-        if status in (401, 403, 429) or status is None or (status >= 500 and status != 501):
+        if status in (401, 403, 408, 429) or status is None or (status >= 500 and status != 501):
             return dict(checks=checks, facts=facts, verdict='unknown', reference_usable=False, reason='鉴权、限流或服务异常，不能作为有效参考')
         if not ev['complete']:
             check(prefix + 'complete', '响应完整且可解析', True, ev.get('error') or False, False)
@@ -1040,7 +1040,7 @@ def compare(result, reference):
         if reference.get('case_signature') and result.get('case_signature'):
             sig_ok = reference['case_signature'] == result['case_signature']
         else:
-            sig_ok = reference.get('signature') == result.get('signature')
+            sig_ok = bool(reference.get('signature')) and reference['signature'] == result.get('signature')
     if not reference or not sig_ok:
         return conclusion('inconclusive', '缺少相同请求条件及规则版本的 A 平台基准')
     if not reference.get('evidence_complete', reference.get('reference_usable')) or not result.get('evidence_complete', result.get('reference_usable')):

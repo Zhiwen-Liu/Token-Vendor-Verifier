@@ -424,6 +424,11 @@ cmd_check() {
     esac
 }
 
+stage_event() {
+    printf '{"bucket":"%s","parallel":%s,"planned":%s,"state":"%s","code":%s}\n' \
+        "$1" "$2" "$3" "$4" "${5:-null}" >> "$stages"
+}
+
 cmd_bench() {
     local bucket="${1:-}"
     [[ -z "$bucket" ]] && { echo "用法: bash run.sh bench <bucket> [number] [parallel]"; exit 1; }
@@ -453,6 +458,11 @@ cmd_bench() {
     echo "        out=$out"
     echo ""
 
+    local stages="$out/stages.jsonl"
+    : > "$stages"
+    stage_event "$bucket" "$p" "$n" running
+    local rc=0
+    set -o pipefail
     PYTHONPATH="$EVALSCOPE_PYTHONPATH" evalscope perf \
         --model "$MODEL_NAME" --api "$PROTOCOL" \
         --tokenizer-path "$TOKENIZER_LOCAL_PATH" \
@@ -467,7 +477,12 @@ cmd_bench() {
         --warmup-num "$wn" \
         --connect-timeout 60 --read-timeout 600 --db-commit-interval 5 \
         --outputs-dir "$out" --no-timestamp --no-test-connection \
-        2>&1 | tee "$out/run.log"
+        2>&1 | tee "$out/run.log" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        stage_event "$bucket" "$p" "$n" failed "$rc"
+        return "$rc"
+    fi
+    stage_event "$bucket" "$p" "$n" completed 0
 
     echo ""
     echo "[done] 结果目录: $KIT_DIR/$out"
@@ -589,10 +604,6 @@ cmd_bench_all() {
 
     local stages="$group_dir/stages.jsonl"
     : > "$stages"
-    stage_event() {
-        printf '{"bucket":"%s","parallel":%s,"planned":%s,"state":"%s","code":%s}\n' \
-            "$1" "$2" "$3" "$4" "${5:-null}" >> "$stages"
-    }
     tlog() { echo -e "$*" | tee -a "$group_log"; }
 
     tlog "========================================================="

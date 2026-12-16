@@ -263,6 +263,13 @@
         <p class="th-notice" id="interface-plan" role="status">请选择测试用例。</p>
         <div class="th-save-row"><button type="button" class="th-link-button" id="interface-check">检查运行环境</button><span class="th-small" id="interface-ready" role="status">复用网页运行环境；内置厂商套件无需下载数据集或 Tokenizer。</span></div>
       </section>
+      <section class="th-panel" id="reference-controls" hidden>
+        <div class="th-fields">
+          <label class="th-field">参考基线<select id="reference-picker"><option value="latest">最新官方基线</option></select></label>
+          <label class="th-field" hidden>自定义模型<select id="reference-custom"></select></label>
+        </div>
+        <p class="th-note" id="reference-hint"></p>
+      </section>
       <section class="th-panel" id="th-eval-panel" aria-labelledby="th-eval-heading">
         <h3 id="th-eval-heading">评测数据集</h3>
         <label class="th-check"><input type="checkbox" id="th-all-datasets" data-native="--datasets all"><span>使用框架的 all 范围</span></label>
@@ -420,7 +427,21 @@
     </span>
   </div>
   <div id="web-bl-snapshots-panel" hidden style="margin-bottom:14px"></div>
+  <section class="th-panel" id="official-view" hidden>
+    <h3>官方基线 · 只读</h3>
+    <div class="th-fields th-space">
+      <label class="th-field">上游版本<select id="official-version"></select></label>
+      <label class="th-check"><input type="checkbox" id="official-diff"><span id="official-diff-label"></span></label>
+    </div>
+    <p class="th-note" id="official-note"></p>
+    <div class="th-table-wrap" id="official-values" style="max-height:42vh;overflow:auto"></div>
+    <div class="th-fields th-space">
+      <label class="th-field">复制模型<select id="official-model"></select></label>
+      <button type="button" class="th-link-button" id="official-copy">复制到自定义基线</button>
+    </div>
+  </section>
   <div id="web-bl-eval-panel">
+    <h3>自定义效果基线</h3>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
       <button type="button" class="th-link-button" id="web-bl-add">录入基线</button>
     </div>
@@ -428,6 +449,7 @@
     <div id="web-bl-cards"></div>
   </div>
   <div id="web-bl-perf-panel" hidden>
+    <h3>自定义性能基线</h3>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
       <button type="button" class="th-link-button" id="web-perf-bl-add">录入性能基线</button>
     </div>
@@ -446,7 +468,17 @@
   </div>
 </div>
 
+      <dialog id="reference-import" style="max-width:min(480px,90vw);border:1px solid var(--th-line);border-radius:14px;background:var(--th-panel);color:var(--th-text)">
+        <form method="dialog">
+          <h3>导入自定义基线</h3>
+          <label class="th-field th-space">来源<select id="reference-kind"><option value="vendor_test">供应商实测</option><option value="official_test">自测官方</option></select></label>
+          <label class="th-field th-space">模型名称<input id="reference-name" maxlength="200" required></label>
+          <p class="th-note">同一来源的同名指标会更新，其他来源请另取名称，写入前自动创建快照。保留两份数据可使用新名称。</p>
+          <button type="submit" class="th-link-button" value="cancel" formnovalidate>取消</button>
+          <button type="submit" class="th-save-button" value="save">确认导入</button>
+        </form>
+      </dialog>
     </main>
   </div>
 </div>
-<script src="/interface.js" defer></script><script src="/app.js" defer></script></body></html>
+<script src="/interface.js" defer></script><script src="/baselines.js" defer></script><script src="/app.js" defer></script></body></html>

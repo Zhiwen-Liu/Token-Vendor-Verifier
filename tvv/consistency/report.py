@@ -654,6 +654,11 @@ def render(directory, task):
         for note in c.get('notes',[]): parts.append('<p class="scope">'+esc(note)+'</p>')
         expected=expectation(a,b)
         if expected and not paired: parts.append('<p class="expected"><strong>关键预期</strong> '+esc(expected)+'</p>')
+        for side, case in (('A', a), ('B', b)):
+            origin = case.get('source') or {}
+            details = ' · '.join(str(origin[k]) for k in ('provider_name','model','channel','url','task_id') if origin.get(k))
+            if details:
+                parts.append('<p class="scope">' + side + ' 原始来源 · ' + esc(details) + '</p>')
         parts.append('</div><div class="side-results">')
         for side,label,letter in [(a,'平台 A','a')]+([(b,'平台 B','b')] if paired else []):
             parts.append('<section class="side-result"><div class="side-result-heading"><span class="letter '+letter+'">'+letter.upper()+'</span><strong>'+label+' 实际结果</strong>'+('' if paired else badge(side.get('verdict','unknown')))+'</div><p>'+esc(observation(side))+'</p>')

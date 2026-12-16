@@ -286,13 +286,15 @@ def perf_stages(root):
     """Read only driver events and the matching stage summaries, never model payloads."""
     stages = {}
     stopped = set()
-    for log in root.glob('_group_*/stages.jsonl'):
+    for log in [*root.glob('_group_*/stages.jsonl'), *root.glob('perf-*/stages.jsonl')]:
         for line in log.read_text().splitlines():
             try:
                 event = json.loads(line)
                 key = (event['bucket'], event['parallel'])
                 if event['state'] == 'threshold':
                     stopped.add(event['bucket'])
+                    if key in stages:
+                        stages[key]['threshold'] = True
                 else:
                     stages[key] = event
             except (ValueError, KeyError, TypeError):
@@ -311,8 +313,6 @@ def perf_stages(root):
                 pass
         if stage['state'] == 'completed' and stage.get('actual', 0) < stage['planned']:
             stage['state'] = 'incomplete'
-        if stage['state'] == 'completed' and bucket in stopped:
-            stage['threshold'] = True
     return list(stages.values())
 
 

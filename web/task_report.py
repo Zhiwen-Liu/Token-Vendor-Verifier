@@ -140,6 +140,8 @@ def _config_section(task: dict) -> str:
         ('模型名称', spec.get('model') or '—'),
         ('接口协议', spec.get('protocol') or 'openai'),
         ('框架版本', task.get('framework_commit') or '—'),
+        ('EvalScope', (task.get('provenance') or {}).get('evalscope') or '未知'),
+        ('参考基线', task.get('baseline_label') or '未知'),
     ]
     if task.get('finished'):
         items.append(('完成时间', _fmt_time(task.get('finished'))))
@@ -291,7 +293,7 @@ def render_eval_report(task: dict, eval_results: list[dict], baseline_rows: list
         f'<div class="table-wrap"><table><thead><tr>'
         f'<th>数据集</th><th>实测得分</th><th>同名模型基线（差值）</th><th>参考基线范围</th><th>样本数</th><th>跳过</th><th>状态</th>'
         f'</tr></thead><tbody>{"".join(rows_html)}</tbody></table></div>'
-        f'<p class="muted" style="margin:10px 0 0;font-size:12px">注：基线来自导出时基线管理数据库快照，各模型精度存在 ±2–4 分正常波动。</p>'
+        f'<p class="muted" style="margin:10px 0 0;font-size:12px">本次参考 · {_esc(task.get("baseline_label") or "历史基线未知")}。差值按实测分数减去参考分数计算。</p>'
         f'</section>'
         f'{_config_section(task)}'
         f'<footer>由 Token-Vendor-Verifier 生成 · 离线自包含 HTML 报告，可在任意浏览器直接打开查看。</footer>'
@@ -318,8 +320,14 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
     adm_pending = sum(1 for a in adm_checked if a.get('pass') is None)
     all_success = total_reqs > 0 and ok_reqs == total_reqs
 
-    if adm_failed > 0 or not all_success:
+    incomplete = {'partial': '部分完成', 'early_stopped': '成功率阈值早停', 'failed': '执行失败',
+                  'interrupted': '已中断', 'running': '执行中', 'queued': '尚未开始'}
+    if task.get('status') in incomplete:
+        pill_cls, pill_txt = 'warn', incomplete[task['status']] + ' · 仅展示已获取的结果'
+    elif adm_failed > 0 or not all_success:
         pill_cls, pill_txt = 'fail', f'未完全达标（成功率 {overall_sr:.1f}%）'
+    elif adm_checked and len(adm_checked) < total_runs:
+        pill_cls, pill_txt = 'warn', '部分阶段缺少匹配参考值'
     elif adm_checked and adm_pending > 0:
         pill_cls, pill_txt = 'warn', f'待核对分位（已达标 {adm_passed}/{len(adm_checked)} 项）'
     elif adm_checked:
@@ -406,13 +414,21 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
     kpis = [
         ('压测档位/并发点', f'{total_runs} 组', '已采集完整摘要', 'accent'),
         ('总体成功率', f'{overall_sr:.2f}%', f'{ok_reqs:,} / {total_reqs:,} 请求成功', 'ok' if all_success else 'bad'),
-        ('原厂准入对照', f'{adm_passed} / {len(adm_checked)}' if adm_checked else '未命中', '命中准入表的达标组数' if adm_checked else '模型未在内置 7 款准入表内', 'ok' if adm_checked and adm_failed == 0 and adm_pending == 0 else ('bad' if adm_failed else '')),
+        ('准入对照', f'{adm_passed} / {len(adm_checked)}' if adm_checked else '未命中', '命中准入表的达标组数' if adm_checked else '未选择基线或缺少匹配参考值', 'ok' if adm_checked and adm_failed == 0 and adm_pending == 0 else ('bad' if adm_failed else '')),
     ]
     kpi_html = ''.join(
         f'<div class="kpi {cls}"><div class="lbl">{_esc(lbl)}</div><div class="val">{_esc(val)}</div><div class="sub">{_esc(sub)}</div></div>'
         for lbl, val, sub, cls in kpis
     )
 
+    stage_labels = {'completed':'完成','early_stopped':'早停未运行','not_run':'未运行',
+                    'failed':'失败','running':'未结束','incomplete':'请求不足'}
+    stage_info = ''.join(
+        f'<li>{_esc(s["bucket"])} · 并发 {_esc(s["parallel"])} · {_esc(stage_labels.get(s["state"], s["state"]))}'
+        f' · 计划 {_esc(s["planned"])} / 实际 {_esc(s.get("actual", "—"))} / 成功 {_esc(s.get("success", "—"))}</li>'
+        for s in task.get('perf_stages', []))
+    if stage_info:
+        stage_info = '<section class="card"><h3>压测阶段</h3><ul>' + stage_info + '</ul></section>'
     doc_title = f'性能测试报告_{model}_{tid_short}'.replace('/', '-')
     return (
         f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
@@ -429,7 +445,7 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
         f'<div><span>接口地址</span><code>{_esc(obj.get("url") or "—")}</code></div>'
         f'</div>'
         f'<div class="kpi-grid">{kpi_html}</div>'
-        f'</header>'
+        f'</header>{stage_info}'
         f'<section class="card"><h2>并发梯度汇总</h2>'
         f'<div class="table-wrap"><table><thead><tr>'
         f'<th>档位</th><th>并发</th><th>成功率</th><th>TTFT</th><th>TPOT</th><th>输出吞吐</th>'

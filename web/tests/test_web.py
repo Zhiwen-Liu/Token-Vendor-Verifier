@@ -234,7 +234,8 @@ def test_upstream_perf_admission_options_and_baselines_api(client, tmp_path):
     adm = resp.json()['admission_table']
     assert adm['default_ratio'] == 0.6
     model_names = [m['model'] for m in adm['models']]
-    assert 'glm-5.4' in model_names and 'deepseek-v4.1-flash' in model_names and len(model_names) == 7
+    assert 'glm-5.4' in model_names and 'deepseek-v4.1-flash' in model_names and len(model_names) == 11
+    assert {'deepseek-flash','hy4-flash','hy4','minimax-m4'} <= set(model_names)
 
     eval_bl = c.get('/api/baselines').json()
     assert 'glm-5.4' in eval_bl['models']
@@ -271,9 +272,9 @@ conn.execute(
     'time_per_output_token REAL, prompt_tokens INTEGER, completion_tokens INTEGER, '
     'start_time REAL, completed_time REAL, inter_token_latencies TEXT)'
 )
-# glm-5.4 le_128k baseline: tps_p50=94.7, tps_p5=59.4, ttft_p50=2.34s, ttft_p95=5.99s
-# With 500 completion tokens in (latency - ttft) = 5.0s => 100.0 t/s (> 94.7*0.65)
-# TTFT = 1.5s..2.0s => well under 2.34/0.65 and 5.99/0.65
+# glm-5.4 le_128k baseline: tps_p50=102.9, tps_p5=66.1, ttft_p50=1.73s, ttft_p95=4.99s
+# With 500 completion tokens in (latency - ttft) = 5.0s => 100.0 t/s (> 102.9*0.65)
+# TTFT = 1.5s..2.0s => well under 1.73/0.65 and 4.99/0.65
 rows = [
     (1, 6.5, 1.5, 0.01, 32000, 500, 0.0, 6.5, '[]'),
     (1, 6.6, 1.6, 0.01, 32000, 500, 0.1, 6.7, '[]'),

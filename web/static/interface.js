@@ -41,7 +41,7 @@ window.TVVInterface = function({
   let op = 'direct', ids = [], lastCatalogKey = '', targetId = '', targetKey = '';
   let archiveAVal = '', archiveBVal = '', recordArchiveVal = '__new__', syncArchiveVal = '__new__';
   let dropdownSig = '', previewKey = '', timer = null, generation = 0;
-  let lastPlan = null, pendingImportFile = null;
+  let lastPlan = null, pendingImportFile = null, replayReference = null;
   let taskSaveOpenFor = '';
 
   function defaultProfile() { return meta?.default_profile || Object.keys(meta?.profiles || {})[0] || 'zhipu'; }
@@ -84,7 +84,11 @@ window.TVVInterface = function({
   }
 
   function activeReferenceArchive() {
-    if (op === 'compare') return findArchive(archiveAVal);
+    if (op === 'compare') {
+      if (replayReference && replayReference.taskId === replay() && replayReference.id === archiveAVal && !q('#interface-latest').checked)
+        return replayReference;
+      return findArchive(archiveAVal);
+    }
     if (op === 'record' && recordArchiveVal && recordArchiveVal !== '__new__') return findArchive(recordArchiveVal);
     if (op === 'offline_compare') {
       const sa = parseOfflineSource(archiveAVal);
@@ -129,7 +133,8 @@ window.TVVInterface = function({
       ...(ch ? {channel: ch} : {}),
     };
     if (op === 'compare' || op === 'direct') {
-      if (op === 'compare') opts.reference = archiveAVal ? ('archive:' + archiveAVal) : '';
+      if (op === 'compare') opts.reference = archiveAVal
+        ? (replayReference?.id === archiveAVal && replayReference.taskId === replay() ? replayReference.reference : 'archive:' + archiveAVal) : '';
       if (q('#interface-sync-b-enabled')?.checked) {
         if (syncArchiveVal && syncArchiveVal !== '__new__') {
           opts['sync-archive-id'] = syncArchiveVal;
@@ -187,6 +192,7 @@ window.TVVInterface = function({
       return '<span class="th-arc-proto-pill">' + esc(meta.protocols[p]) + ' <strong>' + cov.valid + '/' + cov.total + '</strong></span>';
     }).join('');
     const warnParts = [];
+    if (arc.mixed) warnParts.push('<span class="th-arc-badge is-warn">混合来源</span>');
     if (arc.stale_count) warnParts.push('<span class="th-arc-badge is-warn">规则变更 ' + arc.stale_count + ' 项</span>');
     if (arc.expired_count) warnParts.push('<span class="th-arc-badge is-warn">超 ' + (meta?.expiry_days || 30) + ' 天 ' + arc.expired_count + ' 项</span>');
     const tagCls = arc.tag === 'official' ? 'is-official' : 'is-miss';
@@ -223,8 +229,8 @@ window.TVVInterface = function({
     } else if (op === 'offline_compare') {
       if (archiveAVal && !archiveAVal.includes(':')) archiveAVal = 'archive:' + archiveAVal;
       const validSet = new Set([...pArcs.map(a => 'archive:' + a.id), ...taskOpts.map(t => t.value)]);
-      if (archivesLoaded && archiveAVal && !validSet.has(archiveAVal)) archiveAVal = '';
-      if (archivesLoaded && archiveBVal && !validSet.has(archiveBVal)) archiveBVal = '';
+      if (!replay() && archivesLoaded && archiveAVal && !validSet.has(archiveAVal)) archiveAVal = '';
+      if (!replay() && archivesLoaded && archiveBVal && !validSet.has(archiveBVal)) archiveBVal = '';
       if (!archiveAVal && pArcs.length) archiveAVal = 'archive:' + pArcs[0].id;
       if (!archiveBVal && pArcs.length >= 2) archiveBVal = 'archive:' + pArcs[1].id;
     }
@@ -275,7 +281,7 @@ window.TVVInterface = function({
     setDropdown('interface-sync-b-tag', q('#interface-sync-b-tag').value || 'platform');
 
     // Update archive summaries
-    const arcA = op === 'compare' ? findArchive(archiveAVal) : (parseOfflineSource(archiveAVal)?.type === 'archive' ? findArchive(parseOfflineSource(archiveAVal).id) : null);
+    const arcA = op === 'compare' ? activeReferenceArchive() : (parseOfflineSource(archiveAVal)?.type === 'archive' ? findArchive(parseOfflineSource(archiveAVal).id) : null);
     q('#interface-archive-a-summary').innerHTML = archiveSummaryMarkup(arcA);
     q('#interface-archive-a-note').hidden = !!arcA;
     const arcB = activeOfflineArchiveB();
@@ -332,7 +338,7 @@ window.TVVInterface = function({
     q('#interface-target-b-card').hidden = op !== 'direct';
     q('#interface-record-target-card').hidden = op !== 'record';
     q('#interface-sync-b-box').hidden = !['compare','direct'].includes(op);
-    q('#interface-replay-ref').hidden = !replay() || op !== 'compare';
+    q('#interface-replay-ref').hidden = !replay() || op !== 'compare' || replayReference?.id !== archiveAVal;
     q('#th-connection-check-row').hidden = op === 'offline_compare';
 
     const letterEl = q('#interface-target-a-letter');
@@ -652,7 +658,7 @@ window.TVVInterface = function({
             : ('目标存档「' + rp.archive_name + '」已完整覆盖所选 ' + rp.skip_ids.length + ' 项用例，无需重复采集（如需重测请取消勾选“自动跳过”）。');
         } else if (op === 'compare' && r.reference) {
           const age = r.archive_check?.max_age_days;
-          q('#interface-plan').textContent = r.cases.length + ' 个用例均已覆盖于存档「' + (r.reference.archive_name || r.reference.provider_name) + '」' + (age >= (meta?.expiry_days || 30) ? '（部分采于 ' + age + ' 天前）' : '') + '。本次仅测平台 B，最多 ' + r.requests_max + ' 次请求（预估输入 ~' + fmtTokens(r.est_input_tokens) + ' tokens）。';
+          q('#interface-plan').textContent = (r.pinned ? '沿用原任务快照 · ' : '') + r.cases.length + ' 个用例均已覆盖于存档「' + (r.reference.archive_name || r.reference.provider_name) + '」' + (age >= (meta?.expiry_days || 30) ? '（部分采于 ' + age + ' 天前）' : '') + '。本次仅测平台 B，最多 ' + r.requests_max + ' 次请求（预估输入 ~' + fmtTokens(r.est_input_tokens) + ' tokens）。';
         } else if (op === 'record') {
           q('#interface-plan').textContent = '将采集 ' + r.cases.length + ' 个用例（最多 ' + r.requests_max + ' 次请求 · 预估输入 ~' + fmtTokens(r.est_input_tokens) + ' tokens）并写入接口存档。';
         } else {
@@ -683,11 +689,12 @@ window.TVVInterface = function({
     q('#interface-model-b').value = saved.target_b?.model || '';
     q('#interface-provider-b').value = saved.target_b?.provider_name || '';
     q('#interface-channel-b').value = saved.target_b?.channel || '';
-    if (saved.options?.reference?.startsWith('archive:')) archiveAVal = saved.options.reference.slice(8);
+    if (saved.options?.reference) archiveAVal = saved.options.reference.replace(/^archive:/,'');
     else if (saved.offline_a) archiveAVal = saved.offline_a;
     if (saved.offline_b) archiveBVal = saved.offline_b;
-    if (saved.options?.['archive-id']) recordArchiveVal = saved.options['archive-id'];
-    else if (saved.record_archive) recordArchiveVal = saved.record_archive;
+    recordArchiveVal = saved.options?.['archive-id'] || saved.record_archive || '__new__';
+    q('#interface-record-name').value = '';
+    q('#interface-record-skip').checked = true;
     if (saved.options?.['archive-name']) q('#interface-record-name').value = saved.options['archive-name'];
     if (saved.options?.['archive-tag']) q('#interface-record-tag').value = saved.options['archive-tag'];
     if (saved.options?.['archive-notes']) q('#interface-record-notes').value = saved.options['archive-notes'];
@@ -795,7 +802,7 @@ window.TVVInterface = function({
         ids = e.target.checked ? [...new Set([...ids, cid])] : ids.filter(v => v !== cid);
       }
       if (id === 'interface-target-b') targetId = e.target.value;
-      if (id === 'interface-archive-a') { archiveAVal = e.target.value; lastCatalogKey = ''; }
+      if (id === 'interface-archive-a') { archiveAVal = e.target.value; q('#interface-latest').checked = false; lastCatalogKey = ''; }
       if (id === 'interface-archive-b') { archiveBVal = e.target.value; lastCatalogKey = ''; }
       if (id === 'interface-record-archive') { recordArchiveVal = e.target.value; lastCatalogKey = ''; }
       if (id === 'interface-record-skip') { lastCatalogKey = ''; }
@@ -926,6 +933,7 @@ window.TVVInterface = function({
       }).join('');
       const metaBits = [a.profile_name, a.model ? ('模型 ' + a.model) : '', a.provider_name && a.provider_name !== 'unknown' ? ('供应商 ' + a.provider_name) : '', a.channel ? ('渠道 ' + a.channel) : '', '更新于 ' + shortDate(a.last_captured_at)].filter(Boolean).join(' · ');
       const warnBadges = [
+        a.mixed ? '<span class="th-arc-badge is-warn">混合来源 · 请核对逐项详情</span>' : '',
         a.stale_count ? '<span class="th-arc-badge is-warn">规则变更 ' + a.stale_count + '</span>' : '',
         a.expired_count ? '<span class="th-arc-badge is-warn">超30天 ' + a.expired_count + '</span>' : '',
         a.incomplete_count ? '<span class="th-arc-badge is-warn">不完整 ' + a.incomplete_count + '</span>' : '',
@@ -1115,10 +1123,10 @@ window.TVVInterface = function({
             const buf = await pendingImportFile.arrayBuffer();
             async function upload() {
               const resp = await fetch('/api/interface/archives/import?' + qs.toString(), {
-              method: 'POST', headers: {'X-TVV-Request': '1', 'Content-Type': 'application/octet-stream'}, body: buf,
-            });
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok) throw new Error(data.detail || ('导入失败 HTTP ' + resp.status));
+                method: 'POST', headers: {'X-TVV-Request': '1', 'Content-Type': 'application/octet-stream'}, body: buf,
+              });
+              const data = await resp.json().catch(() => ({}));
+              if (!resp.ok) throw new Error(data.detail || ('导入失败 HTTP ' + resp.status));
               return data;
             }
             qs.set('preview', 'true');
@@ -1605,10 +1613,17 @@ window.TVVInterface = function({
     snapshot() { return {...snapshot(), timeout_default: meta?.defaults.timeout}; },
     body() { return bodyForApi(); },
     replay(task) {
+      const ref = task.spec.options?.reference;
+      const identity = task.reference_identity || task.interface_results?.reference || {};
+      replayReference = ref ? {
+        ...identity, reference:ref, taskId:task.id, id:ref.replace(/^archive:/,''), updated:task.id,
+        name:identity.archive_name || identity.object_name || '参考 A', tag_label:'原任务快照',
+        valid_count:task.spec.case_ids.length, total_catalog:task.spec.case_ids.length,
+        last_captured_at:identity.captured_at || task.created,
+        case_statuses:Object.fromEntries(task.spec.case_ids.map(id => [id,{status:'valid'}]))
+      } : null;
       if (task.spec?.options?.operation === 'offline_compare') {
-        const srcs = task.spec.offline_sources || {};
-        const fmt = s => !s ? '' : s.type === 'archive' ? ('archive:' + s.id) : ('task:' + s.id + ':' + (s.side || 'a'));
-        restore({...task.spec, offline_a: fmt(srcs.a), offline_b: fmt(srcs.b)});
+        restore({...task.spec, offline_a:'task:' + task.id + ':a', offline_b:'task:' + task.id + ':b'});
       } else {
         restore(task.spec);
       }

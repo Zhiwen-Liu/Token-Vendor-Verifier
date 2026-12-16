@@ -62,7 +62,7 @@ def test_new_name_does_not_replace_original(console):
     task, sync = record(console, "original", "official", (BASIC, STREAM))
     aid = sync["archive"]["id"]
     before = archives.get_archive_case(store, aid, BASIC)["source"]["model"]
-    record(console, "another", "official")
+    assert record(console, "another", "official") == (None, None)
     after = archives.get_archive_case(store, aid, BASIC)["source"]["model"]
     assert after == before
 
@@ -75,8 +75,6 @@ def test_skipped_merge_does_not_rebind_archive(console):
     res = client.post(BASE + "/from-task", json={
         "task_id": other["id"], "archive_id": aid, "merge_mode": "only_missing",
     })
-    if res.status_code in (409, 422):
-        return
     assert res.status_code == 201, res.text
     result = res.json()
     assert result["merged"] == 0 and result["skipped"] == 1
@@ -101,16 +99,15 @@ def test_missing_facts_never_certify_different_evidence_as_consistent(console):
         detail = client.get("/api/tasks/" + res.json()["id"]).json()
         status = detail["interface_results"]["cases"][0]["comparison"]["status"]
         report = client.get("/api/tasks/" + res.json()["id"] + "/interface-report")
-        print("comparison", status, "HTML admits", "准入结论：准入" in report.text)
+        assert report.status_code == 200 and "准入结论：准入" not in report.text
         return status
 
     assert compare(sync["archive"]["id"]) == "different"
+    doc["archive"]["name"] = "reconstructed"
     del doc["cases"][0]["facts"]
     imported = client.post(BASE + "/import", content=json.dumps(doc).encode())
-    if imported.status_code in (409, 422):
-        return
     assert imported.status_code == 201, imported.text
-    assert compare(imported.json()["archive"]["id"]) != "consistent"
+    assert compare(imported.json()["archive"]["id"]) == "different"
 
 
 def test_stale_signature_does_not_overwrite_valid_case(console):
@@ -147,6 +144,12 @@ def test_replay_preserves_original_reference(console):
     pinned = json.loads((dest / "reference.json").read_text())
     current = json.loads((store.directory / "tasks" / replay.json()["id"] / "reference.json").read_text())
     assert current["cases"][0]["source"]["task_id"] == pinned["cases"][0]["source"]["task_id"]
+    store.execute("UPDATE tasks SET status='succeeded' WHERE id=?", (replay.json()['id'],))
+    body['latest_reference'] = True
+    latest = client.post(f"/api/tasks/{first['id']}/replay", json=body)
+    assert latest.status_code == 201, latest.text
+    live = json.loads((store.directory / "tasks" / latest.json()["id"] / "reference.json").read_text())
+    assert live["cases"][0]["source"]["task_id"] == newer["id"]
 
 
 def test_perf_partial_failure_is_not_reported_as_full_success(tmp_path, console, monkeypatch):
@@ -184,7 +187,7 @@ done
 if [[ "$p" == 2 ]]; then echo "simulated stage failure"; exit 7; fi
 run="$dir/provider/parallel_${p}_number_${n}"
 mkdir -p "$run"
-printf '%s\n' '{"Total Requests": 20, "Success Requests": 20}' > "$run/benchmark_summary.json"
+printf '%s\n' '{"Total Requests": 20, "Success Requests": 20, "TTFT (ms)": 31.5}' > "$run/benchmark_summary.json"
 """)
     env = dict(PATH=f"{tools}:/usr/bin:/bin", MODEL_NAME="sample", API_KEY="fixture",
                API_URL="https://sample.example/v1/chat/completions", CONCURRENCY_LADDER="1 2",
@@ -211,8 +214,15 @@ printf '%s\n' '{"Total Requests": 20, "Success Requests": 20}' > "$run/benchmark
     assert "simulated stage failure" in log, log[-600:]
     assert "完成: 1  失败: 1" in log
     task = store.task(tid)
-    print("exit code", task["exit_code"], "status", task["status"])
-    assert task["status"] != "succeeded", "driver reports 1 completed, 1 failed, Web shows success"
+    assert task["status"] == "partial", task
+    assert [s["state"] for s in task["perf_stages"]] == ["completed", "failed"]
+    report = client.get(f"/api/tasks/{tid}/report")
+    assert "部分完成" in report.text and "并发 2 · 失败" in report.text
+    for bad in [None, [], ["1k·并发2"]]:
+        response = client.post("/api/baselines/import", json={"task_id":tid,"stages":bad})
+        assert response.status_code == 409
+    response = client.post("/api/baselines/import", json={"task_id":tid, "stages":["1k·并发1"]})
+    assert response.status_code == 200 and response.json()["perf_imported"] == 1
 
 
 def test_missing_archive_does_not_silently_succeed(console, monkeypatch):
@@ -290,3 +300,104 @@ def test_threshold_and_incomplete_summary(tmp_path):
     assert perf_outcome(stages, 0)[0] == "early_stopped"
     file.write_text(json.dumps({"Total Requests":3, "Success Requests":2}))
     assert perf_outcome(perf_stages(tmp_path), 0)[0] == "failed"
+
+
+def test_historical_eval_gap_reproducible_after_baseline_edit(console, monkeypatch):
+    client, store = console
+    monkeypatch.setattr(engine, "readiness", lambda: {"ready": True})
+    monkeypatch.setattr(client.app.state.environment, "validated", lambda spec: True)
+    obj = client.post("/api/objects", json={"name": "sample", "url": "https://sample.example/v1"}).json()
+    data = {"results": [{"dataset": "arxivmath", "score": 0.7, "success": True, "num_samples": 10}]}
+
+    def baseline(score):
+        res = client.post("/api/baselines", json={"model": "sample", "dataset": "arxivmath", "score": score})
+        assert res.status_code == 201, res.text
+
+    baseline(60)
+    res = client.post("/api/tasks", json={"object_id": obj["id"], "model": "sample", "mode": "eval",
+                                          "datasets": ["arxivmath"]})
+    assert res.status_code == 201, res.text
+    tid = res.json()["id"]
+
+    def fake_eval(task, workspace, secrets):
+        folder = workspace / "eval/results/run"
+        folder.mkdir(parents=True)
+        (folder / "all_eval_summary.json").write_text(json.dumps(data))
+        return ["/bin/echo", "eval fixture"], {"PATH": "/usr/bin:/bin"}
+
+    monkeypatch.setattr(engine, "prepare_run", fake_eval)
+    Runner(store).run(tid)
+    assert store.task(tid)["status"] == "succeeded"
+    first = client.get(f"/api/tasks/{tid}/report").text
+    assert "(+10.00)" in first
+    baseline(80)
+    second = client.get(f"/api/tasks/{tid}/report").text
+    assert "(+10.00)" in second, f"same task now shows -10.00: {'(-10.00)' in second}"
+
+
+@pytest.mark.parametrize("problem", ["request", "signature", "timeout", "raw", "429"])
+def test_bad_wire_evidence_never_replaces_reference(console, problem):
+    client, store = console
+    _, sync = record(console, "alpha", "ref")
+    aid = sync["archive"]["id"]
+    doc = bundle(client, aid)
+    case = doc["cases"][0]
+    ev = case["evidence"][0]
+    if problem == "request":
+        ev["request"]["messages"] = []
+    elif problem == "signature":
+        case.pop("case_signature")
+        case.pop("signature")
+    elif problem == "raw":
+        ev["raw"] = "not JSON"
+    else:
+        ev["status"] = 408 if problem == "timeout" else 429
+    res = client.post(BASE+"/import", params=dict(target_archive_id=aid,merge_mode="safe_overwrite"),
+                      content=json.dumps(doc).encode())
+    assert res.status_code == 201
+    assert res.json()["merged"] == 0 and res.json()["invalid_skipped"] == 1
+    assert client.get(f"{BASE}/{aid}/versions").json() == []
+    assert bundle(client, aid)["cases"] != doc["cases"]
+
+
+def test_restore_on_write_failure_and_recover_pending_snapshot(console, monkeypatch):
+    from web import archive_versions
+    client, store = console
+    _, sync = record(console, "alpha", "ref", (BASIC, STREAM))
+    aid = sync["archive"]["id"]
+    before = bundle(client, aid)["cases"]
+    newer, _ = record(console, "alpha", drop_usage=True)
+    with monkeypatch.context() as patch:
+        def fail(*args):
+            raise OSError("simulated index failure")
+        patch.setattr(archives, "_save_index", fail)
+        with pytest.raises(OSError, match="index failure"):
+            archives.import_from_task(store, newer["id"], archive_id=aid, merge_mode="safe_overwrite")
+    assert bundle(client, aid)["cases"] == before
+    archives.delete_archive_case(store, aid, BASIC)
+    directory = store.directory / "interface-archives" / aid
+    version, = archive_versions.versions(directory)
+    (directory / "versions" / version["id"] / "pending").touch()
+    archive_versions.recover(store)
+    assert bundle(client, aid)["cases"] == before
+    assert not archive_versions.versions(directory)
+    assert not list((directory / "cases").glob("*.restore"))
+
+
+def test_keep_newer_uses_instants_and_preserves_unchanged_origin(console):
+    client, store = console
+    _, sync = record(console, "alpha", "ref")
+    aid = sync["archive"]["id"]
+    doc = bundle(client, aid)
+    case = doc["cases"][0]
+    case["captured_at"] = "2000-01-01T23:30:00-03:00"
+    params = dict(target_archive_id=aid, merge_mode="safe_overwrite")
+    response = client.post(BASE+"/import",params=params,content=json.dumps(doc).encode())
+    assert response.json()["overwritten"] == 1
+    params["merge_mode"] = "keep_newer"
+    case["captured_at"] = "2000-01-02T01:30:00Z"
+    response = client.post(BASE+"/import",params=params,content=json.dumps(doc).encode())
+    assert response.json()["skipped"] == 1
+    case["captured_at"] = "2000-01-02T04:30:00Z"
+    response = client.post(BASE+"/import",params=params,content=json.dumps(doc).encode())
+    assert response.json()["overwritten"] == 1

@@ -66,6 +66,10 @@
     el.dataset.lastLog=content;
     if(autoScroll&&nearBottom)el.scrollTop=el.scrollHeight;
   }
+  const references=window.TVVBaselines({
+    q,api,esc,state,tasks:()=>tasks,showError,feedback:(m)=>feedback(m),
+    refresh:mode=>mode==='perf'?loadPerfBaselineDB():loadBaselineDB()
+  });
   const interfaceUI=window.TVVInterface({
     root,api,esc,
     legacyProtocol:()=>q('#th-protocol').value||'openai',
@@ -265,13 +269,6 @@
   }
   const statusNames={queued:'等待运行',running:'运行中',paused:'已暂停',succeeded:'执行完成',partial:'部分完成',early_stopped:'达到阈值早停',failed:'执行失败',interrupted:'已中断'};
   let tasks=[],currentTask=null,loadingTask=false,tasksRequest=null,tasksKnown=false;
-  let baseline=null,baselineRequest=null;
-  function loadBaseline(){
-    if(baseline)return Promise.resolve(baseline);
-    if(baselineRequest)return baselineRequest;
-    baselineRequest=api('/baselines/lookup').then(d=>{baseline=d;return d;}).catch(()=>{baselineRequest=null;return null;});
-    return baselineRequest;
-  }
   let baselineDB=null;
   let perfMetricsList=['TTFT (ms)','TPOT (ms)','ITL (ms)','Output Throughput (tok/s)','Total Throughput (tok/s)','Req Throughput (req/s)','Avg Latency (s)','P50 Rate (t/s)','P5 Rate (t/s)','P50 TTFT (s)','P95 TTFT (s)'];
   let environmentJob=null,environmentBusy=false,starting=false,environmentSelection={},connectionSelection='',judgeSelection='';
@@ -459,6 +456,7 @@
       q('#th-connection-check-row').hidden=false;
     }
     if(!isInterface&&q('#th-protocol').value==='responses')setDropdown('th-protocol','');
+    references.configure();
     q('#th-perf-panel').hidden=!perf;q('#th-eval-panel').hidden=state.mode!=='eval';q('#th-provider-field').hidden=perf;
     q('#interface-panel').hidden=!isInterface;q('#th-protocol-field').hidden=isInterface;
     qa('.th-readiness-group').forEach(el=>el.hidden=isInterface);
@@ -564,6 +562,7 @@
     if(tasksRequest)return tasksRequest;
     tasksRequest=(async()=>{
       tasks=await api('/tasks');
+      references.configure();
       renderHistory();
       interfaceUI.history(tasks);tasksKnown=true;renderTaskAvailability();
     })();
@@ -584,6 +583,7 @@
       if(val)options[id.slice(3)]=val;
     }
     const body={object_id:state.replay?.object.id||state.connectionId,model:q('#th-model').value.trim(),mode:state.mode,protocol:q('#th-protocol').value||'openai',datasets:state.mode==='eval'?state.datasets:[],all:state.mode==='eval'?state.all:false,options};
+    Object.assign(body,references.selection());
     if(state.mode==='eval'&&q('#web-judge-key').value)body.judge_api_key=q('#web-judge-key').value;
     return body;
   }
@@ -595,11 +595,13 @@
       if(state.mode==='consistency'&&interfaceUI.operation()==='offline_compare'){
         buttonBusy(b,true,'正在离线对比…');
         const task=await interfaceUI.startOfflineCompare();
-        await viewTask(task.id);await loadTasks();save();feedback('离线对比已完成（0 请求）');
+        state.replay=null;await viewTask(task.id);await loadTasks();save();feedback('离线对比已完成（0 请求）');
         return;
       }
       await loadTasks();
       if(activeTask())throw new Error('已有测试任务正在进行，请等待结束后再开始测试');
+      if(body.baseline==='custom'&&!body.baseline_model)throw new Error('请选择自定义参考模型');
+      if(body.baseline==='missing'||body.baseline==='')throw new Error('请选择有效的参考基线');
       if(!body.object_id||!body.model)throw new Error('请选择测试对象并填写模型名称');
       buttonBusy(b,true,'正在检查就绪状态…');
       const ready=body.mode==='consistency'?{environment:true,data:true}:await api('/environment/readiness','POST',environmentBody());
@@ -618,6 +620,7 @@
       const submit = () => api(replayId?'/tasks/'+replayId+'/replay':'/tasks','POST',body);
       if(body.mode==='consistency'){
         const o=body.options;
+        if(o.operation==='record'&&!o['archive-id']&&!o['archive-name'])throw new Error('请填写新存档名称或选择已有存档');
         if(['direct','compare'].includes(o.operation)&&q('#interface-sync-b-enabled').checked&&!o['sync-archive-id']&&!o['sync-archive-name'])
           throw new Error('请填写平台 B 的新存档名称或选择已有存档');
         if((o['sync-mode']==='safe_overwrite'||o['skip-existing']==='0')&&!confirm('将用有效结果覆盖目标存档的同名用例，写入前自动备份。继续？'))return;
@@ -876,7 +879,7 @@
     qa('[data-task-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.taskTab===state.taskTab)));
     let results=t.spec.mode==='consistency'?interfaceUI.results(t):'';
     if(t.eval_results.length){
-      const blRow=id=>baseline?baseline.rows.find(b=>b.dataset_id===id):null;
+      const blRow=id=>t.baseline_rows?.find(b=>b.dataset_id===id);
       const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
       results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">数据集结果</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">新窗口预览报告</a><a class="th-link-button" href="'+reportUrl+'?download=1" download>导出 HTML 报告</a></div></div><div class="th-table-wrap"><table style="table-layout:auto"><thead><tr><th>数据集</th><th style="text-align:center">得分</th><th style="text-align:center">基线范围</th><th style="text-align:center">样本</th><th style="text-align:center">跳过</th><th style="text-align:center">状态</th></tr></thead><tbody>'+t.eval_results.map(r=>{
         const dName=(datasets.find(d=>d.id===r.dataset)||{}).name||r.dataset;
@@ -966,7 +969,7 @@
           if(adm?.matched){
             const kvHit=r['KV Cache Hit Rate (%)'];
             const kvInfo=adm.kv_design_pct!=null?(' · KV 设计命中 '+adm.kv_design_pct+'%'+(kvHit!=null?' / 实测 '+Number(kvHit).toFixed(1)+'%':'')):'';
-            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">原厂分桶准入对照（单流分位数）</strong><span class="th-small">基准模型 '+esc(adm.model_key)+' · 分桶 '+esc(adm.band_label)+' · 准入阈值 ≥'+ratioPct+'%'+esc(kvInfo)+'</span></div>';
+            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">分桶准入对照（单流分位数）</strong><span class="th-small">基准模型 '+esc(adm.model_key)+' · 分桶 '+esc(adm.band_label)+' · 准入阈值 ≥'+ratioPct+'%'+esc(kvInfo)+'</span></div>';
             if(adm.success_pass===false){
               results+='<p style="margin:0 0 8px;padding:7px 10px;border-radius:6px;background:#fff3f3;color:#9a3030;font-size:12px">压测成功率 '+(adm.success_rate!=null?(adm.success_rate*100).toFixed(2)+'%':'< 100%')+'（原厂规则要求 100% 成功，存在失败请求即判定不达标）。</p>';
             }
@@ -984,7 +987,7 @@
               results+='<p class="th-note" style="margin:0">未找到同目录 benchmark_data.db，暂无法计算 P50/P5 Rate 与 P50/P95 TTFT 单流分位数。</p>';
             }
           }else if(sp){
-            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">单流分位数（与原厂准入口径一致）</strong><span class="th-small">当前模型未命中原厂 7 款准入表；如需对照可在高级设置指定「准入判定标准模型名」</span></div>';
+            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">单流分位数（与原厂准入口径一致）</strong><span class="th-small">未选择基线或缺少匹配的四项参考值</span></div>';
             results+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px">'+Object.entries(sp).map(([k,v])=>'<div style="display:flex;justify-content:space-between;padding:6px 10px;background:var(--th-panel);border:1px solid var(--th-line);border-radius:6px;font-size:12px"><span style="color:var(--th-muted)">'+esc(k)+'</span><strong style="font-variant-numeric:tabular-nums">'+esc(typeof v==='number'?v.toFixed(k.includes('TTFT')?2:1):v)+'</strong></div>').join('')+'</div>';
           }
           results+='</div>';
@@ -1012,6 +1015,11 @@
       if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果刷入基线</button></div>';
     }
     else if(t.spec.mode!=='consistency') results='<h3>测试结果</h3><p class="th-note">'+(['queued','running'].includes(t.status)?(t.spec.mode==='perf'?'当前阶段压测进行中，首个阶段完成后将立即在此展示结果，后续每完成一个阶段自动追加。':'任务尚未结束，结果生成后自动显示。'):'尚无结果摘要，请查看运行日志。')+'</p>';
+    if(t.baseline_label){
+      const url='/api/tasks/'+encodeURIComponent(t.id);
+      const link=(t.eval_results.length||t.perf_results.length)?'<a class="th-link-button" target="_blank" rel="noopener" href="'+url+'/report?latest=1">按最新官方基线离线重算</a>':'';
+      results='<p class="th-note">参考基线 · '+esc(t.baseline_label)+'　'+link+'　<a target="_blank" rel="noopener" href="'+url+'/baseline">查看快照和版本信息</a></p>'+results;
+    }
     if(t.archive_result){
       const a=t.archive_result;
       results='<p class="th-note">存档「'+esc(a.name)+'」新增 '+a.added+' · 覆盖 '+a.overwritten+' · 跳过 '+a.skipped+' · 无效 '+a.invalid_skipped+'</p>'+results;
@@ -1032,6 +1040,9 @@
     if(!keepSameFrame&&resultsKey!==lastResultsMarkup){q('#web-task-results').innerHTML=results;lastResultsMarkup=resultsKey;}
     const protocols=t.spec.mode==='consistency'?(t.spec.protocols||[t.spec.protocol]):[t.spec.protocol];
     const view={测试对象:t.object.name,接口基础地址:t.object.url+(t.object.anthropic_url?'（Anthropic：'+t.object.anthropic_url+'）':''),最终请求地址:t.resolved_url||protocols.map(p=>requestAddress(t.object,p)).join('；'),模型名称:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),测试类型:t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测'};
+    if(t.baseline_label)view.参考基线=t.baseline_label;
+    if(t.provenance?.evalscope)view.EvalScope=t.provenance.evalscope;
+    if(t.provenance?.rules)view.判定规则=t.provenance.rules;
     if(t.spec.mode==='consistency')view.接口用例=t.spec.case_ids.join('、');
     if(t.target_b){view['平台 B · 测试对象']=t.target_b.name;view['平台 B · 接口地址']=t.target_b.url+(t.target_b.anthropic_url?'（Anthropic：'+t.target_b.anthropic_url+'）':'');view['平台 B · 模型名称']=t.spec.target_b.model;view['平台 B · 供应商名称']=t.spec.target_b.provider_name;if(t.spec.target_b.channel)view['平台 B · 指定渠道']=t.spec.target_b.channel;}
     if(t.spec.mode==='eval')view.数据集=t.spec.datasets.map(id=>datasets.find(d=>d.id===id)?.name||id).join('、');
@@ -1052,7 +1063,7 @@
     if(!state.taskId)return;
     if(loadingTask){pendingTaskRefresh=true;return;}
     loadingTask=true;
-    try{const id=state.taskId;const [task,log]=await Promise.all([api('/tasks/'+id),api('/tasks/'+id+'/logs'),loadBaseline()]);if(id===state.taskId){
+    try{const id=state.taskId;const [task,log]=await Promise.all([api('/tasks/'+id),api('/tasks/'+id+'/logs')]);if(id===state.taskId){
       const prevStatus=currentTask?.status;
       const statusChanged=!currentTask||currentTask.status!==task.status||lastTaskRenderStatus!==task.status;
       currentTask=task;
@@ -1119,9 +1130,9 @@
       if(b.dataset.resumeTask){await withButton(b,'恢复中…',async()=>{await api('/tasks/'+b.dataset.resumeTask+'/resume','POST');await loadTasks();feedback('任务已恢复');});return;}
       if(b.dataset.continueTask){await withButton(b,'检查并续跑…',async()=>{const detail=await api('/tasks/'+b.dataset.continueTask);await ensureEvalReadyForTask(detail);await api('/tasks/'+b.dataset.continueTask+'/continue','POST');await loadTasks();if(state.taskId===b.dataset.continueTask)await refreshTask();feedback('任务已恢复执行');});return;}
       if(b.dataset.retryFailed){await withButton(b,'检查并创建…',async()=>{const detail=await api('/tasks/'+b.dataset.retryFailed);const failedDs=[...new Set((detail.eval_results||[]).filter(r=>(r.skipped_count||0)>0&&r.dataset).map(r=>r.dataset))];if(failedDs.length)await ensureEvalReadyForTask(detail,failedDs);const created=await api('/tasks/'+b.dataset.retryFailed+'/retry-failed','POST');await loadTasks();if(created?.id)await viewTask(created.id);feedback('已创建补跑任务，将只重跑失败样本，已成功的直接复用');});return;}
-      if(b.dataset.importTask){await withButton(b,'刷入中…',async()=>{const res=await api('/baselines/import','POST',{task_id:b.dataset.importTask,...(b.dataset.partial?{stages:qa('[data-perf-stage]:checked').map(el=>el.value)}:{})});baseline=null;baselineRequest=null;feedback('已导入 '+res.imported+' 条效果基线'+(res.perf_imported?' + '+res.perf_imported+' 条性能基线':'')+'（模型: '+res.model+'）');if(currentBlTab==='eval')loadBaselineDB();if(currentBlTab==='perf')loadPerfBaselineDB();});return;}
-      if(b.dataset.blDelModel&&b.dataset.blDelDataset){const m=b.dataset.blDelModel,d=b.dataset.blDelDataset;if(confirm('删除 '+m+' 在 '+d+' 上的基线？')){await api('/baselines?'+new URLSearchParams({model:m,dataset:d}),'DELETE');baseline=null;baselineRequest=null;loadBaselineDB();}return;}
-      if(b.dataset.blDelRow){const d=b.dataset.blDelRow;const ds=baselineDB?.datasets.find(x=>x.dataset_id===d);if(!ds)return;if(confirm('删除 '+d+' 的所有基线（'+ds.entries.length+' 条）？')){await api('/baselines/rows?'+new URLSearchParams({dataset:d}),'DELETE');baseline=null;baselineRequest=null;loadBaselineDB();}return;}
+      if(b.dataset.importTask){references.importTask(b);return;}
+      if(b.dataset.blDelModel&&b.dataset.blDelDataset){const m=b.dataset.blDelModel,d=b.dataset.blDelDataset;if(confirm('删除 '+m+' 在 '+d+' 上的基线？')){await api('/baselines?'+new URLSearchParams({model:m,dataset:d}),'DELETE');loadBaselineDB();}return;}
+      if(b.dataset.blDelRow){const d=b.dataset.blDelRow;const ds=baselineDB?.datasets.find(x=>x.dataset_id===d);if(!ds)return;if(confirm('删除 '+d+' 的所有基线（'+ds.entries.length+' 条）？')){await api('/baselines/rows?'+new URLSearchParams({dataset:d}),'DELETE');loadBaselineDB();}return;}
       if(b.dataset.perfBlDelRowModel&&b.dataset.perfBlDelRowScenario){const m=b.dataset.perfBlDelRowModel,s=b.dataset.perfBlDelRowScenario;const entries=perfBaselineDB?.rows.filter(r=>r.model===m&&r.scenario===s)||[];if(confirm('删除 '+m+' 在 '+s+' 的所有指标（'+entries.length+' 条）？')){await api('/perf-baselines/rows?'+new URLSearchParams({model:m,scenario:s}),'DELETE');loadPerfBaselineDB();}return;}
       if(b.id==='web-bl-add'){const dlg=q('#web-bl-dialog');if(!dlg.hidden){dlg.hidden=true;}else{showBaselineForm();}return;}
       if(b.id==='web-bl-form-submit'){await withButton(b,'保存中…',submitBaselineForm);return;}
@@ -1130,11 +1141,11 @@
       if(b.id==='web-perf-bl-form-submit'){await withButton(b,'保存中…',submitPerfBaselineForm);return;}
       if(b.id==='web-perf-bl-dialog-close'){q('#web-perf-bl-dialog').hidden=true;return;}
       if(b.dataset.blTab){switchBaselineTab(b.dataset.blTab);return;}
-      if(b.id==='web-bl-rollback-prev'){if(confirm('确定回退到上一版基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'previous'});baseline=null;baselineRequest=null;feedback('已回退到 '+res.label+'（'+displayDate(res.restored_from)+'）');loadBaselineDB();loadPerfBaselineDB();});return;}
-      if(b.id==='web-bl-rollback-1d'){if(confirm('确定回退到1天前的基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'1day'});baseline=null;baselineRequest=null;feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();});return;}
-      if(b.id==='web-bl-rollback-7d'){if(confirm('确定回退到7天前的基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'7days'});baseline=null;baselineRequest=null;feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();});return;}
+      if(b.id==='web-bl-rollback-prev'){if(confirm('确定回退到上一版基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'previous'});feedback('已回退到 '+res.label+'（'+displayDate(res.restored_from)+'）');loadBaselineDB();loadPerfBaselineDB();});return;}
+      if(b.id==='web-bl-rollback-1d'){if(confirm('确定回退到1天前的基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'1day'});feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();});return;}
+      if(b.id==='web-bl-rollback-7d'){if(confirm('确定回退到7天前的基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'7days'});feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();});return;}
       if(b.id==='web-bl-snapshots'){const panel=q('#web-bl-snapshots-panel');if(!panel.hidden){panel.hidden=true;}else{await loadSnapshots();}return;}
-      if(b.dataset.snapshotRestore){if(confirm('确定回退到此快照？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'snapshot:'+b.dataset.snapshotRestore});baseline=null;baselineRequest=null;feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();q('#web-bl-snapshots-panel').hidden=true;});return;}
+      if(b.dataset.snapshotRestore){if(confirm('确定回退到此快照？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'snapshot:'+b.dataset.snapshotRestore});feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();q('#web-bl-snapshots-panel').hidden=true;});return;}
       if(b.dataset.taskTab){state.taskTab=b.dataset.taskTab;lastTaskRenderStatus=null;renderTask();if(state.taskTab==='reports'&&currentTask&&['queued','running'].includes(currentTask.status)){const logEl=q('#web-task-log');if(logEl)logEl.scrollTop=logEl.scrollHeight;}return;}
       if(b.dataset.historyTab){state.historyTab=b.dataset.historyTab;renderHistory();return;}
       if(b.dataset.stage){state.stage=Number(b.dataset.stage);returnToTest=false;render();if(state.stage===3)await withButton(b,'加载历史…',loadTasks);if(state.stage===5)refreshSystemStats(true);if(state.stage===6){switchBaselineTab(currentBlTab);}return;}
@@ -1173,7 +1184,7 @@
       }
       if(!meta.engine.ready){q('#web-status').textContent='页面已就绪。可在下方分别检查、准备运行环境和数据。';q('#web-status').hidden=false;}
       if(meta.perf_metrics)perfMetricsList=meta.perf_metrics;
-      await Promise.all([loadObjects(),loadTasks(),loadBaseline()]);
+      await Promise.all([loadObjects(),loadTasks(),references.load()]);
       environmentJob=await api('/environment');
       refreshSystemStats();
       if(environmentJob&&environmentJob.status==='running'){
@@ -1205,8 +1216,8 @@
         +models.map(m=>{
           const cell=lookup[ds.dataset_id+'||'+m];
           if(!cell)return '<td style="text-align:center;color:var(--th-muted);'+bg+'">—</td>';
-          const isTask=cell.source&&cell.source.startsWith('task:');
-          return '<td class="th-bl-cell" style="text-align:center;font-variant-numeric:tabular-nums;font-size:13px;font-weight:500;color:var(--th-text);'+bg+'" title="'+esc(m)+' · '+(isTask?'任务导入':'手动')+' · '+fmtTime(cell.updated)+'">'
+          const source=references.source(cell.source);
+          return '<td class="th-bl-cell" style="text-align:center;font-variant-numeric:tabular-nums;font-size:13px;font-weight:500;color:var(--th-text);'+bg+'" title="'+esc(m)+' · '+esc(source)+' · '+fmtTime(cell.updated)+'">'
             +cell.score.toFixed(2)+'<button type="button" class="th-task-action th-task-delete th-bl-del-btn" data-bl-del-model="'+esc(m)+'" data-bl-del-dataset="'+esc(ds.dataset_id)+'" title="删除">✕</button></td>';
         }).join('')
         +'<td style="text-align:center;font-size:11px;'+bg+'"><button type="button" class="th-task-action th-task-delete" data-bl-del-row="'+esc(ds.dataset_id)+'" title="删除整行" style="font-size:11px">删除行</button></td></tr>';
@@ -1237,11 +1248,12 @@
     const dataset=q('#web-bl-dataset').value.trim();
     const score=parseFloat(q('#web-bl-score').value);
     if(!model||!dataset||isNaN(score)){feedback('请填写完整','warning');return;}
-    try{await api('/baselines','POST',{model,dataset,score});q('#web-bl-dialog').hidden=true;baseline=null;baselineRequest=null;feedback('基线已保存');loadBaselineDB();}catch(e){showError(e);}
+    try{await api('/baselines','POST',{model,dataset,score});q('#web-bl-dialog').hidden=true;feedback('基线已保存');loadBaselineDB();}catch(e){showError(e);}
   }
   let perfBaselineDB=null,currentBlTab='eval';
   function switchBaselineTab(tab){
     currentBlTab=tab;
+    references.show(tab);
     qa('[data-bl-tab]').forEach(t=>t.setAttribute('aria-pressed',String(t.dataset.blTab===currentBlTab)));
     q('#web-bl-eval-panel').hidden=currentBlTab!=='eval';
     q('#web-bl-perf-panel').hidden=currentBlTab!=='perf';
@@ -1255,25 +1267,6 @@
   function renderPerfBaselineCards(){
     const el=q('#web-perf-bl-cards');
     let html='';
-    const adm=perfBaselineDB?.admission_table;
-    if(adm&&adm.models?.length){
-      const ratioPct=Math.round((adm.default_ratio||0.6)*100);
-      const header='<tr><th style="text-align:left;min-width:150px">标准模型名</th>'
-        +adm.bands.map(b=>'<th style="text-align:center;min-width:190px">'+esc(b.label)+'<div class="th-small" style="font-weight:400">TPS P50 / P5 · TTFT P50 / P95</div></th>').join('')+'</tr>';
-      const rows=adm.models.map((m,ri)=>{
-        const bg=ri%2===0?'':'background:var(--th-bg);';
-        return '<tr style="'+bg+'"><td style="text-align:left;font-weight:600;font-size:13px;white-space:nowrap">'+esc(m.model)+'</td>'
-          +adm.bands.map(b=>{
-            const v=m.bands?.[b.key];
-            if(!v)return '<td style="text-align:center;color:var(--th-muted)">—</td>';
-            return '<td style="text-align:center;font-variant-numeric:tabular-nums;font-size:12px;line-height:1.5;color:var(--th-text)">'
-              +'<strong>'+v.tps_p50+' / '+v.tps_p5+'</strong> t/s<br><span style="color:var(--th-muted)">'+v.ttft_p50_s+'s / '+v.ttft_p95_s+'s</span></td>';
-          }).join('')+'</tr>';
-      }).join('');
-      html+='<section class="th-panel" style="margin-bottom:14px"><h3>原厂分桶性能准入基准 <small class="th-small">来自框架 sla_eval.py · 默认达标比例 '+ratioPct+'%</small></h3>'
-        +'<div class="th-table-wrap" style="margin-top:8px"><table style="border-collapse:collapse;font-size:13px;width:100%"><thead>'+header+'</thead><tbody>'+rows+'</tbody></table></div>'
-        +'<p class="th-note" style="margin-top:8px">分桶按压测档位归类：1k–128k → ≤128K，200k → 128K–200K，512k/1m → 200K–1M。压测成功率 &lt; 100% 整行标红；KV 命中率仅展示不标红。</p></section>';
-    }
     if(!perfBaselineDB||!perfBaselineDB.rows.length){
       el.innerHTML=html+'<p class="th-empty">暂无自定义性能基线数据。点击"录入性能基线"添加，或在历史任务中"刷入基线"。</p>';
       return;
@@ -1294,8 +1287,8 @@
           +metrics.map(met=>{
             const cell=lookup[m+'||'+sc+'||'+met];
             if(!cell)return '<td style="text-align:center;color:var(--th-muted);'+bg+'">—</td>';
-            const isTask=cell.source&&cell.source.startsWith('task:');
-            return '<td style="text-align:center;font-variant-numeric:tabular-nums;font-size:13px;font-weight:500;color:var(--th-text);'+bg+'" title="'+esc(m)+' · '+esc(sc)+' · '+(isTask?'任务导入':'手动')+' · '+fmtTime(cell.updated)+'">'
+            const source=references.source(cell.source);
+            return '<td style="text-align:center;font-variant-numeric:tabular-nums;font-size:13px;font-weight:500;color:var(--th-text);'+bg+'" title="'+esc(m)+' · '+esc(sc)+' · '+esc(source)+' · '+fmtTime(cell.updated)+'">'
               +(typeof cell.value==='number'?(Number.isInteger(cell.value)?cell.value.toLocaleString():cell.value.toFixed(4)):cell.value)+'</td>';
           }).join('')
           +'<td style="text-align:center;font-size:11px;'+bg+'"><button type="button" class="th-task-action th-task-delete" data-perf-bl-del-row-model="'+esc(m)+'" data-perf-bl-del-row-scenario="'+esc(sc)+'" title="删除该模型在此场景的所有指标" style="font-size:11px">删除</button></td></tr>';
@@ -1345,7 +1338,7 @@
           +'<td style="text-align:center"><button type="button" class="th-task-action" data-snapshot-restore="'+s.id+'" style="font-size:11px">回退到此版本</button></td></tr>';
       }).join('');
       panel.hidden=false;
-      panel.innerHTML='<section class="th-panel"><h3>快照历史</h3><p class="th-note" style="margin-bottom:8px">每次修改基线时自动创建快照，最多保留 200 条。</p>'
+      panel.innerHTML='<section class="th-panel"><h3>快照历史</h3><p class="th-note" style="margin-bottom:8px">每次修改基线时自动创建快照，此处展示最近 50 条。</p>'
         +'<div class="th-table-wrap" style="max-height:40vh;overflow:auto"><table style="border-collapse:collapse;width:100%"><thead><tr><th>时间</th><th>操作</th><th>记录数</th><th>操作</th></tr></thead>'
         +'<tbody>'+rows+'</tbody></table></div></section>';
     }catch(e){showError(e);}

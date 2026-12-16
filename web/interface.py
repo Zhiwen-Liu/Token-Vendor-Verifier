@@ -62,6 +62,8 @@ def reference_snapshot(store, spec, source=None):
             if old.get('options', {}).get('reference') == reference_id:
                 file = store.directory / 'tasks' / source / 'artifacts/consistency/reference.json'
                 if not file.is_file():
+                    file = store.directory / 'tasks' / source / 'reference.json'
+                if not file.is_file():
                     raise ValueError('未找到原任务参考快照，请选择按最新基准重测')
                 saved = json.loads(file.read_text())
                 if saved['spec']['options']['profile'] != spec['options']['profile']:
@@ -82,7 +84,11 @@ def reference_snapshot(store, spec, source=None):
         old = original.get('spec', {})
         if old.get('mode') == 'consistency' and old['options'].get('reference') == reference_id:
             file = store.directory / 'tasks' / source / 'artifacts/consistency/reference.json'
-            if file.is_file(): saved = json.loads(file.read_text())
+            if not file.is_file():
+                file = store.directory / 'tasks' / source / 'reference.json'
+            if not file.is_file():
+                raise ValueError('未找到原任务参考快照，请选择按最新基准重测')
+            saved = json.loads(file.read_text())
     if saved is None:
         task = store.task(reference_id)
         if task['status'] != 'succeeded' or task['spec']['mode'] != 'consistency' or task['spec']['options']['operation'] != 'record':
