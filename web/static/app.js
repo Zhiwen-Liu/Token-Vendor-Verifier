@@ -277,6 +277,8 @@
   let environmentAction='',environmentScope='environment',cleanupPlan=null,feedbackTimer;
   const pendingButtons=new Set();
   const displayDate=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—';
+  const comparison=window.TVVComparisons({q,api,state,displayDate,renderStages,viewTask,renderHistory,showError,
+    current:()=>currentTask,tasks:()=>tasks});
   const activeTask=()=>tasks.find(t=>['queued','running'].includes(t.status));
   function duration(seconds){const n=Math.max(0,Math.floor(seconds||0));return (n>=3600?Math.floor(n/3600)+' 小时 ':'')+(n>=60?Math.floor(n%3600/60)+' 分 ':'')+(n%60)+' 秒';}
   function taskProgressMarkup(task,compact=false){
@@ -430,7 +432,8 @@
   function renderStages(){
     const obj=state.replay?.object||state.connections.find(c=>c.id===state.connectionId);
     qa('[data-stage-panel]').forEach(p=>p.hidden=Number(p.dataset.stagePanel)!==state.stage);
-    qa('.th-stages button').forEach(b=>{const s=Number(b.dataset.stage);if(s===(state.stage===4?3:state.stage))b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+    qa('.th-stages button').forEach(b=>{const s=Number(b.dataset.stage);if(s===([4,7].includes(state.stage)?3:state.stage))b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+    comparison.stageChanged();
     q('#th-object-guidance').hidden=!!obj;
     q('#th-object-guidance').textContent=state.connections.length?'请选择测试对象。':'暂无测试对象，请先新增；也可先填写测试参数。';
     q('#th-current-object-detail').hidden=!obj;
@@ -518,6 +521,7 @@
     if(countEl)countEl.textContent=search?'显示 '+filtered.length+' / '+tabTasks.length+' 条':'共 '+tabTasks.length+' 条';
     const emptyMsg=search?'没有匹配的'+tabLabels[state.historyTab]+'任务。':'暂无'+tabLabels[state.historyTab]+'任务。';
     const protoLabels={openai:'Chat',anthropic:'Messages',responses:'Responses'};
+    const focusedBatch=document.activeElement?.dataset?.compareTask;
     q('#web-history-rows').innerHTML=filtered.length?filtered.map(t=>{
         let dsNames=[];
         if(t.spec.mode==='consistency'){
@@ -571,6 +575,8 @@
         const taskCell='<div class="th-task-head"><strong class="th-task-model">'+esc(taskModelLabel(t))+'</strong><span class="th-task-id">#'+esc(t.id.slice(0,8))+'</span></div>'+targetLine;
         return '<tr><td>'+taskCell+'</td><td><div class="th-dataset-tags" style="margin-top:0">'+dsTags+'</div></td><td>'+statusBadge+progress+'</td><td><small class="th-note">'+esc(displayDate(t.created))+(t.finished?'<br>'+esc(displayDate(t.finished)):'')+'</small></td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-view-task="'+t.id+'">查看</button><button type="button" class="th-task-action" data-replay-task="'+t.id+'">重放</button>'+continueBtn+retryFailedBtn+importBtn+pauseBtn+resumeBtn+stopBtn+deleteBtn+'</div></td></tr>';
       }).join(''):'<tr><td colspan="5">'+esc(emptyMsg)+'</td></tr>';
+    comparison.history(filtered);
+    if(focusedBatch)qa('[data-compare-task]').find(n=>n.dataset.compareTask===focusedBatch)?.focus({preventScroll:true});
   }
   async function loadTasks(){
     if(tasksRequest)return tasksRequest;
@@ -884,6 +890,7 @@
   }
   function renderTask(){
     const t=currentTask;if(!t)return;
+    comparison.report(t);
     const modeLabel=t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测';
     q('#web-task-title').textContent=taskModelLabel(t)+' · '+taskTargetSummary(t)+' · '+modeLabel;
     q('#web-task-meta').textContent='#'+t.id.slice(0,8)+' · '+(t.target_b?'A '+t.object.name+' / B '+t.target_b.name:'对象 '+t.object.name)+' · 创建于 '+displayDate(t.created)+(t.finished?' · 结束于 '+displayDate(t.finished):'');
@@ -1183,6 +1190,9 @@
     }catch(error){showError(error);}
   });
   root.addEventListener('change',e=>{const el=e.target;
+    // Comparison controls can be replaced by their own change handler before
+    // bubbling here. Their event path still identifies the original panel.
+    if(e.composedPath().some(n=>['3','7'].includes(n.dataset?.stagePanel)))return;
     if(el.closest('[data-stage-panel="6"], #task-save-archive-panel, #reference-import, #pf-dialog'))return;
     if(el.id==='th-all-datasets'){state.all=el.checked;renderDatasets();}
     if(el.dataset.dataset){state.datasets=el.checked?[...new Set([...state.datasets,el.dataset.dataset])]:state.datasets.filter(id=>id!==el.dataset.dataset);updateDatasetSelection();}

@@ -1,0 +1,466 @@
+// A comparison is a page-local selection of immutable batches, never a new task.
+window.TVVComparisons = function ({q, api, state, displayDate, renderStages, viewTask, renderHistory, showError, current, tasks}) {
+  const host = q('#web-comparison');
+  const marked = {consistency: new Set(), eval: new Set(), perf: new Set()};
+  const labels = {consistency: '接口一致性', eval: '效果', perf: '性能'};
+  const renderers = {consistency: window.TVVCompareConsistency, eval: window.TVVCompareEval, perf: window.TVVComparePerf};
+  let session = null;
+
+  function el(tag, text = '', className = '') {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== '') node.textContent = text;
+    return node;
+  }
+  function button(text, click, key, cls = 'cmp-button') {
+    const node = el('button', text, cls);
+    node.type = 'button';
+    node.dataset.focus = key;
+    node.onclick = click;
+    return node;
+  }
+  function select(label, options, value, onChange) {
+    const wrap = el('label', label), input = el('select');
+    input.dataset.focus = label;
+    input.setAttribute('aria-label', label);
+    for (const [key, name, disabled] of options) {
+      const option = new Option(name, key, false, value === key);
+      option.disabled = !!disabled;
+      input.append(option);
+    }
+    input.onchange = () => onChange(input.value);
+    wrap.append(input);
+    return wrap;
+  }
+  function checkbox(label, checked, onChange, key) {
+    const input = el('input');
+    input.type = 'checkbox';
+    input.setAttribute('aria-label', label);
+    input.dataset.focus = key;
+    input.checked = checked;
+    input.onchange = () => onChange(input.checked);
+    return input;
+  }
+  function restoreFocus(key, fallback) {
+    if (!key) return;
+    const target = [...host.querySelectorAll('[data-focus]')].find(n => n.dataset.focus === key && !n.disabled);
+    (target || fallback)?.focus({preventScroll:true});
+  }
+  const channel = row => row.channel ? '渠道 ' + row.channel : '默认渠道';
+  const identity = row => [row.provider, channel(row), displayDate(row.created)].join(' · ');
+  const batchLabel = row => row.kind === 'archive' ? identity(row)+' · '+row.summary : identity(row);
+  const aligned = (a,b) => a.model.toLowerCase() === b.model.toLowerCase() && a.group === b.group;
+  const canSelect = t => t.status === 'succeeded' || (t.spec.mode === 'perf' && ['partial','early_stopped'].includes(t.status));
+  const singleSide = t => t.spec.mode === 'consistency' && t.spec.options?.operation==='record';
+  const selectable = t => canSelect(t) && !singleSide(t);
+  const byTime = (a,b) => (Date.parse(b.created)||0) - (Date.parse(a.created)||0);
+  const idList = (ids,ref) => [...new Set(ref ? [ref,...ids] : ids)];
+  const valid = (s,ids,ref) => ids.length && (s.mode === 'consistency' || idList(ids,ref).length > 1);
+
+  function historyButtons() {
+    const n = marked[state.historyTab].size;
+    q('#cmp-selected').disabled = !n;
+    q('#cmp-selected').textContent = n ? '对比所选（' + n + '）' : '对比所选';
+    q('#cmp-clear').hidden = !n;
+  }
+  function history(filtered) {
+    const saved = marked[state.historyTab];
+    const available = new Set(tasks().filter(selectable).map(t => t.id));
+    for (const id of saved) if (!available.has(id)) saved.delete(id);
+    historyButtons();
+    const rows = q('#web-history-rows').rows;
+    filtered.forEach((t,i) => {
+      if (!selectable(t)) return;
+      const box = checkbox('选择批次 ' + t.spec.model + ' ' + displayDate(t.created) + ' #' + t.id.slice(0,8),
+        saved.has(t.id), checked => {
+          if (checked) saved.add(t.id); else saved.delete(t.id);
+          historyButtons();
+        }, 'history-' + t.id);
+      box.dataset.compareTask = t.id;
+      const label = el('label', '', 'cmp-history-check');
+      label.append(box);
+      rows[i].querySelector('.th-task-head').prepend(label);
+    });
+  }
+  function report(t) {
+    const viewing = session?.inspect === t.id;
+    q('#cmp-task').hidden = viewing || !selectable(t);
+    q('#cmp-resume').hidden = !viewing;
+  }
+  function stageChanged() {
+    if (state.stage === 4) {
+      q('#cmp-task').hidden = true;
+      q('#cmp-resume').hidden = true;
+      if (current()?.id === state.taskId) report(current());
+      if (session?.inspect === state.taskId) return;
+    }
+    if (state.stage !== 7) {
+      session = null;
+      host.replaceChildren();
+    }
+  }
+  function enter() {
+    state.stage = 7;
+    renderStages();
+    host.scrollIntoView({block:'start'});
+  }
+  function exit(s) {
+    if (session !== s) return;
+    if (s.origin) {
+      state.taskTab = s.originTab;
+      viewTask(s.origin).then(() => window.scrollTo(0,s.scroll)).catch(showError);
+    } else {
+      state.stage = 3;
+      state.historyTab = s.mode;
+      renderStages();
+      renderHistory();
+      window.scrollTo(0,s.scroll);
+    }
+  }
+  function header(s,title,cancel) {
+    const area = el('div','','cmp-heading');
+    const back = button('← '+(cancel?'取消调整':s.origin?'返回原报告':'返回历史'),
+      cancel?() => showResults(s):() => exit(s),'back','cmp-link');
+    area.append(back, el('h2',title));
+    host.replaceChildren(area);
+    return area;
+  }
+  function notice(s,text,reload=false) {
+    if (session !== s) return;
+    const warning = el('p',text,'cmp-info');
+    warning.setAttribute('role','alert');
+    if (reload) {
+      const retry=button('重新加载并选择',()=>open(s.mode,s.origin?[s.origin]:[],s.origin,false,s),'reload','cmp-link');
+      warning.append(' ',retry);
+    }
+    host.querySelector('.cmp-heading').after(warning);
+    warning.scrollIntoView({block:'nearest'});
+  }
+  function setScope(s,first,selected) {
+    s.scope = first;
+    s.pool = s.available.filter(i=>aligned(i,first)).sort(byTime);
+    s.draft = selected;
+    s.draftRef = s.mode==='eval' ? s.pool.find(i=>i.kind==='official_test')?.id || '' : '';
+    s.expanded = new Map();
+    s.columnMenu = false;
+    s.settings = {};
+  }
+  async function open(mode, taskIds, origin, immediate, previous=null) {
+    const s = {mode, origin, originTab:previous?.originTab??state.taskTab, scroll:previous?.scroll??window.scrollY, inspect:'', results:null};
+    session = s;
+    enter();
+    header(s,'选择对比批次');
+    host.append(el('p','正在读取可用批次…','cmp-note'));
+    try {
+      const {items} = await api('/comparisons/'+mode);
+      if (session !== s) return;
+      s.available = items.filter(i=>!i.disabled);
+      s.index = new Map(s.available.map(i=>[i.id,i]));
+      const batches = s.available.filter(i=>i.kind!=='upstream');
+      // Intersect possible reference versions before choosing any interface report.
+      const byTask = taskIds.map(id => batches.filter(i=>i.task_id===id));
+      const missing = byTask.findIndex(list=>!list.length);
+      if (missing>=0) {
+        const id = taskIds[missing];
+        const reason = items.find(i=>i.task_id===id)?.disabled;
+        throw new Error('任务 #'+id.slice(0,8)+' 暂不可比。'+(reason || '没有匹配的有效批次，请重新选择。'));
+      }
+      const first = taskIds.length ? byTask[0].find(i=>byTask.every(list=>list.some(r=>aligned(i,r)))) :
+        batches.find(i=>previous?.scope && aligned(i,previous.scope)) || batches[0];
+      if (!first) {
+        if (taskIds.length) throw new Error(mode==='consistency' ?
+          '所选任务的原厂存档版本、模型或规则不同，请选择同一组任务。' : '请选择同一标准模型下的测试批次。');
+        throw new Error(mode==='consistency' ? '暂无可比批次。需要同一标准模型下有效的原厂 API 存档和供应商实测存档或已核实的对比报告。' :
+          '暂无可用批次，请先完成'+labels[mode]+'测试或导入本地实测基线。');
+      }
+      const selected = byTask.map(list=>list.find(i=>aligned(i,first)).id);
+      setScope(s,first,selected);
+      if (immediate && valid(s,selected,s.draftRef)) await run(s,selected,s.draftRef);
+      else picker(s);
+    } catch (error) {
+      if (session !== s) return;
+      header(s,'选择对比批次');
+      notice(s,error.message);
+    }
+  }
+
+  function referenceControl(s,ids,ref,editing) {
+    const choices = s.pool.filter(i => ['official_test','vendor_test','upstream'].includes(i.kind)||ids.includes(i.id));
+    const counts = new Map();
+    const names = choices.map(i=>{
+      const name=i.kind==='upstream'?i.provider:identity(i);
+      counts.set(name,(counts.get(name)||0)+1);
+      return name;
+    });
+    const opts = choices.map((i,n)=>{
+      const suffix=counts.get(names[n])>1 && i.task_id ? ' #'+i.task_id.slice(0,8) : '';
+      return [i.id,names[n]+suffix,!editing&&!valid(s,ids,i.id)];
+    });
+    opts.push(['','不设对照',!editing&&!valid(s,ids,'')]);
+    return select('对照',opts,ref,next=>{
+      if (editing) { s.draftRef=next; picker(s); }
+      else run(s,ids,next);
+    });
+  }
+
+  function batchRow(s,row,latest,group) {
+    const selected=s.draft.includes(row.id);
+    const pinned=s.origin && row.task_id===s.origin;
+    const reference=row.id===s.draftRef;
+    const wrapper=el('div','','cmp-run'+(latest?'':' cmp-past')+(selected?' is-checked':''));
+    const who=el('div','','cmp-vendor');
+    if (latest) {
+      who.append(el('strong',row.provider),el('span',channel(row),'cmp-muted'));
+    } else who.append(el('span','↳ 较早批次','cmp-muted'));
+    const test=el('label','','cmp-batch');
+    if (!selected && reference) {
+      test.append(el('span','对照','cmp-mark'));
+    } else {
+      const input=checkbox('选择 '+batchLabel(row),selected,on=>{
+        if (on) s.draft.push(row.id);
+        else {
+          s.draft=s.draft.filter(id=>id!==row.id);
+          if (reference) s.draftRef='';
+        }
+        picker(s,!on&&!latest?'group-'+group:'');
+      },'batch-'+row.id);
+      input.dataset.batch=row.id;
+      input.disabled=!!pinned;
+      test.append(input);
+    }
+    test.append(el('span',displayDate(row.created),'cmp-time'));
+    const badge=pinned?'当前报告':reference&&selected?'对照':latest&&!reference?'最新':selected?'已选':'';
+    if (badge) test.append(el('span',badge,'cmp-mark'));
+    if (row.task_id) test.append(el('small','#'+row.task_id.slice(0,8),'cmp-muted'));
+    const summary=el('div',row.summary,'cmp-muted cmp-coverage');
+    const type={official_test:'原厂实测基线',vendor_test:'供应商实测基线',archive:'接口存档'}[row.kind];
+    if (type) summary.append(el('span',type,'cmp-sub'));
+    wrapper.append(who,test,summary);
+    return wrapper;
+  }
+  function batchGroup(s,rows) {
+    const wrap=el('div','','cmp-channel');
+    const [first,...older]=rows;
+    const key=first.id;
+    const count=s.expanded.get(key)||0;
+    const visible=r=>s.draft.includes(r.id)||r.id===s.draftRef;
+    const hidden=older.filter(r=>!visible(r));
+    const shown=older.filter((r,i)=>i<count||visible(r));
+    const line=batchRow(s,first,true,key);
+    const name=first.provider+' '+channel(first);
+    wrap.setAttribute('role','group');
+    wrap.setAttribute('aria-label',name);
+    if (hidden.length) {
+      const toggle=button(count?'收起未选 ▴':'另 '+hidden.length+' 批 ▾',()=>{
+        s.expanded.set(key,count?0:older.indexOf(hidden[Math.min(2,hidden.length-1)])+1);
+        picker(s);
+      },'group-'+key,'cmp-link cmp-fold');
+      toggle.setAttribute('aria-expanded',String(count>0));
+      line.append(toggle);
+    } else line.append(el('span',older.length?'已全部显示':'仅此一批','cmp-muted cmp-fold'));
+    wrap.append(line);
+    for (const r of shown) wrap.append(batchRow(s,r,false,key));
+    const more=older.filter((r,i)=>i>=count&&!visible(r));
+    if (count && more.length) {
+      const next=button('再看 '+Math.min(3,more.length)+' 个更早批次',()=>{
+        s.expanded.set(key,older.indexOf(more[Math.min(2,more.length-1)])+1);
+        picker(s,'group-'+key);
+      },'more-'+key,'cmp-link cmp-more');
+      wrap.append(next);
+    }
+    return wrap;
+  }
+  function picker(s,key) {
+    const focus=key||document.activeElement?.dataset.focus;
+    const editing=!!s.results;
+    header(s,editing?'调整对比批次':'选择对比批次',editing);
+    const controls=el('div','','cmp-toolbar cmp-filters');
+    const models=new Map();
+    for (const row of s.available) {
+      if (row.kind!=='upstream'&&!models.has(row.model.toLowerCase())) models.set(row.model.toLowerCase(),row);
+    }
+    const locked=!!(s.origin||s.draft.length||editing);
+    const model=s.scope.model.toLowerCase();
+    if (models.size>1&&!locked) {
+      controls.append(select('标准模型',[...models.entries()].map(([k,v])=>[k,v.model]),model,next=>{
+        setScope(s,models.get(next),[]); picker(s);
+      }));
+    } else controls.append(el('strong',s.scope.model));
+    controls.append(el('span',labels[s.mode]+'对比','cmp-muted'));
+    if (s.mode==='consistency') {
+      const groups=new Map(s.available.filter(i=>i.model.toLowerCase()===model).map(i=>[i.group,i]));
+      if (groups.size>1&&!locked) {
+        controls.append(select('原厂存档',[...groups.entries()].map(([k,v])=>[k,v.group_label]),s.scope.group,next=>{
+          setScope(s,groups.get(next),[]); picker(s);
+        }));
+      } else controls.append(el('span','原厂存档 · '+s.scope.group_label,'cmp-muted'));
+    }
+    if (!s.origin && s.draft.length && !editing) {
+      controls.append(button('清空选择',()=>{s.draft=[];if(s.draftRef&&!['official_test','vendor_test','upstream'].includes(s.index.get(s.draftRef).kind))s.draftRef='';picker(s);},'clear','cmp-link'));
+    }
+    const area=el('section','','cmp-paper');
+    const heading=el('div','','cmp-run cmp-headings');
+    for (const text of ['供应商 / 渠道','测试批次','测试内容','历史批次']) heading.append(el('span',text));
+    area.append(heading);
+    const grouped=new Map();
+    for (const row of s.pool) {
+      if (row.kind==='upstream') continue;
+      const key=JSON.stringify([row.provider,row.channel]);
+      if (!grouped.has(key)) grouped.set(key,[]);
+      grouped.get(key).push(row);
+    }
+    for (const rows of [...grouped.values()].sort((a,b)=>a[0].provider.localeCompare(b[0].provider,'zh-CN')||
+          a[0].channel.localeCompare(b[0].channel,'zh-CN',{numeric:true}))) area.append(batchGroup(s,rows));
+    const foot=el('div','','cmp-toolbar cmp-picker-foot');
+    if (s.mode==='eval') foot.append(referenceControl(s,s.draft,s.draftRef,true));
+    const ok=valid(s,s.draft,s.draftRef);
+    const extra=s.draftRef&&!s.draft.includes(s.draftRef);
+    const status=el('span',ok?'已选 '+s.draft.length+' 批'+(extra?' + 1 份对照':''):
+      !s.draft.length?'尚未选择批次':s.mode==='perf'?'至少选择两个批次':'再选一批或更换对照','cmp-muted');
+    status.setAttribute('role','status');
+    const submit=button(editing?'更新对比':'开始对比',()=>run(s,s.draft,s.draftRef),'start','th-save-button');
+    submit.disabled=!ok;
+    foot.append(status,submit);
+    area.append(foot);
+    host.append(controls,area);
+    restoreFocus(focus,submit);
+  }
+  async function run(s,chosen,ref) {
+    if (!valid(s,chosen,ref)) return;
+    const ids=idList(chosen,ref);
+    const revisions=Object.fromEntries(ids.map(id=>[id,s.index.get(id).revision]));
+    const prior=s.results;
+    header(s,'读取对比结果…');
+    try {
+      const response=await api('/comparisons/'+s.mode,'POST',{ids,revisions,reference:ref});
+      if (session!==s) return;
+      s.results={ids:[...chosen],ref,rows:response.rows};
+      s.columnMenu=false;
+      showResults(s);
+      host.scrollIntoView({block:'start'});
+    } catch (e) {
+      if (session!==s) return;
+      s.results=prior;
+      if (prior) showResults(s); else picker(s);
+      notice(s,e.message,true);
+    }
+  }
+  function columns(s,label,options,selected,onChange) {
+    const wrap=el('div','','cmp-cols');
+    const toggle=button(label+'（'+selected.length+'）'+(s.columnMenu?' ▴':' ▾'),()=>{
+      s.columnMenu=!s.columnMenu;
+      refresh(s);
+    },'columns');
+    toggle.setAttribute('aria-expanded',String(s.columnMenu));
+    wrap.append(toggle);
+    if (s.columnMenu) {
+      const panel=el('div','','cmp-options');
+      const sections=new Map();
+      for (const item of options) {
+        const name=item.percentile===undefined?'':item.percentile?'统一百分位':'阶段汇总';
+        if (!sections.has(name)) {
+          const section=el('div','','cmp-choices');
+          section.setAttribute('role','group');
+          section.setAttribute('aria-label',name||label);
+          if (name) section.append(el('span',name,'cmp-muted'));
+          sections.set(name,section);
+          panel.append(section);
+        }
+        const checked=selected.includes(item.id);
+        const input=checkbox(item.label,checked,on=>{
+          const next=on?[...selected,item.id]:selected.filter(id=>id!==item.id);
+          if (next.length) onChange(next);
+          const grid=host.querySelector('.cmp-scroll');
+          if (on && grid) grid.scrollLeft=grid.scrollWidth;
+        },'column-'+item.id);
+        input.disabled=checked&&selected.length===1;
+        const row=el('label');
+        row.append(input, item.label);
+        sections.get(name).append(row);
+      }
+      wrap.append(panel);
+    }
+    return wrap;
+  }
+  function nameCell(s,item) {
+    const th=el('th','','cmp-name');
+    th.scope='row';
+    if (item.task_id) {
+      const open=button(item.provider+' ›',async()=>{
+        s.inspect=item.task_id;
+        s.resultScroll=window.scrollY;
+        state.taskTab='results';
+        try {
+          await viewTask(item.task_id);
+          if (s===session) q('#cmp-resume').scrollIntoView({block:'start'});
+        } catch (e) {
+          if (s===session) {s.inspect='';enter();notice(s,e.message);}
+        }
+      },'report-'+item.id,'cmp-link');
+      open.setAttribute('aria-label','查看原报告 '+identity(item));
+      th.append(open);
+    } else th.append(el('strong',item.provider));
+    const prefix=s.results.ref===item.id?'对照 · ':'';
+    if (item.kind==='upstream') th.append(el('span','对照','cmp-sub'));
+    else {
+      th.append(el('span',prefix+channel(item),'cmp-sub'),el('span',displayDate(item.created),'cmp-sub'));
+      if (item.task_id && s.results.rows.some(r=>r.id!==item.id&&identity(r)===identity(item))) {
+        th.append(el('span','#'+item.task_id.slice(0,8),'cmp-sub'));
+      }
+      if (!item.task_id) th.append(el('span',item.kind==='archive'?item.summary:'本地实测基线','cmp-sub'));
+    }
+    return th;
+  }
+  function refresh(s) {
+    const root=host.querySelector('.cmp-content');
+    if (!root||s!==session) return;
+    const focus=document.activeElement?.dataset.focus;
+    const x=root.querySelector('.cmp-scroll')?.scrollLeft||0;
+    const {ids,rows,ref}=s.results;
+    root.replaceChildren();
+    renderers[s.mode]({
+      root,rows,reference:rows.find(r=>r.id===ref)||null,state:s.settings,
+      refresh:()=>refresh(s),el,nameCell:item=>nameCell(s,item),columns:(...args)=>columns(s,...args)
+    });
+    if (s.mode==='eval') root.querySelector('.cmp-toolbar').prepend(referenceControl(s,ids,ref,false));
+    const grid=root.querySelector('.cmp-scroll');
+    if (grid) grid.scrollLeft=x;
+    restoreFocus(focus);
+  }
+  function showResults(s) {
+    const {ids,ref,rows}=s.results;
+    const head=header(s,s.scope.model+' · '+(s.mode==='consistency'?'接口差异矩阵':labels[s.mode]+'对比'));
+    head.append(button('调整批次',()=>{
+      s.draft=ids.slice();
+      s.draftRef=ref;
+      picker(s,'back');
+    },'adjust'));
+    const summary=s.mode==='consistency'?'原厂存档 · '+s.scope.group_label:
+      '已选 '+ids.length+' 批'+(rows.length>ids.length?' + 1 份对照':'');
+    head.lastChild.before(el('span',summary,'cmp-muted'));
+    const content=el('section','','cmp-content cmp-paper');
+    host.append(content);
+    refresh(s);
+  }
+  q('#cmp-clear').onclick=()=>{marked[state.historyTab].clear();renderHistory();};
+  q('#cmp-selected').onclick=()=>open(state.historyTab,[...marked[state.historyTab]],'',true);
+  q('#cmp-by-provider').onclick=()=>open(state.historyTab,[...marked[state.historyTab]],'',false);
+  q('#cmp-task').onclick=()=>{
+    const task=current();
+    if (task?.id===state.taskId) open(task.spec.mode,[task.id],task.id,false);
+  };
+  q('#cmp-resume').onclick=()=>{
+    if (!session?.inspect) return;
+    session.inspect='';
+    enter();
+    window.scrollTo(0,session.resultScroll);
+  };
+  host.addEventListener('keydown',e=>{
+    if (e.key==='Escape' && session?.columnMenu && host.querySelector('.cmp-content')) {
+      session.columnMenu=false;
+      refresh(session);
+      restoreFocus('columns');
+    }
+  });
+  return {history,report,stageChanged};
+};

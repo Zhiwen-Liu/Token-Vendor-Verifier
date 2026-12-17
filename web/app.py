@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from typing import Literal
 
-from . import connectivity, engine, interface, interface_archives
+from . import comparisons, connectivity, engine, interface, interface_archives
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
@@ -1020,6 +1020,7 @@ def create_app(data_dir=None, run_jobs=True):
             store.db.close()
 
     app = FastAPI(lifespan=lifespan)
+    comparisons.register(app, store)
     app.state.store, app.state.runner = store, runner
     app.state.environment = environment
     app.state.auth = auth
@@ -1510,6 +1511,7 @@ def create_app(data_dir=None, run_jobs=True):
             raise ValueError('密钥不能包含控制字符')
         skipped_from_archive = []
         archive_updated = None
+        archive_classification = None
         if spec['mode'] == 'consistency':
             opts = spec['options']
             op = opts['operation']
@@ -1539,6 +1541,10 @@ def create_app(data_dir=None, run_jobs=True):
                 interface_archives.check_target_classification(
                     arc, opts.get(prefix + '-standard-model'), opts.get(prefix + '-source-kind'))
                 archive_updated = arc['updated']
+                if op in ('compare', 'direct'):
+                    # A later edit of the destination must not change what B represented.
+                    archive_classification = dict(id=target_id, standard_model=arc.get('standard_model') or '',
+                                                  source_kind=arc['source_kind'])
                 origin = spec.get('target_b') or dict(model=spec['model'], provider_name=opts.get('provider-name'))
                 binding = {**(target_b or obj), **origin, 'channel': (origin if target_b else opts).get('channel', '')}
                 conflicts = interface_archives.source_differences(arc, binding)
@@ -1567,6 +1573,8 @@ def create_app(data_dir=None, run_jobs=True):
             baselines.save_snapshot(store.directory / 'tasks' / task_id, payload, baseline)
         if archive_updated:
             payload['archive_updated'] = archive_updated
+        if archive_classification:
+            payload['archive_classification'] = archive_classification
         if skipped_from_archive:
             payload['skipped_from_archive'] = skipped_from_archive
         if reference is not None and reference.get('identity'):

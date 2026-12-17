@@ -1,0 +1,166 @@
+/* The batch picker and comparison stay within the existing history workspace. */
+#tvv-concept #web-comparison {
+  --cmp-pad: 18px;
+  --cmp-row: light-dark(#f5f8fc,#272f39);
+  --cmp-good: light-dark(#11704c,#7bdfb3);
+  --cmp-bad: light-dark(#ae3528,#ffac9c);
+  container-type: inline-size;
+  scroll-margin-top: 15px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap:anywhere;
+}
+#tvv-concept :is(.cmp-history-head,.cmp-heading,.cmp-toolbar,.cmp-toolbar label,.cmp-segments,.cmp-choices,.cmp-vendor,.cmp-batch) {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:9px;
+  min-width:0;
+}
+#tvv-concept :is(.cmp-history-head,.cmp-heading) {justify-content:space-between;gap:12px;margin-bottom:14px}
+#tvv-concept .cmp-heading h2 {font-size:20px;flex:1 1 210px}
+#tvv-concept .cmp-history-check {display:inline-flex;align-items:center;justify-content:center;min-width:24px;min-height:24px}
+#tvv-concept .th-history-table tr:has([data-compare-task]:checked) {background:var(--th-tint)}
+#tvv-concept :is(.cmp-button,.cmp-toolbar select,.cmp-cols button,.cmp-segments button) {
+  border:1px solid var(--th-line);
+  background:var(--th-panel);
+  color:var(--th-text);
+  border-radius:7px;
+  font-size:13px;
+  min-height:36px;
+  padding:6px 11px;
+  max-width:100%;
+  min-width:0;
+  width:auto;
+  line-height:1.5;
+}
+#tvv-concept .cmp-toolbar .th-save-button {font-size:13px;min-height:36px;padding:7px 14px}
+#tvv-concept .cmp-toolbar label {font-size:13px;max-width:100%;color:var(--th-muted);gap:7px}
+#tvv-concept .cmp-toolbar select {max-width:min(100%,390px);text-overflow:ellipsis;appearance:auto}
+#tvv-concept .cmp-link {background:transparent;border:0;padding:3px 0;color:var(--th-accent);text-align:inherit;font-size:13px}
+#tvv-concept .cmp-link:hover {text-decoration:underline;text-underline-offset:3px;box-shadow:none}
+#tvv-concept :is(.cmp-muted,.cmp-sub,.cmp-note) {font-size:12px;color:var(--th-muted);font-weight:400}
+#tvv-concept .cmp-sub {display:block;margin-top:3px}
+#tvv-concept .cmp-good {color:var(--cmp-good)}
+#tvv-concept .cmp-bad {color:var(--cmp-bad)}
+#tvv-concept .cmp-paper {
+  background:var(--th-panel);
+  border:1px solid var(--th-line);
+  border-radius:12px;
+  min-width:0;
+  overflow:clip;
+}
+#tvv-concept .cmp-filters {margin-bottom:14px;gap:10px 16px}
+#tvv-concept .cmp-filters .cmp-link {margin-left:auto}
+#tvv-concept .cmp-run {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1.65fr) minmax(0,1fr) 96px;
+  gap:10px;
+  align-items:center;
+  padding:7px var(--cmp-pad);
+  min-height:58px;
+  border-top:1px solid var(--th-line);
+}
+#tvv-concept .cmp-headings {
+  background:var(--cmp-row);color:var(--th-muted);font-size:12px;
+  border-top:0;min-height:39px;
+}
+#tvv-concept .cmp-headings span:last-child,#tvv-concept .cmp-fold {text-align:right;justify-self:end}
+#tvv-concept .cmp-channel .cmp-batch {gap:6px 9px;min-height:38px;font-size:13px}
+#tvv-concept .cmp-batch:has(input:enabled),#tvv-concept :is(.cmp-toolbar label:has(input),.cmp-history-check) {cursor:pointer}
+#tvv-concept .cmp-paper input[type=checkbox],#tvv-concept .cmp-history-check input {margin:0;width:16px;height:16px}
+#tvv-concept .cmp-mark {font-size:11px;color:var(--th-accent);background:var(--th-tint);border-radius:4px;padding:2px 6px}
+#tvv-concept .cmp-vendor {gap:3px 10px}
+#tvv-concept .cmp-vendor strong {font-weight:550}
+#tvv-concept .cmp-past {background:var(--cmp-row);min-height:46px;padding-block:3px}
+#tvv-concept .cmp-past .cmp-vendor {padding-left:18px}
+#tvv-concept .cmp-more {width:100%;padding:8px;background:var(--cmp-row);text-align:center}
+#tvv-concept .cmp-run.is-checked {background:var(--th-tint)}
+#tvv-concept .is-checked .cmp-time {color:var(--th-accent);font-weight:550}
+#tvv-concept .is-checked .cmp-mark {background:var(--th-panel)}
+#tvv-concept .cmp-picker-foot {border-top:1px solid var(--th-line);padding:14px var(--cmp-pad);gap:12px}
+#tvv-concept .cmp-picker-foot span[role=status] {margin-left:auto}
+#tvv-concept .cmp-content>.cmp-toolbar {padding:14px var(--cmp-pad);gap:12px 20px}
+#tvv-concept .cmp-segments {padding:3px;gap:2px;border-radius:8px;background:var(--cmp-row);flex-wrap:nowrap}
+#tvv-concept .cmp-segments span {padding:0 6px}
+#tvv-concept .cmp-segments button {min-width:48px;min-height:30px;border-color:transparent;background:transparent;padding:3px 8px;color:var(--th-muted)}
+#tvv-concept .cmp-segments button[aria-pressed=true],#tvv-concept .cmp-cols button[aria-expanded=true] {
+  color:var(--th-accent);background:var(--th-tint);font-weight:600;
+  border-color:color-mix(in srgb,var(--th-accent) 45%,var(--th-line));
+}
+#tvv-concept .cmp-cols {display:contents}
+#tvv-concept .cmp-cols button {margin-left:auto}
+#tvv-concept .cmp-options {flex:1 1 100%;min-width:0}
+#tvv-concept .cmp-choices {gap:4px 21px}
+#tvv-concept .cmp-choices>span {width:70px}
+#tvv-concept .cmp-choices label {min-height:30px;color:var(--th-text)}
+#tvv-concept .cmp-choices label:has(:checked) {color:var(--th-accent)}
+#tvv-concept .cmp-scroll {max-width:100%;overflow-x:auto}
+#tvv-concept .cmp-table {width:100%;border-collapse:separate;border-spacing:0;table-layout:auto}
+#tvv-concept .cmp-table :is(th,td) {
+  padding:13px var(--cmp-pad);
+  text-align:right;
+  border:0;
+  border-top:1px solid var(--th-line);
+  min-width:115px;
+  color:var(--th-text);
+  font-size:14px;
+  vertical-align:middle;
+}
+#tvv-concept .cmp-table thead th {background:var(--cmp-row);font-weight:550;font-size:13px}
+#tvv-concept .cmp-table th:first-child {
+  position:sticky;
+  left:0;
+  z-index:1;
+  min-width:186px;
+  width:22%;
+  text-align:left;
+  box-shadow:1px 0 var(--th-line);
+}
+#tvv-concept .cmp-table tbody th:first-child {background:var(--th-panel)}
+#tvv-concept .cmp-table .cmp-reference>*,
+#tvv-concept .cmp-table tbody .cmp-reference th:first-child {background:var(--th-tint)}
+#tvv-concept .cmp-table td.cmp-muted {color:var(--th-muted);font-size:12px}
+#tvv-concept .cmp-name .cmp-link {font-weight:550;overflow-wrap:anywhere}
+#tvv-concept .cmp-table .cmp-score {font-size:14px;font-weight:550}
+#tvv-concept .cmp-table .cmp-score[aria-expanded=true] {text-decoration:underline;text-underline-offset:4px}
+#tvv-concept .cmp-info {font-size:13px;padding:13px var(--cmp-pad);background:var(--cmp-row);border-top:1px solid var(--th-line)}
+#tvv-concept .cmp-info[role=alert] {color:var(--cmp-bad);margin-bottom:12px}
+#tvv-concept .cmp-note {padding:11px var(--cmp-pad);border-top:1px solid var(--th-line)}
+@container (max-width:750px) {
+  #tvv-concept .cmp-paper {--cmp-pad:12px}
+  #tvv-concept .cmp-run {grid-template-columns:minmax(0,1fr) minmax(0,1.75fr) minmax(0,1fr) 74px;gap:7px}
+  #tvv-concept .cmp-table :is(th,td) {min-width:106px;padding:11px 9px}
+  #tvv-concept .cmp-table th:first-child {min-width:137px}
+  #tvv-concept .cmp-toolbar select {max-width:min(100%,270px)}
+}
+@container (max-width:585px) {
+  #tvv-concept .cmp-choices>span {width:100%;margin-top:8px}
+  #tvv-concept .cmp-heading h2 {font-size:17px;order:3;flex-basis:100%}
+  #tvv-concept .cmp-run {grid-template-columns:minmax(0,1fr) auto;gap:4px;padding-block:10px 5px}
+  #tvv-concept .cmp-headings {display:none}
+  #tvv-concept .cmp-vendor {grid-row:1;grid-column:1}
+  #tvv-concept .cmp-coverage {grid-row:1;grid-column:2;text-align:right;max-width:112px}
+  #tvv-concept .cmp-batch {grid-row:2;grid-column:1}
+  #tvv-concept .cmp-channel .cmp-batch {font-size:12px;gap:3px 6px}
+  #tvv-concept .cmp-fold {grid-column:2;grid-row:2}
+  #tvv-concept .cmp-past .cmp-vendor {display:none}
+  #tvv-concept .cmp-past .cmp-batch {grid-row:1;padding-left:7px}
+  #tvv-concept .cmp-past {padding-block:4px}
+  #tvv-concept .cmp-picker-foot label {flex:1 1 100%}
+  #tvv-concept .cmp-toolbar label {flex-wrap:nowrap;white-space:nowrap}
+  #tvv-concept .cmp-choices label {white-space:normal}
+  #tvv-concept .cmp-toolbar label:has(select) {flex:1 1 100%}
+  #tvv-concept .cmp-segments {width:100%}
+  #tvv-concept .cmp-segments button {flex:1;min-width:44px;padding-inline:4px}
+  #tvv-concept .cmp-segments span {padding-inline:2px}
+  #tvv-concept .cmp-content>.cmp-toolbar {gap:9px}
+  #tvv-concept .cmp-toolbar select {max-width:100%;width:0;flex:1 1 145px}
+  #tvv-concept .cmp-filters label {flex:1 1 100%}
+  #tvv-concept .cmp-table th:first-child {min-width:114px}
+  #tvv-concept .cmp-sub {font-size:11px}
+}
+@media(pointer:coarse) {
+  #tvv-concept :is(.cmp-toolbar label,.cmp-toolbar button,.cmp-button,.cmp-link,.cmp-channel label,.cmp-history-check,.cmp-toolbar select) {min-height:44px}
+  #tvv-concept .cmp-toolbar select {font-size:16px}
+  #tvv-concept .cmp-history-check {min-width:44px}
+}

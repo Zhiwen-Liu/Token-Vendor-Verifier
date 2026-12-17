@@ -1,0 +1,13 @@
+#tvv-concept .cmp-interface{container-type:inline-size}
+#tvv-concept .cmp-interface .cmp-table :is(th,td){text-align:left;white-space:normal;overflow-wrap:anywhere}
+#tvv-concept .cmp-interface .cmp-table thead th{min-width:172px}
+#tvv-concept .cmp-interface .cmp-table th:first-child{width:clamp(142px,34cqw,320px);min-width:clamp(142px,34cqw,320px)}
+#tvv-concept .cmp-interface .cmp-verdict{white-space:normal;text-align:left;justify-content:flex-start}
+#tvv-concept .cmp-interface .cmp-verdict::after{content:'⌄';margin-left:5px;font-size:12px;display:inline-block}
+#tvv-concept .cmp-interface .cmp-verdict[aria-expanded=true]::after{transform:rotate(180deg)}
+#tvv-concept .cmp-interface [data-verdict="consistent"]{color:light-dark(#157451,#7cdfae)}
+#tvv-concept .cmp-interface [data-verdict="A"]{color:light-dark(#ae2834,#ffaaa8)}
+#tvv-concept .cmp-interface [data-verdict="B"]{color:light-dark(#925512,#ffc478)}
+#tvv-concept .cmp-interface .cmp-table .cmp-case-row td{position:static;padding:0}
+#tvv-concept .cmp-interface .cmp-case-row .cmp-info{position:sticky;left:0;max-width:100cqw;margin:0;line-height:1.6}
+#tvv-concept .cmp-interface .cmp-case-row ul{margin:6px 0 0;padding-left:18px}
