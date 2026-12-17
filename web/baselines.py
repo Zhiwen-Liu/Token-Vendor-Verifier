@@ -46,13 +46,6 @@ def provenance(spec):
     return stamps
 
 
-def catalog(store, mode):
-    if mode != 'eval':
-        return RELEASES
-    versions = {**store.eval_updates.releases(), **RELEASES}
-    return {v: versions[v] for v in sorted(versions, reverse=True)}
-
-
 def release(version, versions=RELEASES):
     if version not in versions:
         raise ValueError('未找到指定的官方基线版本')
@@ -60,7 +53,8 @@ def release(version, versions=RELEASES):
 
 
 def copy_to_custom(store, mode, version, model, name):
-    doc = release(version, catalog(store, mode))
+    versions, _ = store.updates[mode].catalog()
+    doc = release(version, versions)
     target = name.strip()
     if not target:
         raise ValueError('请填写自定义模型名称')
@@ -133,10 +127,11 @@ def _custom(store, spec, model, choice):
     return dict(label=labels[choice] + ' · ' + model, rows=list(rows.values()), perf=perf, origin=old)
 
 
-def select(store, spec, choice, model, load_perf):
+def select(store, spec, choice, model, load_perf, *, newest=False):
     target = model.strip() or spec['options'].get('admission-model') or spec['model']
-    versions = catalog(store, spec['mode'])
-    latest = next(iter(versions))
+    versions, default = store.updates[spec['mode']].catalog()
+    # Recalculation explicitly asks for the newest release even after a default rollback.
+    latest = next(iter(versions)) if newest else default
     if not choice:
         # Older clients omit the selector. Preserve manually added models outside the upstream catalog.
         choice = 'latest'

@@ -61,7 +61,29 @@
 #tvv-concept .ev-btn:disabled {opacity:.6}
 #tvv-concept #ev-stats {margin-left:auto;font-size:12px;color:var(--th-muted)}
 #tvv-concept .ev-foot {padding:12px 20px;color:var(--th-muted);font-size:12px;flex-wrap:wrap}
-#tvv-concept #ev-message {margin:0 18px 12px;font-size:13px;color:var(--th-muted)}
+#tvv-concept .up-status {
+  display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;
+  margin:0 20px 12px;font-size:12px;color:var(--th-muted);
+}
+#tvv-concept .up-status button {
+  border:0;background:none;padding:3px 0;color:var(--th-accent);font-size:13px;
+}
+#tvv-concept .up-status [id$="-activate"] {margin-left:auto}
+#tvv-concept :is(#ev-dialog,#pf-dialog):has(.up-changes) {width:min(620px,calc(100% - 24px))}
+#tvv-concept .up-changes {overflow:auto;max-height:25dvh;margin-block:6px 12px}
+#tvv-concept .up-changes table {width:100%;border-collapse:separate;border-spacing:0;font-size:13px;table-layout:fixed}
+#tvv-concept .up-changes :is(th,td) {
+  padding:7px 8px;border-bottom:1px solid var(--th-line);text-align:right;
+  font-variant-numeric:tabular-nums;vertical-align:middle;
+}
+#tvv-concept .up-changes th:first-child {text-align:left;width:50%;font-weight:550}
+#tvv-concept .up-changes thead th {position:sticky;top:0;background:var(--th-bg);font-weight:550}
+#tvv-concept .up-changes small {display:block;font-size:12px;color:var(--th-muted);font-weight:400}
+#tvv-concept .up-excel {margin:12px 0;padding:12px;background:var(--th-bg);border-radius:8px;font-size:13px}
+#tvv-concept .up-excel summary {cursor:pointer;color:var(--th-accent)}
+#tvv-concept .up-excel .th-note {margin:4px 0}
+#tvv-concept .up-excel .up-changes {background:var(--th-panel)}
+#tvv-concept :is(#pf-body,#ev-body) .up-excel a {display:inline;margin-left:8px;color:var(--th-accent)}
 #tvv-concept .ev-remove,#tvv-concept #ev-close {
   margin-top:12px;
   border:0;
@@ -106,6 +128,10 @@
   #tvv-concept .ev-tabs button {font-size:13px;padding:13px 0 10px}
   #tvv-concept .ev-panel .ev-actions {padding:12px 12px 0;justify-content:flex-start}
   #tvv-concept .ev-panel .ev-actions > :is(button,div) {flex:1}
+  #tvv-concept .up-status {margin-inline:12px}
+  #tvv-concept .up-status span {width:100%}
+  #tvv-concept .up-status [id$="-activate"] {margin-left:0}
+  #tvv-concept .up-changes :is(th,td) {padding:6px 4px;font-size:12px}
   #tvv-concept #ev-history {width:100%}
   #tvv-concept .ev-controls {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:12px;gap:10px}
   #tvv-concept .ev-controls > :is(label,div):not(#ev-diff-wrap) {flex-direction:column;align-items:stretch;font-size:12px}

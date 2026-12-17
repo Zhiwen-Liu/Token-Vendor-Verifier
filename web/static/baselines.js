@@ -7,7 +7,6 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
   const labels = {seed:'原有初始值',manual:'手工',task:'待确认来源',official_test:'原厂 API 实测',vendor_test:'供应商实测',official:'上游副本'};
 
   const localChoice = key => ['measured', 'perf_measured'].includes(key);
-  const perfVersions = () => catalog.versions.filter(doc => doc.admission);
   const evalUI = window.TVVEvalBaselines({
     q, api, esc, datasets, tasks, source, feedback, showError, withButton,
     catalog: () => catalog, reload, refreshPerf: () => perfUI.refresh(), refreshPicker: customOptions,
@@ -16,7 +15,7 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
 
   const perfUI = window.TVVPerfBaselines({
     q, api, esc, tasks, feedback, withButton, showError, catalog: () => catalog,
-    refreshPicker: customOptions, source
+    reload, refreshPicker: customOptions, source
   });
   let generation = 0;
   async function customOptions() {
@@ -65,8 +64,8 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     context = next;
     let html = replay?.baseline_ref ? option('pinned', '沿用原任务 · ' + replay.baseline_ref.label) : '';
     const perf = state.mode === 'perf';
-    html += option('latest', perf ? '腾讯上游参考 · 当前版 ' + catalog.perf_latest : '腾讯上游参考 · 最新已确认版 ' + catalog.latest);
-    html += (perf ? perfVersions() : catalog.versions).map(v => option('official:' + v.version, '指定官方版本 · ' + v.version)).join('');
+    html += option('latest', '腾讯上游参考 · 默认版 ' + (perf ? catalog.perf_latest : catalog.latest));
+    html += (perf ? catalog.perf_versions : catalog.versions).map(v => option('official:' + v.version, '指定官方版本 · ' + v.version)).join('');
     html += perf ? option('perf_measured', '本地实测基线') : option('measured', '本地实测基线');
     html += tasks().filter(t => t.spec.mode === state.mode && t.status === 'succeeded')
       .map(t => option('task:' + t.id, '任务 · ' + t.spec.model + ' · ' + t.object.name + ' · #' + t.id.slice(0, 8))).join('');

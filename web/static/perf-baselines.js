@@ -1,5 +1,5 @@
 // Official admission bands and exact local test stages have different matching rules.
-window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, showError, catalog, refreshPicker, source}) {
+window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, showError, catalog, reload, refreshPicker, source}) {
   const el = id => q('#pf-' + id);
   const tabs = [...q('#web-bl-perf-panel').querySelectorAll('[data-pf-source]')];
   const option = (key, text) => '<option value="' + esc(key) + '">' + esc(text) + '</option>';
@@ -14,7 +14,11 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
   const dialog = el('dialog'), grid = el('grid');
   const table = window.TVVPerfTable({grid, onDetails:details});
   let official = true, records = [], generation = 0, modelFilter = null;
-  const versions = () => catalog().versions.filter(v => v.admission);
+  const upstream = window.TVVUpstream({
+    mode:'perf', el, api, esc, catalog, reload, feedback, showError, withButton, popup,
+    select(version) {modelFilter = null; el('diff').checked = false; render(version);}
+  });
+  const versions = upstream.versions;
   const current = () => versions().find(v => v.version === el('version').value) || versions()[0];
 
   function select(id, options, value = el(id).value) {
@@ -24,9 +28,11 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
     return input.value;
   }
 
-  function renderOfficial() {
+  function renderOfficial(target) {
     const docs = versions();
-    select('version', docs.map(d => [d.version, d.version]));
+    const choice = target || el('version').value;
+    select('version', docs.map(d => [d.version, upstream.label(d.version)]),
+      docs.some(d => d.version === choice) ? choice : upstream.active());
     const band = select('band', Object.entries(catalog().bands));
     const doc = current(), older = docs[docs.indexOf(doc)+1];
     el('diff').disabled = !older;
@@ -37,9 +43,8 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
     el('models').textContent = '模型 ' + chosen.length + '/' + models.length;
     const rows = chosen.map(model => ({model, values:doc.admission[model]?.[band], previous:older?.admission[model]?.[band]}));
     table.render({rows, official:true, changesOnly});
-    el('hint').textContent = changesOnly ? '与 ' + older.version + ' 比较，· 表示未变化。' : 'TPS 越高越好，TTFT 越低越好。';
-    el('ref').textContent = 'Tencent · ' + doc.upstream.slice(0,7) +
-      (doc.version === catalog().perf_latest ? ' · 新任务默认版' : ' · 历史版') + ' · 随框架更新';
+    el('hint').textContent = changesOnly ? '与 ' + upstream.name(older.version) + ' 比较，· 表示未变化。' : 'TPS 越高越好，TTFT 越低越好。';
+    el('ref').textContent = upstream.reference(doc);
   }
 
   function renderLocal() {
@@ -72,12 +77,13 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
     el('ref').textContent = rows.filter(r=>r.ready).length + ' / ' + rows.length + ' 条可用于准入';
   }
 
-  function render() {
+  function render(target) {
     for (const tab of tabs) tab.setAttribute('aria-pressed',String((tab.dataset.pfSource==='official')===official));
-    el('upstream').hidden = !official;
+    el('upstream').hidden = el('check').hidden = !official;
     el('actions').hidden = el('local').hidden = official;
-    if (official) renderOfficial();
+    if (official) renderOfficial(target);
     else renderLocal();
+    upstream.render(official);
   }
 
   async function refresh(series, scenario) {
@@ -98,13 +104,14 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
   function open() {
     if (official) render();
     else refresh().catch(showError);
+    upstream.read();
   }
   tabs.forEach(tab => tab.onclick = () => {
     official = tab.dataset.pfSource === 'official';
     render();
     if (!official) refresh().catch(showError);
   });
-  for (const key of ['band','model','bucket','parallel','compare']) el(key).onchange = render;
+  for (const key of ['band','model','bucket','parallel','compare']) el(key).onchange = () => render();
   for (const key of ['version','diff']) el(key).onchange = () => { modelFilter = null; render(); };
 
   function error(e) {
@@ -156,7 +163,7 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
   };
 
   function identityFields(model, kind) {
-    const names = unique([...Object.keys(versions()[0].admission),...records.map(r=>r.model)]);
+    const names = unique([...Object.keys(versions().find(d => d.version === upstream.active()).admission),...records.map(r=>r.model)]);
     return field('标准模型','<input id="pf-standard" required maxlength="300" autocomplete="off" list="pf-names" value="'+esc(model)+'">'+
       '<datalist id="pf-names">'+names.map(m=>option(m,m)).join('')+'</datalist>') +
       field('实测来源','<select id="pf-kind" required>'+option('','请选择来源')+

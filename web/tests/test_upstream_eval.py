@@ -2,19 +2,29 @@
 from contextlib import closing
 from datetime import datetime
 import json
+from pathlib import Path
 import sqlite3
 import threading
 
 import httpx
 import pytest
 
-from web import baselines, upstream_eval as sync
+from web import baselines, upstream as sync, upstream_eval
 from web.tests.test_versioned_baselines import console, submit
 
 
 LATEST = baselines.RELEASES['2026-12-16']
 PREVIOUS = baselines.RELEASES['2026-12-01']
 SHA = 'a' * 40
+ROOT = Path(__file__).resolve().parents[2]
+EVAL_SHEET = (ROOT / 'tvv/eval/效果验收标准.xlsx').read_bytes()
+PERF_SHEET = (ROOT / 'tvv/perf/性能验收标准.xlsx').read_bytes()
+PERF_CODE = (ROOT / 'tvv/perf/scripts/sla_eval.py').read_text()
+
+
+def releases(updater):
+    return {k: v for k, v in updater.catalog()[0].items() if k not in baselines.RELEASES}
+
 
 
 def readme(doc=LATEST):
@@ -30,7 +40,8 @@ def readme(doc=LATEST):
 @pytest.fixture
 def upstream(monkeypatch):
     settings = dict(sha=SHA, date='2026-12-16T06:00:00Z', readme=readme().replace('41.18', '40.0'),
-                    requests=[], failure=None)
+                    requests=[], failure=None, eval_sheet=EVAL_SHEET, perf_sheet=PERF_SHEET,
+                    perf=PERF_CODE.replace('73.1, 37.9', '73.2, 37.9', 1))
 
     def handler(request):
         url = str(request.url)
@@ -41,7 +52,17 @@ def upstream(monkeypatch):
         if url == sync._HEAD:
             return httpx.Response(200, json=[{'sha': settings['sha'],
                                               'commit': {'committer': {'date': settings['date']}}}])
-        assert url == f'{sync._RAW}/{settings["sha"]}/README.md'
+        assert request.url.host == 'api.github.com'
+        assert request.url.params == httpx.QueryParams(ref=settings['sha'])
+        assert request.headers['Accept'] == 'application/vnd.github.raw+json'
+        path = request.url.path.split('/contents/')[-1]
+        if path == 'thvv/perf/scripts/sla_eval.py':
+            return httpx.Response(200, text=settings['perf'])
+        if path.endswith('.xlsx'):
+            mode = 'eval' if '/eval/' in path else 'perf'
+            assert path == f'thvv/{mode}/' + ('效果' if mode == 'eval' else '性能') + '验收标准.xlsx'
+            return httpx.Response(200, content=settings[mode + '_sheet'])
+        assert path == 'README.md'
         return httpx.Response(200, text=settings['readme'])
 
     client = httpx.Client
@@ -56,7 +77,7 @@ def upstream(monkeypatch):
 
 @pytest.mark.parametrize('document', [PREVIOUS, LATEST])
 def test_known_tables(document):
-    assert sync._parse_table(readme(document)) == (document['models'], document['rows'])
+    assert upstream_eval.parse_table(readme(document)) == (document['models'], document['rows'])
 
 
 @pytest.mark.parametrize('old,new', [
@@ -67,42 +88,44 @@ def test_known_tables(document):
 ])
 def test_reject_bad_table(old, new):
     with pytest.raises(ValueError):
-        sync._parse_table(readme().replace(old, new, 1))
+        upstream_eval.parse_table(readme().replace(old, new, 1))
 
 
 def test_confirm_is_pinned_atomic_and_preserves_older_releases(tmp_path, upstream):
-    updater = sync.EvalUpdates(tmp_path)
-    assert updater.due() and updater.releases() == {}
+    updater = sync.OfficialUpdates(tmp_path, 'eval')
+    assert updater.status()['last_checked'] is None and releases(updater) == {}
     status = updater.check()
     pending = status['candidate']
     assert pending['version'] == '2026-12-16_140000_aaaaaaaa'
     assert pending['rows'][0]['scores']['kimi-k3'] == 40
     assert not status['error'] and not status['checking']
-    assert not updater.due() and updater.releases() == {}
-    assert upstream['requests'] == [sync._HEAD, f'{sync._RAW}/{SHA}/README.md']
+    assert updater.status()['last_checked'] and releases(updater) == {}
+    assert upstream['requests'][:2] == [sync._HEAD, f'{sync._API}/contents/README.md?ref={SHA}']
+    assert len(upstream['requests']) == 3 and upstream['requests'][-1].endswith(f'.xlsx?ref={SHA}')
+    assert status['excel']['compared'] and status['excel']['differences']
     with pytest.raises(ValueError):
         updater.confirm('b' * 40)
     pending['rows'].clear()  # The caller's JSON cannot mutate the stored candidate.
-    restarted = sync.EvalUpdates(tmp_path)
+    restarted = sync.OfficialUpdates(tmp_path, 'eval')
     first = restarted.confirm(SHA)
     assert first['rows'] and first['upstream'] == SHA
     assert updater.status()['candidate'] is None
-    assert updater.releases() == {first['version']: first}
+    assert releases(updater) == {first['version']: first}
     with pytest.raises(ValueError):
         updater.confirm(SHA)
     assert updater.check()['candidate'] is None
-    assert upstream['requests'][-1] == sync._HEAD
+    assert upstream['requests'][-2] == sync._HEAD and upstream['requests'][-1].endswith(f'.xlsx?ref={SHA}')
     upstream.update(sha='b' * 40, date='2026-12-16T06:30:00Z',
                     readme=readme().replace('41.18', '0'))
     assert updater.check()['candidate']['upstream'] == 'b' * 40
     second = updater.confirm('b' * 40)
     assert second['rows'][0]['scores']['kimi-k3'] == 0
-    assert list(restarted.releases()) == [second['version'], first['version']]
+    assert list(releases(restarted)) == [second['version'], first['version']]
     assert LATEST['rows'][0]['scores']['kimi-k3'] == 41.18
 
 
 def test_no_changes_invalid_heads_and_superseded_candidate(tmp_path, upstream):
-    updater = sync.EvalUpdates(tmp_path)
+    updater = sync.OfficialUpdates(tmp_path, 'eval')
     upstream['readme'] = readme()
     assert updater.check()['candidate'] is None
     assert not updater.status()['error']
@@ -117,11 +140,11 @@ def test_no_changes_invalid_heads_and_superseded_candidate(tmp_path, upstream):
     assert updater.check()['candidate']['upstream'] == 'c' * 40
     with pytest.raises(ValueError):
         updater.confirm(SHA)
-    assert not updater.releases()
+    assert not releases(updater)
 
 
 def test_check_error_never_overwrites_confirmed_data(tmp_path, upstream):
-    updater = sync.EvalUpdates(tmp_path)
+    updater = sync.OfficialUpdates(tmp_path, 'eval')
     updater.check()
     confirmed = updater.confirm(SHA)
 
@@ -137,15 +160,15 @@ def test_check_error_never_overwrites_confirmed_data(tmp_path, upstream):
         upstream.update(failure=failure, requests=[])
         state = updater.check()
         assert state['error'] and 'private' not in state['error'] and not state['candidate']
-        assert upstream['requests'] == [sync._HEAD] and not updater.due()
-        assert updater.releases() == {confirmed['version']: confirmed}
+        assert upstream['requests'] == [sync._HEAD] and state['last_checked']
+        assert releases(updater) == {confirmed['version']: confirmed}
     with closing(sqlite3.connect(tmp_path / 'state.sqlite')) as db, db:
         db.execute("UPDATE eval_upstream_status SET last_checked='2000-01-01T00:00:00+00:00'")
-    assert updater.due()
+    assert updater.status()['last_checked'].startswith('2000-01-01')
 
 
 def test_damaged_candidate_cannot_be_enabled(tmp_path, upstream):
-    updater = sync.EvalUpdates(tmp_path)
+    updater = sync.OfficialUpdates(tmp_path, 'eval')
     doc = updater.check()['candidate']
     doc['models'].clear()
     for damaged in (json.dumps(doc), '{'):
@@ -154,11 +177,11 @@ def test_damaged_candidate_cannot_be_enabled(tmp_path, upstream):
         assert updater.status()['candidate'] is None
         with pytest.raises(ValueError):
             updater.confirm(SHA)
-        assert not updater.releases()
+        assert not releases(updater)
 
 
-def test_manual_and_timer_do_not_overlap(tmp_path, upstream):
-    updater = sync.EvalUpdates(tmp_path)
+def test_manual_checks_do_not_overlap(tmp_path, upstream):
+    updater = sync.OfficialUpdates(tmp_path, 'eval')
     waiting, release = threading.Event(), threading.Event()
 
     def pause(request):
@@ -172,8 +195,7 @@ def test_manual_and_timer_do_not_overlap(tmp_path, upstream):
     try:
         assert waiting.wait(3)
         assert updater.check()['checking']
-        assert not updater.due()
-        assert not updater.releases()
+        assert not releases(updater)
         with pytest.raises(ValueError):
             updater.confirm(SHA)
     finally:
@@ -183,7 +205,7 @@ def test_manual_and_timer_do_not_overlap(tmp_path, upstream):
 
 
 def test_beijing_midnight_and_same_day_order(tmp_path, upstream):
-    updater = sync.EvalUpdates(tmp_path)
+    updater = sync.OfficialUpdates(tmp_path, 'eval')
     upstream.update(date='2026-12-16T15:59:59Z')
     assert updater.check()['candidate']['version'].startswith('2026-12-16_235959_')
     first = updater.confirm(SHA)
@@ -197,7 +219,7 @@ def test_beijing_midnight_and_same_day_order(tmp_path, upstream):
     assert updater.check()['candidate']['version'].startswith('2026-12-17_000001_')
     upstream.update(date='2026-12-17T00:00:02')
     assert updater.check()['error']
-    assert list(updater.releases()) == [second['version'], first['version']]
+    assert list(releases(updater)) == [second['version'], first['version']]
 
 
 def test_unknown_date_only_release_cannot_be_replaced_without_later_day():
@@ -249,22 +271,23 @@ def test_check_confirm_and_task_snapshots(console, upstream):
     assert client.post(api + '/copy', json=dict(copy, mode='eval')).status_code == 201
 
 
-def test_daily_worker_observes_persisted_check_and_clean_shutdown(tmp_path, upstream):
-    from web.app import _check_eval_updates
+def test_no_background_updates_at_startup_or_while_browsing(tmp_path, upstream, monkeypatch):
+    from web.tests.auth_helpers import AuthenticatedClient, HEADERS, create_app
+    # An old auto-check setting cannot start an updater after this upgrade.
+    monkeypatch.setenv('TVV_EVAL_AUTO_CHECK', '1')
+    threads = []
+    start = threading.Thread.start
 
-    class StopAfterTwoTicks:
-        def __init__(self):
-            self.ticks = 0
+    def record(thread):
+        threads.append(thread.name)
+        start(thread)
 
-        def wait(self, delay):
-            self.ticks += 1
-            return self.ticks > 2
-
-    _check_eval_updates(sync.EvalUpdates(tmp_path), StopAfterTwoTicks())
-    assert len(upstream['requests']) == 2
-    reopened = sync.EvalUpdates(tmp_path)
-    assert not reopened.due()
-    _check_eval_updates(reopened, StopAfterTwoTicks())
-    assert len(upstream['requests']) == 2
-    assert reopened.status()['candidate']['upstream'] == SHA
-    assert reopened.releases() == {}
+    monkeypatch.setattr(threading.Thread, 'start', record)
+    for _ in range(2):
+        with AuthenticatedClient(create_app(tmp_path), headers=HEADERS) as client:
+            assert client.get('/api/official-baselines').status_code == 200
+            for mode in ('eval', 'perf'):
+                status = client.get('/api/official-baselines/updates', params={'mode': mode}).json()
+                assert status['last_checked'] is None
+    assert not upstream['requests']
+    assert 'tvv-eval-updates' not in threads

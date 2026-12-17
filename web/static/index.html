@@ -457,7 +457,7 @@
           <button type="button" data-eval-source="measured" aria-pressed="false">本地实测基线</button>
         </div>
         <div class="ev-actions">
-          <button type="button" id="ev-update" class="ev-btn">检查更新</button>
+          <button type="button" id="ev-update" class="ev-btn" aria-haspopup="dialog">检查更新</button>
           <div id="web-bl-rollback-bar" hidden><button type="button" id="ev-history" class="ev-btn">快照历史</button></div>
           <button type="button" id="ev-import" class="ev-btn ev-primary" hidden>从任务导入</button>
         </div>
@@ -469,7 +469,11 @@
         <label id="ev-diff-wrap"><input id="ev-diff" type="checkbox"><span id="ev-diff-text"></span></label>
         <span id="ev-stats" role="status"></span>
       </div>
-      <p id="ev-message" role="status" hidden></p>
+      <div class="up-status" id="ev-message" hidden>
+        <span role="status" id="ev-status"></span>
+        <button type="button" id="ev-review" aria-haspopup="dialog" hidden>查看核验结果</button>
+        <button type="button" id="ev-activate" aria-haspopup="dialog" hidden>将所选版本设为默认</button>
+      </div>
       <div id="ev-grid" aria-describedby="ev-hint"></div>
       <div class="ev-foot"><span id="ev-hint"></span><span id="ev-ref"></span></div>
     </section>
@@ -489,6 +493,7 @@
           <button type="button" data-pf-source="official" aria-pressed="true">腾讯上游参考 <span class="ev-tag">只读</span></button>
           <button type="button" data-pf-source="measured" aria-pressed="false">本地实测基线</button>
         </div>
+        <div class="ev-actions" id="pf-check"><button type="button" id="pf-update" class="ev-btn" aria-haspopup="dialog">检查更新</button></div>
         <div class="ev-actions" id="pf-actions" hidden>
           <button type="button" class="ev-btn" id="pf-history">快照历史</button>
           <button type="button" class="ev-btn ev-primary" id="pf-import">从任务导入</button>
@@ -505,6 +510,11 @@
         <label>输入长度<select id="pf-bucket"></select></label>
         <label>并发数<select id="pf-parallel"></select></label>
         <label>对比原厂实测<select id="pf-compare"></select></label>
+      </div>
+      <div class="up-status" id="pf-message" hidden>
+        <span role="status" id="pf-status"></span>
+        <button type="button" id="pf-review" aria-haspopup="dialog" hidden>查看核验结果</button>
+        <button type="button" id="pf-activate" aria-haspopup="dialog" hidden>将所选版本设为默认</button>
       </div>
       <div id="pf-grid" aria-describedby="pf-hint"></div>
       <div class="ev-foot"><span id="pf-hint"></span><span id="pf-ref"></span></div>
@@ -533,4 +543,4 @@
     </main>
   </div>
 </div>
-<script src="/archives.js" defer></script><script src="/interface.js" defer></script><script src="/eval-table.js" defer></script><script src="/eval-baselines.js" defer></script><script src="/perf-table.js" defer></script><script src="/perf-baselines.js" defer></script><script src="/perf-coverage.js" defer></script><script src="/baselines.js" defer></script><script src="/app.js" defer></script></body></html>
+<script src="/archives.js" defer></script><script src="/interface.js" defer></script><script src="/eval-table.js" defer></script><script src="/upstream-baselines.js" defer></script><script src="/eval-baselines.js" defer></script><script src="/perf-table.js" defer></script><script src="/perf-baselines.js" defer></script><script src="/perf-coverage.js" defer></script><script src="/baselines.js" defer></script><script src="/app.js" defer></script></body></html>

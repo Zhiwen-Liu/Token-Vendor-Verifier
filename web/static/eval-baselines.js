@@ -11,11 +11,15 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
   const note = text => '<p class="th-note">' + esc(text) + '</p>';
   const item = (name, value) => '<div class="ev-entry"><span>' + esc(name) + '</span><strong>' + esc(value) + '</strong></div>';
   const fmt = v => v == null ? '无' : String(v);
-  const versionName = v => v.replace(/^(\d{4}-\d\d-\d\d)_(\d\d)(\d\d)(\d\d)_(.+)$/, '$1 $2:$3:$4 · $5');
+  const upstream = window.TVVUpstream({
+    mode:'eval', el, api, esc, catalog, reload, feedback, showError, withButton, popup,
+    select(version) {setVersions(version); el('diff').checked = false; render();}
+  });
+  const versionName = upstream.name;
   const table = window.TVVEvalTable({
     grid:el('grid'), models:el('models'), stats:el('stats'), hint:el('hint'), onCell:details
   });
-  let mode = 'official', entries = [], update = null, request = 0;
+  let mode = 'official', entries = [], request = 0;
   const doc = () => catalog().versions.find(d => d.version === versions.value) || catalog().versions[0];
   const previous = () => catalog().versions[catalog().versions.indexOf(doc()) + 1];
 
@@ -77,7 +81,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     for (const tab of tabs) {
       tab.setAttribute('aria-pressed', String(tab.dataset.evalSource === mode));
     }
-    for (const id of ['version-wrap','diff-wrap','update']) el(id).hidden = !official;
+    for (const id of ['version-wrap','diff-wrap']) el(id).hidden = !official;
     el('import').hidden = q('#web-bl-rollback-bar').hidden = el('origin-wrap').hidden = official;
     el('model-label').textContent = mode === 'measured' ? '对比对象' : '对比模型';
     const d = doc(), older = previous();
@@ -95,13 +99,8 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     }
     const rows = [...names].map(([dataset_id,dataset]) => ({dataset_id,dataset}));
     table.render({mode, key:official ? d.version : origin.value, columns, rows, changesOnly});
-    el('ref').textContent = official
-      ? 'Tencent · ' + d.upstream.slice(0, 7) + (d.version === catalog().latest ? ' · 新任务默认版' : ' · 历史版本')
-      : '仅收录本地效果任务导入的成绩。';
-    el('update').textContent = update?.candidate ? '查看更新' : '检查更新';
-    el('message').hidden = !official || !(update?.error || update?.candidate || update?.checking);
-    el('message').textContent = update?.error ? update.error + '。当前参考版本保持不变。' :
-      update?.candidate ? '有待确认的上游更新 · ' + versionName(update.candidate.version) : '正在检查腾讯上游…';
+    el('ref').textContent = official ? upstream.reference(d) : '仅收录本地效果任务导入的成绩。';
+    upstream.render(official);
   }
 
   function selectMode(next) {
@@ -110,8 +109,8 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     render();
   }
   function setVersions(target) {
-    versions.innerHTML = catalog().versions.map(d => option(d.version,versionName(d.version))).join('');
-    if (catalog().versions.some(d => d.version === target)) versions.value = target;
+    versions.innerHTML = catalog().versions.map(d => option(d.version,upstream.label(d.version))).join('');
+    versions.value = catalog().versions.some(d => d.version === target) ? target : upstream.active();
   }
   async function refresh(openMode) {
     const generation = ++request;
@@ -129,7 +128,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     setVersions(versions.value);
     render();
     refresh().catch(showError);
-    api('/official-baselines/updates').then(status => {update = status; render();}).catch(showError);
+    upstream.read();
   }
   versions.onchange = () => {el('diff').checked = false; render();};
   origin.onchange = el('diff').onchange = render;
@@ -199,48 +198,6 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     return item('变化', '新增 ' + added + ' 条 · 更新 ' + changed + ' 条 · 移除 ' + removed + ' 条') +
       '<ul class="ev-changes" tabindex="0">' + rows.join('') + '</ul>';
   }
-
-  function showUpdate(status) {
-    update = status;
-    render();
-    const next = status.candidate, current = catalog().versions[0];
-    let body = item('来源','Tencent / TokenHub-Vendor-Verifier') +
-      item('最近检查',when(status.last_checked)) + item('当前默认版',versionName(current.version));
-    if (!next) {
-      body += note(status.error || (status.checking ? '检查仍在进行，请稍后再试。' : '没有新的效果基线。'));
-      popup('检查腾讯上游更新',body);
-      return;
-    }
-    const changes = [];
-    for (const c of columnsFor(next, current, true)) {
-      for (const r of next.rows) {
-        const before = c.previous[r.dataset_id], after = c.scores[r.dataset_id];
-        if (before !== after) changes.push({model:c.model, dataset:r.dataset, before, after});
-      }
-    }
-    body += item('候选版本',versionName(next.version)) + item('上游提交',next.upstream.slice(0, 12));
-    const added = next.models.filter(m=>!current.models.includes(m));
-    const removed = current.models.filter(m=>!next.models.includes(m));
-    if (added.length) body += item('新增模型',added.join('、'));
-    if (removed.length) body += item('移除模型',removed.join('、'));
-    body += changesHTML(changes) + note('仅更新新建效果任务的默认参考。保留原版本、历史报告和本地实测成绩。');
-    popup('确认上游更新',body,'设为新任务默认版',async () => {
-      const saved = await api('/official-baselines/confirm','POST',{upstream:next.upstream});
-      update = null;
-      await reload();
-      setVersions(saved.version);
-      el('diff').checked = false;
-      render();
-      feedback('已确认上游效果基线 ' + versionName(saved.version));
-    });
-  }
-
-  el('update').onclick = () => {
-    const pending = !!update?.candidate;
-    withButton(el('update'),'正在检查…',() => pending
-      ? api('/official-baselines/updates') : api('/official-baselines/check','POST'))
-      .then(showUpdate).catch(showError);
-  };
 
   function history(scope) {
     const url = '/baselines/snapshots?scope=' + scope;

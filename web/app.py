@@ -7,7 +7,6 @@ import fcntl
 import html
 import io
 import json
-import logging
 import math
 import os
 from pathlib import Path
@@ -36,7 +35,7 @@ from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
 from . import archive_versions, baseline_restore, baselines, perf_measurements, __version__
-from .upstream_eval import EvalUpdates
+from .upstream import OfficialUpdates
 
 
 PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)',
@@ -442,9 +441,19 @@ class StopItemInput(BaseModel):
     item_id: str = Field(min_length=1)
 
 
-class ConfirmEvalUpdate(BaseModel):
+BaselineMode = Literal['eval', 'perf']
+
+
+class ActivateOfficialVersion(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    version: str = Field(min_length=1, max_length=80)
+    current: str = Field(min_length=1, max_length=80)
+
+
+class ConfirmOfficialUpdate(BaseModel):
     model_config = ConfigDict(extra='forbid')
     upstream: str = Field(pattern=r'^[0-9a-f]{40}$')
+    current: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 RestoreScope = Literal['measured', 'other', 'perf', 'perf_measured']
@@ -979,17 +988,6 @@ class Runner:
         self.jobs.put(task_id)
         return True
 
-def _check_eval_updates(updates, stop):
-    # Give startup priority. The persisted last check also applies across restarts.
-    delay = 30
-    while not stop.wait(delay):
-        delay = 15 * 60
-        try:
-            if updates.due():
-                updates.check()
-        except Exception:
-            logging.getLogger(__name__).exception('上游基线检查失败，继续使用已确认版本')
-
 
 def create_app(data_dir=None, run_jobs=True):
     store = Store(data_dir or os.environ.get('TVV_WEB_DATA', engine.ROOT / '.tvv-web'))
@@ -1003,27 +1001,18 @@ def create_app(data_dir=None, run_jobs=True):
     environment = Environment(store.directory, operation_gate, lambda: bool(store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")))
 
     store.initialize_baselines(Path(__file__).parent / 'static' / 'baseline.json')
-    store.eval_updates = EvalUpdates(store.directory)
+    store.updates = {mode: OfficialUpdates(store.directory, mode) for mode in ('eval', 'perf')}
 
     @asynccontextmanager
     async def lifespan(app):
-        stop_updates = threading.Event()
-        updater = None
         lease = (store.directory / 'server.lock').open('a')
         try:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             archive_versions.recover(store)
             if run_jobs:
                 runner.start()
-                if os.environ.get('TVV_EVAL_AUTO_CHECK', '1') != '0':
-                    updater = threading.Thread(target=_check_eval_updates, args=(store.eval_updates, stop_updates),
-                                               name='tvv-eval-updates', daemon=True)
-                    updater.start()
             yield
         finally:
-            stop_updates.set()
-            if updater and updater.is_alive():
-                updater.join(timeout=2)
             environment.close()
             if run_jobs and hasattr(runner, 'thread'):
                 runner.close()
@@ -1714,7 +1703,7 @@ def create_app(data_dir=None, run_jobs=True):
         if spec['mode'] == 'consistency':
             return
         if latest:
-            ref = baselines.select(store, spec, 'latest', '', _load_perf_results)
+            ref = baselines.select(store, spec, 'latest', '', _load_perf_results, newest=True)
             task['baseline_label'] = '离线重算 · ' + ref['label']
         else:
             try:
@@ -1943,21 +1932,26 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.get('/api/official-baselines')
     def official_baselines():
-        versions = baselines.catalog(store, 'eval')
-        return dict(latest=next(iter(versions)), versions=list(versions.values()), bands=baselines.BANDS,
-                    perf_latest=baselines.LATEST)
+        versions, default = store.updates['eval'].catalog()
+        perf, perf_default = store.updates['perf'].catalog()
+        return dict(latest=default, versions=list(versions.values()), bands=baselines.BANDS,
+                    perf_latest=perf_default, perf_versions=list(perf.values()))
 
     @app.get('/api/official-baselines/updates')
-    def eval_update_status():
-        return store.eval_updates.status()
+    def official_update_status(mode: BaselineMode = 'eval'):
+        return store.updates[mode].status()
 
     @app.post('/api/official-baselines/check')
-    def check_eval_updates():
-        return store.eval_updates.check()
+    def check_official_updates(mode: BaselineMode = 'eval'):
+        return store.updates[mode].check()
 
     @app.post('/api/official-baselines/confirm')
-    def confirm_eval_update(data: ConfirmEvalUpdate):
-        return store.eval_updates.confirm(data.upstream)
+    def confirm_official_update(data: ConfirmOfficialUpdate, mode: BaselineMode = 'eval'):
+        return store.updates[mode].confirm(data.upstream, data.current)
+
+    @app.post('/api/official-baselines/activate')
+    def activate_official_version(data: ActivateOfficialVersion, mode: BaselineMode = 'eval'):
+        return store.updates[mode].activate(data.version, data.current)
 
     @app.post('/api/official-baselines/copy', status_code=201)
     def copy_official(data: OfficialCopy):
@@ -2129,15 +2123,15 @@ def create_app(data_dir=None, run_jobs=True):
             return None
         bands = [{'key': k, 'label': lbl} for k, lbl in sla_eval._ADMISSION_BANDS]
         models = []
-        for key in sla_eval._ADMISSION_KEYS:
-            table = sla_eval._ADMISSION_TABLES.get(key) or {}
+        versions, default = store.updates['perf'].catalog()
+        for key, table in versions[default]['admission'].items():
             entries = {}
             for bk, _ in sla_eval._ADMISSION_BANDS:
                 vals = table.get(bk)
                 if vals:
                     entries[bk] = {'tps_p50': vals[0], 'tps_p5': vals[1], 'ttft_p50_s': vals[2], 'ttft_p95_s': vals[3]}
             models.append({'model': key, 'bands': entries})
-        return {'default_ratio': sla_eval.DEFAULT_ADMISSION_RATIO, 'bands': bands, 'models': models}
+        return {'version': default, 'default_ratio': sla_eval.DEFAULT_ADMISSION_RATIO, 'bands': bands, 'models': models}
 
     @app.get('/api/perf-baselines')
     def list_perf_baselines():
