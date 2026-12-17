@@ -1,0 +1,76 @@
+#tvv-concept :is(.arc-toolbar,.arc-tools,.arc-group>header,.arc-toolbar label,.arc-version) {
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+}
+#tvv-concept .arc-toolbar {justify-content:space-between; margin:0 0 16px}
+#tvv-concept .arc-toolbar .arc-tools {gap:20px; text-align:center}
+#tvv-concept .arc-toolbar .arc-tools button {min-height:40px}
+#tvv-concept .arc-toolbar small {display:block; margin-top:4px; font-size:12px; color:var(--th-muted)}
+#tvv-concept .arc-toolbar label {font-weight:600; flex-wrap:nowrap; max-width:100%; white-space:nowrap}
+#tvv-concept #web-arc-model {width:clamp(210px,25vw,350px); min-width:0; font-weight:500}
+#tvv-concept .arc-group {
+  border-radius:12px; background:var(--th-panel); border:1px solid var(--th-line);
+  margin-bottom:16px; overflow:hidden;
+}
+#tvv-concept .arc-group > header {padding:15px 18px; justify-content:space-between; gap:4px 12px}
+#tvv-concept .arc-group h3 span {
+  display:inline-block; margin-left:4px; padding:1px 7px; border-radius:6px;
+  background:var(--th-tint); color:var(--th-accent); font-size:12px; vertical-align:1px;
+}
+#tvv-concept .arc-group small {display:block; color:var(--th-muted); font-size:12px; font-weight:400}
+#tvv-concept .arc-group.th-empty {padding:42px 20px}
+#tvv-concept .arc-group.th-empty h3 {margin-bottom:8px; color:var(--th-text)}
+#tvv-concept .arc-group p.th-empty {border-top:1px solid var(--th-line); padding:22px 16px}
+#tvv-concept .arc-list {width:100%; border-collapse:collapse; table-layout:fixed; font-size:13px; font-variant-numeric:tabular-nums}
+#tvv-concept .arc-list > :is(thead,tbody) > tr > :is(th,td) {
+  border:0; border-top:1px solid var(--th-line); text-align:left; vertical-align:middle;
+  padding:14px 10px; white-space:normal; overflow-wrap:anywhere; font-weight:400; line-height:1.65;
+}
+#tvv-concept .arc-list > thead > tr > th {
+  background:var(--th-bg); font-weight:500; padding-block:7px; color:var(--th-muted); font-size:12px;
+}
+#tvv-concept .arc-list > :is(thead,tbody) > tr > th:first-child {padding-left:18px; width:25%}
+#tvv-concept .arc-list > thead > tr > th:nth-child(2) {width:21%}
+#tvv-concept .arc-list > thead > tr > th:nth-child(3) {width:13%}
+#tvv-concept .arc-list > thead > tr > th:nth-child(4) {width:12%}
+#tvv-concept .arc-list > thead > tr > th:nth-child(5) {width:11%}
+#tvv-concept .arc-list [data-arc-card] strong {color:var(--th-text); font-size:14px; font-weight:600}
+#tvv-concept .arc-list .arc-protocols span {display:block; color:var(--th-muted); font-size:12px}
+#tvv-concept .arc-list .arc-protocols b {font-weight:550; color:var(--th-text)}
+#tvv-concept .arc-list :is(.th-task-action,a) {font-size:13px; text-decoration:none; white-space:nowrap}
+#tvv-concept .arc-list a:hover {text-decoration:underline}
+#tvv-concept .arc-list .arc-detail > td {background:var(--th-bg); padding:16px 18px}
+#tvv-concept .arc-detail .arc-tools {margin:5px 0 10px; gap:6px 16px}
+#tvv-concept .arc-detail .th-table-wrap {background:var(--th-panel); max-height:460px; overflow:auto}
+#tvv-concept .arc-version {padding:12px 0; justify-content:space-between; border-block-start:1px solid var(--th-line)}
+#tvv-concept .arc-version details {min-width:0; flex:1; font-size:12px; color:var(--th-muted)}
+#tvv-concept #web-arc-history {
+  background:var(--th-panel); color:var(--th-text); border:1px solid var(--th-line);
+  border-radius:14px; padding:22px; width:min(580px,calc(100vw - 28px));
+}
+#tvv-concept #web-arc-history::backdrop {background:rgba(16,27,46,.37)}
+#tvv-concept :is(#web-arc-history,#web-bl-interface-dialog) .th-note {margin:10px 0}
+#tvv-concept :is(#web-arc-history,#web-bl-interface-dialog) select {width:100%; min-width:0; text-overflow:ellipsis}
+@media(max-width:1000px) {
+  #tvv-concept .arc-list, #tvv-concept .arc-list > tbody {display:block; min-width:0}
+  #tvv-concept .arc-list > thead {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+  #tvv-concept .arc-list > tbody > tr {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px;
+    padding:15px 18px; border-top:1px solid var(--th-line);
+  }
+  #tvv-concept .arc-list > tbody > tr > :is(th:first-child,td) {padding:0; border:0; width:auto; min-width:0}
+  #tvv-concept .arc-list > tbody > tr > :is(th,.arc-protocols,td:last-child) {grid-column:1/-1}
+  #tvv-concept .arc-list td[data-label]:not(.arc-protocols)::before {content:attr(data-label); color:var(--th-muted); display:block; font-size:12px}
+  #tvv-concept .arc-list .arc-protocols {display:flex; gap:2px 12px; flex-wrap:wrap}
+  #tvv-concept .arc-list td[data-label] button {padding:0}
+  #tvv-concept .arc-list .arc-tools {gap:4px 16px}
+  #tvv-concept .arc-list tr.arc-detail {background:var(--th-bg)}
+}
+@media(max-width:580px) {
+  #tvv-concept .arc-toolbar label {width:100%}
+  #tvv-concept #web-arc-model {flex:1}
+  #tvv-concept .arc-toolbar .arc-tools {gap:12px; justify-content:space-between; width:100%}
+  #tvv-concept .arc-toolbar button {font-size:13px; padding:8px}
+  #tvv-concept .arc-group > header, #tvv-concept .arc-list > tbody > tr {padding:12px}
+  #tvv-concept .arc-list > tbody > tr {grid-template-columns:minmax(0,1fr) auto auto; gap:8px}
+  #tvv-concept .arc-version {display:block}
+}

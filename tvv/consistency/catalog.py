@@ -961,6 +961,16 @@ def _normalize_channel(raw, label='渠道号'):
 ARCHIVE_TAGS = {'official': '官方参考', 'platform': '常用平台', 'snapshot': '版本快照'}
 
 
+def archive_classification(standard_model, source_kind):
+    """Grouping labels are independent of the model and channel sent to the API."""
+    model = standard_model or ''
+    if len(model) > 300 or any(ord(c) < 32 for c in model):
+        raise ValueError('标准模型名称最多 300 字，不能含控制字符')
+    if source_kind not in (None, '', 'official', 'vendor'):
+        raise ValueError('请选择有效的存档来源')
+    return model.strip(), source_kind
+
+
 def normalize(data):
     options = data.get('options', {})
     if 'output-tokens' in options:
@@ -969,6 +979,7 @@ def normalize(data):
         'operation', 'profile', 'reference', 'timeout', 'provider-name', 'channel',
         'archive-id', 'archive-name', 'archive-tag', 'archive-notes', 'skip-existing',
         'sync-archive-id', 'sync-archive-name', 'sync-archive-tag', 'allow-mixed', 'sync-mode',
+        'archive-standard-model', 'archive-source-kind', 'sync-archive-standard-model', 'sync-archive-source-kind',
     }
     if set(options) - allowed_opts:
         raise ValueError('包含未支持的接口测试参数')
@@ -1045,6 +1056,13 @@ def normalize(data):
                 if sync_tag not in ARCHIVE_TAGS:
                     raise ValueError('同步存档标签无效')
                 normalized['sync-archive-tag'] = sync_tag
+    prefix = 'archive' if operation == 'record' else 'sync-archive'
+    model_key, kind_key = prefix + '-standard-model', prefix + '-source-kind'
+    standard_model, source_kind = archive_classification(options.get(model_key), options.get(kind_key))
+    if model_key in options:
+        normalized[model_key] = standard_model
+    if kind_key in options:
+        normalized[kind_key] = source_kind
     model = data.get('model', '').strip()
     if operation != 'offline_compare' and (not model or any(ord(c) < 32 for c in model)):
         raise ValueError('请填写有效模型名称')

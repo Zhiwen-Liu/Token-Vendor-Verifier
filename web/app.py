@@ -444,8 +444,13 @@ class BaselineRollback(BaseModel):
     target: str = Field(min_length=1, max_length=200)
 
 
-class ArchiveCreateInput(BaseModel):
+class ArchiveClassificationInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    standard_model: str | None = Field(default=None, max_length=300)
+    source_kind: Literal['official', 'vendor', ''] | None = None
+
+
+class ArchiveCreateInput(ArchiveClassificationInput):
     name: str = Field(min_length=1, max_length=120)
     profile: str = Field(default='zhipu', max_length=64)
     tag: str = Field(default='platform', max_length=32)
@@ -456,8 +461,7 @@ class ArchiveCreateInput(BaseModel):
     channel: str = Field(default='', max_length=256)
 
 
-class ArchiveUpdateInput(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+class ArchiveUpdateInput(ArchiveClassificationInput):
     name: str | None = Field(default=None, max_length=120)
     tag: str | None = Field(default=None, max_length=32)
     notes: str | None = Field(default=None, max_length=500)
@@ -470,8 +474,7 @@ class ArchiveCloneInput(BaseModel):
     notes: str | None = Field(default=None, max_length=500)
 
 
-class ArchiveFromTaskInput(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+class ArchiveFromTaskInput(ArchiveClassificationInput):
     task_id: str = Field(min_length=1, max_length=128)
     side: Literal['a', 'b'] = 'a'
     archive_id: str | None = Field(default=None, max_length=64)
@@ -505,6 +508,7 @@ class OfflineCompareSideInput(BaseModel):
     type: Literal['archive', 'task']
     id: str = Field(min_length=1, max_length=128)
     side: Literal['a', 'b'] = 'a'
+    expected_updated: str | None = Field(default=None, max_length=64)
 
 
 class OfflineCompareInput(BaseModel):
@@ -512,6 +516,7 @@ class OfflineCompareInput(BaseModel):
     source_a: OfflineCompareSideInput
     source_b: OfflineCompareSideInput
     case_ids: list[str] | None = None
+    official_pair: bool = Field(default=False, strict=True)
 
 
 class Store:
@@ -539,6 +544,16 @@ class Store:
         CREATE TABLE IF NOT EXISTS baseline_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,label TEXT NOT NULL,eval_data TEXT NOT NULL DEFAULT '[]',perf_data TEXT NOT NULL DEFAULT '[]');
         CREATE TABLE IF NOT EXISTS interface_archives(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,profile TEXT NOT NULL,tag TEXT NOT NULL DEFAULT 'platform',notes TEXT NOT NULL DEFAULT '',object_id TEXT NOT NULL DEFAULT '',object_name TEXT NOT NULL DEFAULT '',url TEXT NOT NULL DEFAULT '',anthropic_url TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT '',provider_name TEXT NOT NULL DEFAULT 'unknown',channel TEXT NOT NULL DEFAULT '',created TEXT NOT NULL,updated TEXT NOT NULL);
         ''')
+        # Migrate once, including legacy official tags. Unclassified rows must stay
+        # unclassified on subsequent restarts, even if their old tag is retained.
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            archive_cols = {r['name'] for r in self.db.execute('PRAGMA table_info(interface_archives)')}
+            if 'standard_model' not in archive_cols:
+                self.db.execute("ALTER TABLE interface_archives ADD COLUMN standard_model TEXT NOT NULL DEFAULT ''")
+            if 'source_kind' not in archive_cols:
+                self.db.execute("ALTER TABLE interface_archives ADD COLUMN source_kind TEXT NOT NULL DEFAULT ''")
+                self.db.execute("UPDATE interface_archives SET source_kind='official' WHERE tag='official'")
         obj_cols = {r['name'] for r in self.db.execute('PRAGMA table_info(objects)').fetchall()}
         if 'anthropic_url' not in obj_cols:
             self.db.execute("ALTER TABLE objects ADD COLUMN anthropic_url TEXT NOT NULL DEFAULT ''")
@@ -1147,13 +1162,14 @@ def create_app(data_dir=None, run_jobs=True):
         ch = engine.normalize_channel(data.channel) if data.channel else ''
         return interface_archives.create_archive(
             store, name=data.name, profile=data.profile, tag=data.tag, notes=data.notes,
+            standard_model=data.standard_model, source_kind=data.source_kind,
             object_id=data.object_id, object_name=obj_name, url=obj_url, anthropic_url=anth_url,
             model=data.model, provider_name=data.provider_name or 'unknown', channel=ch,
         )
 
     @app.patch('/api/interface/archives/{archive_id}')
     def update_interface_archive(archive_id: str, data: ArchiveUpdateInput):
-        return interface_archives.update_archive(store, archive_id, name=data.name, tag=data.tag, notes=data.notes)
+        return interface_archives.update_archive(store, archive_id, **data.model_dump(exclude_none=True))
 
     @app.delete('/api/interface/archives/{archive_id}')
     def delete_interface_archive(archive_id: str):
@@ -1173,6 +1189,7 @@ def create_app(data_dir=None, run_jobs=True):
         redact_vals = list(_redact_secrets(task).values())
         return interface_archives.import_from_task(
             store, data.task_id, side=data.side, archive_id=data.archive_id, name=data.name,
+            standard_model=data.standard_model, source_kind=data.source_kind,
             tag=data.tag, notes=data.notes, case_ids=data.case_ids, merge_mode=data.merge_mode,
             secrets=redact_vals, preview=data.preview, allow_mixed=data.allow_mixed, expected_updated=data.expected_updated,
         )
@@ -1250,9 +1267,10 @@ def create_app(data_dir=None, run_jobs=True):
     def offline_compare_interface(data: OfflineCompareInput):
         return interface_archives.run_offline_compare(
             store,
-            source_a=data.source_a.model_dump(),
-            source_b=data.source_b.model_dump(),
+            source_a=data.source_a.model_dump(exclude_none=True),
+            source_b=data.source_b.model_dump(exclude_none=True),
             case_ids=data.case_ids,
+            official_pair=data.official_pair,
         )
 
     @app.get('/api/objects')
@@ -1506,6 +1524,9 @@ def create_app(data_dir=None, run_jobs=True):
                 arc = interface_archives.get_archive(store, target_id)
                 if arc['profile'] != opts['profile']:
                     raise ValueError('同步写入的目标存档与当前厂商套件不一致')
+                prefix = 'archive' if op == 'record' else 'sync-archive'
+                interface_archives.check_target_classification(
+                    arc, opts.get(prefix + '-standard-model'), opts.get(prefix + '-source-kind'))
                 archive_updated = arc['updated']
                 origin = spec.get('target_b') or dict(model=spec['model'], provider_name=opts.get('provider-name'))
                 binding = {**(target_b or obj), **origin, 'channel': (origin if target_b else opts).get('channel', '')}
@@ -1714,7 +1735,10 @@ def create_app(data_dir=None, run_jobs=True):
             task['perf_stages'] = perf_stages(folder / 'work/perf/results')
         task['perf_results'] = _load_perf_results(folder, task)
         if task['spec']['mode'] == 'consistency':
-            task['interface_results'] = interface.summary(store, task_id)
+            results = interface.summary(store, task_id)
+            if isinstance(results, dict) and task['spec'].get('options', {}).get('operation') == 'compare':
+                results['reference_cases'] = interface_archives.reference_case_summaries(folder, results)
+            task['interface_results'] = results
         return task
 
     @app.get('/api/tasks/{task_id}/logs')

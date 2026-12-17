@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Vendor Verifier</title><style>body{margin:0;background:#f7f8fa;padding:20px}body>div{max-width:1180px;margin:auto}@media(max-width:600px){body{padding:0}}</style><link rel="stylesheet" href="/eval-table.css"><link rel="stylesheet" href="/eval-baselines.css"></head><body>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Vendor Verifier</title><style>body{margin:0;background:#f7f8fa;padding:20px}body>div{max-width:1180px;margin:auto}@media(max-width:600px){body{padding:0}}</style><link rel="stylesheet" href="/eval-table.css"><link rel="stylesheet" href="/eval-baselines.css"><link rel="stylesheet" href="/archives.css"></head><body>
 <style>
 #tvv-concept{--th-bg:light-dark(#f7f8fa,#15191d);--th-panel:light-dark(#fff,#1e242a);--th-text:light-dark(#24313d,#e8edf2);--th-muted:light-dark(#637183,#a8b5c2);--th-line:light-dark(#dfe5ec,#39434e);--th-accent:light-dark(#2b5ad7,#9cb9ff);--th-tint:light-dark(#edf3ff,#283956);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--th-text);width:100%;overflow-wrap:anywhere}
 #tvv-concept *{box-sizing:border-box}#tvv-concept [hidden]{display:none!important}#tvv-concept button,#tvv-concept input,#tvv-concept select,#tvv-concept textarea{font:inherit}#tvv-concept h2,#tvv-concept h3,#tvv-concept p{margin:0}#tvv-concept h2{font-size:23px;line-height:1.35;font-weight:650}#tvv-concept h3{font-size:15px;font-weight:600}#tvv-concept .th-window{background:var(--th-bg);border:1px solid var(--th-line);border-radius:12px;overflow:hidden}#tvv-concept .th-top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:18px 24px;background:var(--th-panel);border-bottom:1px solid var(--th-line)}#tvv-concept .th-brand{font-size:19px;font-weight:700;letter-spacing:1px}#tvv-concept .th-small{color:var(--th-muted);font-size:12px}#tvv-concept .th-main{padding:24px}#tvv-concept .th-heading{display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:18px}#tvv-concept .th-mode{display:flex;gap:7px;flex-wrap:wrap}#tvv-concept .th-mode button{border:1px solid var(--th-line);border-radius:7px;padding:8px 15px;background:var(--th-panel);color:var(--th-text)}#tvv-concept .th-mode button[aria-pressed=true]{color:var(--th-accent);border-color:var(--th-accent);background:var(--th-tint)}#tvv-concept .th-panel{padding:16px;background:var(--th-panel);border:1px solid var(--th-line);border-radius:10px;margin-bottom:12px}#tvv-concept .th-panel>h3{margin-bottom:10px}#tvv-concept .th-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}#tvv-concept .th-field{display:flex;flex-direction:column;gap:6px;font-size:13px;min-width:0}#tvv-concept .th-wide{grid-column:1/-1}#tvv-concept input:not([type=checkbox]),#tvv-concept select,#tvv-concept textarea{width:100%;min-width:0;padding:9px 11px;border:1px solid var(--th-line);border-radius:7px;background:var(--th-panel);color:var(--th-text)}#tvv-concept select{appearance:none;-webkit-appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23637183' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 11px center;padding-right:32px}#tvv-concept select:focus{border-color:var(--th-accent);box-shadow:0 0 0 3px rgba(43,90,215,0.12)}#tvv-concept input:disabled{background:var(--th-bg);color:var(--th-muted)}#tvv-concept input::placeholder,#tvv-concept textarea::placeholder{color:var(--th-muted);opacity:1}#tvv-concept textarea{resize:vertical}#tvv-concept input:focus-visible,#tvv-concept select:focus-visible,#tvv-concept textarea:focus-visible,#tvv-concept button:focus-visible,#tvv-concept summary:focus-visible{outline:2px solid var(--th-accent);outline-offset:3px}#tvv-concept input[type=checkbox]{accent-color:var(--th-accent);width:15px;height:15px;flex:none;margin:3px 0 0}#tvv-concept .th-check{display:flex;gap:8px;align-items:flex-start;font-size:13px}#tvv-concept .th-note{margin-top:10px;color:var(--th-muted);font-size:12px}#tvv-concept .th-notice{margin-top:14px;padding:11px 13px;background:var(--th-tint);color:var(--th-text);border-radius:7px;font-size:13px}#tvv-concept .th-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px}#tvv-concept .th-dataset{display:flex;gap:8px;border:1px solid var(--th-line);border-radius:7px;padding:9px 10px;min-width:0;font-size:13px}#tvv-concept .th-dataset:has(input:checked){background:var(--th-tint);border-color:var(--th-accent)}#tvv-concept .th-dataset:has(input:disabled){opacity:.75}#tvv-concept .th-dataset small{display:block;color:var(--th-muted);font-size:11px;margin-top:3px}#tvv-concept .th-advanced{border-top:1px solid var(--th-line);padding-top:14px;margin-top:18px}#tvv-concept .th-advanced summary{font-size:13px;color:var(--th-muted)}#tvv-concept .th-advanced .th-fields{margin-top:14px}#tvv-concept .th-space{margin-top:14px}#tvv-concept .th-footer{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap;margin-top:18px}#tvv-concept .th-footer strong{font-size:14px;font-weight:600}#tvv-concept .th-submit{border:0;border-radius:7px;padding:10px 16px;background:var(--th-tint);color:var(--th-muted)}#tvv-concept .th-empty{margin-top:14px;padding:14px;background:var(--th-bg);border-radius:7px;color:var(--th-muted);font-size:13px}#tvv-concept .th-sources{display:flex;flex-wrap:wrap;gap:12px;margin-top:14px;font-size:12px;color:var(--th-muted)}#tvv-concept a{color:var(--th-accent)}#tvv-concept .th-output-list{margin:10px 0 0;padding-left:20px;font-size:13px;color:var(--th-muted)}#tvv-concept .th-output-list li{margin-top:5px}#tvv-concept .th-current{font-variant-numeric:tabular-nums}
@@ -8,7 +8,7 @@
 @media(pointer:coarse){#tvv-concept button,#tvv-concept .th-check,#tvv-concept .th-dataset{min-height:44px}#tvv-concept input:not([type=checkbox]),#tvv-concept select,#tvv-concept textarea{font-size:16px}}
 #tvv-concept .th-connection-picker{margin-bottom:16px;padding-bottom:16px;border-bottom:1px solid var(--th-line)}#tvv-concept .th-save-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}#tvv-concept .th-save-button{padding:9px 15px;border:1px solid var(--th-accent);border-radius:7px;background:var(--th-tint);color:var(--th-accent)}#tvv-concept .th-save-button:disabled{opacity:.6}#tvv-concept .th-default{color:var(--th-muted);font-size:12px;line-height:1.5}#tvv-concept .th-rules{margin-top:12px;color:var(--th-muted);font-size:12px;display:grid;gap:7px}#tvv-concept .th-default-heading{margin-top:6px!important;margin-bottom:16px!important}
 #tvv-concept .th-stages{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-bottom:24px}#tvv-concept .th-stages button{display:flex;align-items:center;gap:10px;text-align:left;padding:13px 15px;border:1px solid var(--th-line);border-radius:8px;background:var(--th-panel);color:var(--th-muted)}#tvv-concept .th-stages button[aria-current=page]{background:var(--th-tint);border-color:var(--th-accent);color:var(--th-accent)}#tvv-concept .th-stages button:disabled{opacity:.5}#tvv-concept .th-step-number{font-size:12px;font-variant-numeric:tabular-nums}#tvv-concept .th-stage-heading{margin-bottom:18px}#tvv-concept .th-stage-heading p{margin-top:6px}#tvv-concept .th-object-summary{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap;margin-bottom:16px}#tvv-concept .th-link-button{border:1px solid var(--th-line);border-radius:6px;padding:7px 11px;background:var(--th-panel);color:var(--th-accent)}#tvv-concept .th-table-wrap{overflow-x:auto}#tvv-concept table{width:100%;border-collapse:collapse;font-size:13px}#tvv-concept th{padding:11px 8px;border-bottom:1px solid var(--th-line);color:var(--th-muted);text-align:left;font-weight:500}#tvv-concept td{padding:22px 8px;text-align:center;color:var(--th-muted)}#tvv-concept .th-path-help{margin-top:7px;font-size:12px;color:var(--th-muted);display:grid;gap:4px}#tvv-concept .th-path-help code{font:inherit;color:var(--th-text)}
-@media(max-width:460px){#tvv-concept .th-stages{gap:5px}#tvv-concept .th-stages button{flex-direction:column;align-items:flex-start;gap:3px;padding:9px 8px;font-size:12px}}
+@media(max-width:600px){#tvv-concept .th-stages{gap:4px;grid-template-columns:1fr 1fr 1.25fr 1fr 1fr}#tvv-concept .th-stages button{justify-content:center;padding:9px 0;font-size:clamp(10px,3.1vw,12px)}}
 #tvv-concept .th-object-picker{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap}#tvv-concept .th-object-picker .th-field{flex:1;min-width:min(100%,320px)}#tvv-concept .th-object-picker select{font-size:14px}#tvv-concept .th-mode{margin-top:12px}
 #tvv-concept .th-dropdown{position:relative}#tvv-concept .th-dropdown-btn{width:100%;min-width:0;padding:9px 32px 9px 11px;border:1px solid var(--th-line);border-radius:7px;background:var(--th-panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23637183' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 11px center;color:var(--th-text);font:inherit;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#tvv-concept .th-dropdown-btn:hover{border-color:var(--th-accent)}#tvv-concept .th-dropdown-btn:focus{border-color:var(--th-accent);box-shadow:0 0 0 3px rgba(43,90,215,0.12);outline:none}#tvv-concept .th-dropdown-btn[data-placeholder]{color:var(--th-muted)}
 #tvv-concept .th-dropdown-menu{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:100;max-height:260px;overflow-y:auto;background:var(--th-panel);border:1px solid var(--th-line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.12);padding:4px 0}#tvv-concept .th-dropdown-item{display:block;width:100%;padding:9px 14px;border:0;background:transparent;color:var(--th-text);font:inherit;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#tvv-concept .th-dropdown-item:hover{background:var(--th-tint)}#tvv-concept .th-dropdown-item[aria-selected=true]{color:var(--th-accent);font-weight:600}#tvv-concept .th-dropdown-item .th-small{display:block;color:var(--th-muted);font-size:11px;margin-top:2px;white-space:normal}
@@ -91,13 +91,8 @@
 #tvv-concept .th-arc-badge.is-official{background:var(--th-tint);color:var(--th-accent)}
 #tvv-concept .th-arc-alert{margin-top:12px;padding:12px 14px;border-radius:8px;border:1px solid light-dark(#e9c786,#6e5320);background:light-dark(#fff9ec,#262014);color:light-dark(#795515,#f3d082);font-size:13px}
 #tvv-concept .th-arc-alert-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-#tvv-concept .th-arc-card{padding:16px;background:var(--th-panel);border:1px solid var(--th-line);border-radius:10px;margin-bottom:12px}
-#tvv-concept .th-arc-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
-#tvv-concept .th-arc-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-#tvv-concept .th-arc-title strong{font-size:15px}
 #tvv-concept .th-arc-proto-strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 #tvv-concept .th-arc-proto-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;background:var(--th-bg);border:1px solid var(--th-line);font-size:12px;font-variant-numeric:tabular-nums}
-#tvv-concept .th-arc-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 #tvv-concept .th-arc-case-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
 #tvv-concept .th-arc-case-table th,#tvv-concept .th-arc-case-table td{padding:7px 8px;text-align:left;border-bottom:1px solid var(--th-line);vertical-align:middle}
 #tvv-concept .th-arc-case-table td{color:var(--th-text)}
@@ -170,7 +165,7 @@
               <label class="th-field"><span id="interface-archive-a-label">选择接口存档</span><div class="th-dropdown" id="interface-archive-a-wrap"><button type="button" class="th-dropdown-btn" id="interface-archive-a-btn" data-placeholder>暂无接口存档</button><div class="th-dropdown-menu" id="interface-archive-a-menu" hidden></div></div><input type="hidden" id="interface-archive-a" value=""></label>
               <button type="button" class="th-link-button" id="interface-manage-archives">管理存档</button>
             </div>
-            <p class="th-note" id="interface-archive-a-note">可先在「采集 / 补全存档」中采集一份，或从历史任务一键存入。</p>
+            <p class="th-note" id="interface-archive-a-note">可到「基线管理 → 接口存档」导入已有结果，或在「采集 / 补全存档」中重新实测。</p>
           </div>
           <label id="interface-replay-ref" class="th-check" hidden><input type="checkbox" id="interface-latest">改用当前存档（默认复用原任务参考快照）</label>
           <div id="interface-archive-a-summary" class="th-space"></div>
@@ -193,8 +188,9 @@
           <div id="interface-sync-b-fields" class="th-fields th-space" hidden>
             <label class="th-field th-wide">写入方式<div class="th-dropdown" id="interface-sync-b-target-wrap"><button type="button" class="th-dropdown-btn" id="interface-sync-b-target-btn">新建接口存档</button><div class="th-dropdown-menu" id="interface-sync-b-target-menu" hidden></div></div><input type="hidden" id="interface-sync-b-target" value="__new__"></label>
             <label class="th-field" id="interface-sync-mode-field">合并规则<select id="interface-sync-mode"><option value="only_missing">仅补缺失</option><option value="keep_newer">仅更新更旧证据</option><option value="safe_overwrite">覆盖同名有效用例</option></select></label>
-            <label class="th-field" id="interface-sync-b-name-field">新存档名称<input id="interface-sync-b-name" type="text" placeholder="如：火山方舟 · GLM-5.4" autocomplete="off"></label>
-            <label class="th-field" id="interface-sync-b-tag-field">存档标签<div class="th-dropdown" id="interface-sync-b-tag-wrap"><button type="button" class="th-dropdown-btn" id="interface-sync-b-tag-btn">常用平台</button><div class="th-dropdown-menu" id="interface-sync-b-tag-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="official">官方参考</button><button type="button" class="th-dropdown-item" data-dropdown-value="platform" aria-selected="true">常用平台</button><button type="button" class="th-dropdown-item" data-dropdown-value="snapshot">版本快照</button></div></div><input type="hidden" id="interface-sync-b-tag" value="platform"></label>
+            <label class="th-field" id="interface-sync-b-name-field">新存档名称<input id="interface-sync-b-name" type="text" maxlength="120" placeholder="如：火山方舟 · GLM-5.4" autocomplete="off"></label>
+            <label class="th-field" id="interface-sync-b-tag-field">存档来源<select id="interface-sync-b-tag"><option value="">请选择来源</option><option value="official">原厂 API</option><option value="vendor">供应商实测</option></select></label>
+            <label class="th-field th-wide" id="interface-sync-b-standard-model-field">标准模型（可选）<input id="interface-sync-b-standard-model" type="text" list="web-arc-model-options" maxlength="300" placeholder="留空使用实际请求模型" autocomplete="off"><small class="th-default">用于将不同请求别名归入同一模型，不影响实际请求。</small></label>
           </div>
         </div>
         </section>
@@ -211,15 +207,16 @@
           </div>
         </section>
         <section id="interface-record-target-card" class="th-target-card" aria-labelledby="interface-record-target-heading" hidden>
-          <h3 id="interface-record-target-heading" class="th-target-heading"><span class="th-target-letter" style="background:#eaf6ee;color:#28603b">存</span>写入目标存档 <small>增量合并 · 断电不丢</small></h3>
+          <h3 id="interface-record-target-heading" class="th-target-heading"><span class="th-target-letter" style="background:#eaf6ee;color:#28603b">存</span>写入目标存档 <small>测试结束后写入有效证据</small></h3>
           <div class="th-target-choice">
             <label class="th-field">写入方式与目标存档<div class="th-dropdown" id="interface-record-archive-wrap"><button type="button" class="th-dropdown-btn" id="interface-record-archive-btn">新建独立接口存档</button><div class="th-dropdown-menu" id="interface-record-archive-menu" hidden></div></div><input type="hidden" id="interface-record-archive" value="__new__"></label>
             <p class="th-note" id="interface-record-archive-note">新建模式会创建独立存档（重名不覆盖）；选已有存档则按下方规则补采或覆盖更新。</p>
           </div>
           <div class="th-fields th-target-fields" style="margin-top:12px">
-            <label class="th-field" id="interface-record-name-field">新存档名称<input id="interface-record-name" type="text" placeholder="如：智谱官方 · GLM-5.4" autocomplete="off"><small class="th-default">新建独立存档，不覆盖已有存档；跨 OpenAI / Messages / Responses 三协议自动归在同一存档。</small></label>
-            <label class="th-field" id="interface-record-tag-field">用途标签<div class="th-dropdown" id="interface-record-tag-wrap"><button type="button" class="th-dropdown-btn" id="interface-record-tag-btn">官方参考</button><div class="th-dropdown-menu" id="interface-record-tag-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="official" aria-selected="true">官方参考</button><button type="button" class="th-dropdown-item" data-dropdown-value="platform">常用平台</button><button type="button" class="th-dropdown-item" data-dropdown-value="snapshot">版本快照</button></div></div><input type="hidden" id="interface-record-tag" value="official"></label>
-            <label class="th-field" id="interface-record-notes-field">备注（可选）<input id="interface-record-notes" type="text" placeholder="如：2026-12 官方基线，含缓存探测" autocomplete="off"></label>
+            <label class="th-field" id="interface-record-name-field">新存档名称<input id="interface-record-name" type="text" maxlength="120" placeholder="如智谱原厂 · GLM-5.4" autocomplete="off"><small class="th-default">新建独立存档，不覆盖已有存档；跨 OpenAI / Messages / Responses 三协议自动归在同一存档。</small></label>
+            <label class="th-field" id="interface-record-tag-field">存档来源<select id="interface-record-tag"><option value="">请选择来源</option><option value="official">原厂 API</option><option value="vendor">供应商实测</option></select></label>
+            <label class="th-field" id="interface-record-standard-model-field">标准模型（可选）<input id="interface-record-standard-model" type="text" list="web-arc-model-options" maxlength="300" placeholder="留空使用实际请求模型" autocomplete="off"><small class="th-default">用于将不同请求别名归入同一模型，不影响实际请求。</small></label>
+            <label class="th-field" id="interface-record-notes-field">备注（可选）<input id="interface-record-notes" type="text" maxlength="500" placeholder="如 2026 年 12 月实测，含缓存探测" autocomplete="off"></label>
             <div id="interface-record-skip-wrap" hidden>
               <label class="th-check"><input type="checkbox" id="interface-record-skip" checked><span>仅补采缺失/无效项（不覆盖存档里已有的有效用例）</span></label>
               <p class="th-note">勾选：自动跳过已有有效存档，仅跑缺失/规则变更项；取消勾选：强制重测全部所选用例并覆盖更新（遇到异常时不刷脏旧存档）。</p>
@@ -421,23 +418,32 @@
     <span style="flex:1"></span>
   </div>
   <div id="web-bl-interface-panel">
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center">
-      <button type="button" class="th-link-button" id="web-arc-new-record">+ 采集新存档</button>
-      <button type="button" class="th-link-button" id="web-arc-import-btn">导入存档包（.json / .json.gz）</button>
-      <button type="button" class="th-link-button" id="web-arc-offline-compare-btn">发起 0-Token 离线互比</button>
-      <input type="file" id="web-arc-import-file" accept=".json,.gz,.json.gz" hidden>
-    </div>
-    <div id="web-bl-interface-dialog" hidden></div>
-    <p id="web-arc-load-error" class="th-notice" role="alert" hidden>接口存档加载失败。<button type="button" class="th-link-button" id="web-arc-retry">重新加载</button></p>
-    <div id="web-bl-interface-cards"></div>
-    <details id="web-arc-history" class="th-panel th-space" hidden>
-      <summary style="cursor:pointer;font-weight:600">历史接口任务 <span id="web-arc-history-count" class="th-small"></span></summary>
-      <p class="th-note">历史任务单独保存。可查看原报告，或选择平台和用例，离线校验后再确认转存。旧套件仅支持查看报告。</p>
-      <div class="th-table-wrap" style="max-height:55vh;overflow:auto">
-        <table style="width:100%"><thead><tr><th scope="col">模型与任务</th><th scope="col">测试对象</th><th scope="col">时间与状态</th><th scope="col">操作</th></tr></thead>
-        <tbody id="web-arc-history-rows"></tbody></table>
+    <div class="arc-toolbar">
+      <label for="web-arc-model">模型<select id="web-arc-model" disabled><option>正在加载…</option></select></label>
+      <datalist id="web-arc-model-options"></datalist>
+      <div class="arc-tools">
+        <div>
+          <button type="button" class="th-save-button" id="web-arc-from-task" aria-describedby="arc-import-hint">从历史任务导入</button>
+          <small id="arc-import-hint">复用已有结果 · 0 Token</small>
+        </div>
+        <div>
+          <button type="button" class="th-task-action" id="web-arc-new-record" aria-describedby="arc-live-hint">去测试配置实测 →</button>
+          <small id="arc-live-hint">开始测试后消耗 Token</small>
+        </div>
       </div>
-    </details>
+    </div>
+    <p id="web-arc-load-error" class="th-notice" role="alert" hidden>接口存档加载失败。<button type="button" class="th-link-button" id="web-arc-retry">重新加载</button></p>
+    <div id="web-bl-interface-dialog" hidden></div>
+    <div id="web-bl-interface-cards"></div>
+    <dialog id="web-arc-history" aria-labelledby="web-arc-task-title">
+      <h3 id="web-arc-task-title">从历史任务导入</h3>
+      <label class="th-field th-space">选择接口任务<select id="web-arc-task"></select></label>
+      <p class="th-note" id="web-arc-task-hint"></p>
+      <div class="th-save-row">
+        <button type="button" class="th-link-button" id="web-arc-cancel">取消</button>
+        <button type="button" class="th-save-button" id="web-arc-transfer">选择来源和用例</button>
+      </div>
+    </dialog>
   </div>
   <div id="web-bl-eval-panel" hidden>
     <section class="ev-panel" aria-label="效果基线">
@@ -513,4 +519,4 @@
     </main>
   </div>
 </div>
-<script src="/interface.js" defer></script><script src="/eval-table.js" defer></script><script src="/eval-baselines.js" defer></script><script src="/baselines.js" defer></script><script src="/app.js" defer></script></body></html>
+<script src="/archives.js" defer></script><script src="/interface.js" defer></script><script src="/eval-table.js" defer></script><script src="/eval-baselines.js" defer></script><script src="/baselines.js" defer></script><script src="/app.js" defer></script></body></html>

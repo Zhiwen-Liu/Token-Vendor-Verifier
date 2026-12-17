@@ -33,10 +33,26 @@ def get(root, version_id):
     return path, json.loads((path / 'version.json').read_text())
 
 
+def _version_files(root):
+    return (p for p in (root / 'versions').glob('*/version.json') if not (p.parent / 'pending').exists())
+
+
 def versions(root):
-    rows = [json.loads(p.read_text()) for p in (root / 'versions').glob('*/version.json')
-            if not (p.parent / 'pending').exists()]
-    return sorted(rows, key=lambda r: r['created'], reverse=True)
+    return sorted((json.loads(p.read_text()) for p in _version_files(root)), key=lambda r: r['created'], reverse=True)
+
+
+def version_count(root, current_index):
+    """Count the current and saved evidence sets, excluding empty pre-write snapshots."""
+    count = int(bool(current_index))
+    for path in _version_files(root):
+        try:
+            meta = json.loads(path.read_text())
+        except (OSError, ValueError):
+            # A damaged old version must not hide the whole archive list.
+            continue
+        if isinstance(meta, dict) and isinstance(meta.get('count'), int) and meta['count'] > 0:
+            count += 1
+    return count
 
 
 def _copy(src, dst):

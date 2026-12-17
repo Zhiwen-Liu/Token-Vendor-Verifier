@@ -323,7 +323,24 @@ def test_baseline_tabs_match_configuration_and_history_order():
         assert values == ['consistency', 'eval', 'perf']
     assert not panels['web-bl-interface-panel']
     assert all(panels[k] for k in ('web-bl-eval-panel', 'web-bl-perf-panel', 'web-bl-rollback-bar'))
-    assert 'web-arc-history' in panels and 'web-arc-load-error' in panels
+    assert 'web-arc-load-error' in panels
+
+
+def test_archive_page_groups_by_model_and_opens_history_only_on_demand():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / 'static'
+    html = (root / 'index.html').read_text()
+    panel = html.split('<div id="web-bl-interface-panel">', 1)[1].split('<div id="web-bl-eval-panel"', 1)[0]
+    assert 'id="web-arc-model"' in panel and 'id="web-arc-model-options"' in panel
+    assert 'id="web-arc-from-task"' in panel and 'id="web-arc-new-record"' in panel
+    assert '从历史任务导入' in panel and '复用已有结果 · 0 Token' in panel
+    assert '去测试配置实测' in panel and '开始测试后消耗 Token' in panel
+    assert '<dialog id="web-arc-history"' in panel and 'id="web-arc-task"' in panel
+    assert 'web-arc-history-rows' not in panel and 'type="file"' not in panel and '导入存档包' not in panel
+    assert html.index('src="/archives.js"') < html.index('src="/interface.js"')
+    assert (root / 'archives.css').is_file()
+    script = (root / 'archives.js').read_text()
+    assert '原厂 API 存档' in script and '供应商实测存档' in script and '对比原厂' in script
 
 
 def test_frontend_interface_ui_exports_all_methods_called_by_app_js():

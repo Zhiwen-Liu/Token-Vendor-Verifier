@@ -94,10 +94,10 @@
       if(stageNum===3)loadTasks().catch(showError);
       if(stageNum===6&&!blTab)switchBaselineTab(currentBlTab);
     },
-    onTaskCreated:async task=>{await viewTask(task.id);await loadTasks();},
+    onTaskCreated:async task=>{state.taskTab='results';await viewTask(task.id);await loadTasks();},
     selectLiveTarget:({object_id,model,provider_name,channel})=>{
       state.replay=null;
-      if(object_id&&state.connections.some(c=>c.id===object_id))state.connectionId=object_id;
+      if(object_id!==undefined)state.connectionId=state.connections.some(c=>c.id===object_id)?object_id:'';
       if(model!==undefined)q('#th-model').value=model||'';
       if(provider_name!==undefined)q('#th-provider-name').value=provider_name==='unknown'?'':(provider_name||'');
       if(channel!==undefined)q('#th-channel').value=channel||'';
@@ -487,26 +487,19 @@
     await api('/objects/'+pendingDeleteId,'DELETE');
     if(editingId===pendingDeleteId)editConnection('');pendingDeleteId='';q('#th-delete-object-confirm').hidden=true;await loadObjects();save();feedback('测试对象已删除');
   }
-  let lastArchiveHistory='';
-  function renderArchiveHistory(){
-    const panel=q('#web-arc-history');
-    const history=tasks.filter(t=>t.spec.mode==='consistency'&&!['queued','running'].includes(t.status));
-    panel.hidden=!history.length;
-    q('#web-arc-history-count').textContent='（'+history.length+'）';
-    const html=history.map(t=>{
-      const id=esc(t.id);
-      const save=interfaceUI.supportsArchive(t)
-        ? '<button type="button" class="th-task-action" data-prepare-archive="'+id+'">选择用例转存</button>'
-        : '<span class="th-small">旧套件</span>';
-      return '<tr><td><strong>'+esc(taskModelLabel(t))+'</strong><br><span class="th-small">#'+esc(t.id.slice(0,8))+'</span></td>'
-        +'<td>'+esc(taskTargetSummary(t))+'</td><td>'+esc(displayDate(t.created))+'<br>'+esc(statusNames[t.status]||t.status)+'</td>'
-        +'<td><div class="th-task-actions"><button type="button" class="th-task-action" data-archive-report="'+id+'">查看报告</button>'+save+'</div></td></tr>';
-    }).join('');
-    const tbody=q('#web-arc-history-rows');
-    if(html!==lastArchiveHistory){
-      tbody.innerHTML=html;
-      lastArchiveHistory=html;
-    }
+  async function openArchiveTaskPicker(){
+    await loadTasks();
+    const eligible=tasks.filter(t=>t.spec.mode==='consistency'&&!['queued','running'].includes(t.status)&&interfaceUI.supportsArchive(t));
+    const select=q('#web-arc-task');
+    select.replaceChildren(...eligible.map(t=>new Option([
+      taskModelLabel(t),taskTargetSummary(t),displayDate(t.created),statusNames[t.status]||t.status,'#'+t.id.slice(0,8)
+    ].join(' · '),t.id)));
+    select.disabled=q('#web-arc-transfer').disabled=!eligible.length;
+    if(!eligible.length)select.add(new Option('暂无可导入任务',''));
+    q('#web-arc-task-hint').textContent=eligible.length
+      ? '直接使用任务中的请求和响应，不再调用模型。下一步选择平台、来源和用例，核对后再保存。'
+      : '暂无已结束且支持转存的接口任务。旧套件的报告可在「结论与历史」中查看。';
+    q('#web-arc-history').showModal();
   }
   function renderHistory(){
     const tabLabels={consistency:'接口一致性',eval:'效果评测',perf:'性能压测'};
@@ -584,7 +577,6 @@
       tasks=await api('/tasks');
       references.configure();
       renderHistory();
-      renderArchiveHistory();
       interfaceUI.history(tasks);tasksKnown=true;renderTaskAvailability();
     })();
     try{return await tasksRequest;}catch(error){tasksKnown=false;environmentButtons();throw error;}finally{tasksRequest=null;}
@@ -644,6 +636,8 @@
         if(o.operation==='record'&&!o['archive-id']&&!o['archive-name'])throw new Error('请填写新存档名称或选择已有存档');
         if(['direct','compare'].includes(o.operation)&&q('#interface-sync-b-enabled').checked&&!o['sync-archive-id']&&!o['sync-archive-name'])
           throw new Error('请填写平台 B 的新存档名称或选择已有存档');
+        if((o['archive-name']&&!o['archive-source-kind'])||(o['sync-archive-name']&&!o['sync-archive-source-kind']))
+          throw new Error('请选择存档来源（原厂 API 或供应商实测）');
         if((o['sync-mode']==='safe_overwrite'||o['skip-existing']==='0')&&!confirm('将用有效结果覆盖目标存档的同名用例，写入前自动备份。继续？'))return;
       }
       let task;
@@ -1134,12 +1128,15 @@
         q('#th-buckets').value=buckets.filter(x=>set.has(x)).join(' ');
         update();save();invalidateChecks();return;
       }
-      if(b.dataset.viewTask||b.dataset.archiveReport||b.dataset.prepareArchive){
-        const id=b.dataset.viewTask||b.dataset.archiveReport||b.dataset.prepareArchive;
-        if(!b.dataset.viewTask)state.taskTab='results';
+      if(b.id==='web-arc-from-task'){await withButton(b,'加载中…',openArchiveTaskPicker);return;}
+      if(b.id==='web-arc-cancel'){q('#web-arc-history').close();return;}
+      if(b.dataset.viewTask||b.id==='web-arc-transfer'){
+        const transfer=b.id==='web-arc-transfer';
+        const id=transfer?q('#web-arc-task').value:b.dataset.viewTask;
+        if(transfer){q('#web-arc-history').close();state.taskTab='results';}
         await withButton(b,'加载中…',async()=>{
           await viewTask(id);
-          if(b.dataset.prepareArchive&&state.taskId===id&&currentTask?.id===id)interfaceUI.openTaskSave(currentTask);
+          if(transfer&&state.taskId===id&&currentTask?.id===id)interfaceUI.openTaskSave(currentTask);
         });
         return;
       }

@@ -28,6 +28,7 @@ from tvv.consistency.catalog import (
     DEFAULT_PROFILE,
     PROFILES,
     PROTOCOLS,
+    archive_classification,
     case_signature,
     catalog,
     signature,
@@ -302,6 +303,7 @@ def _summarize_archive(store, row: dict, *, include_case_list: bool = False) -> 
         'tag_label': ARCHIVE_TAGS.get(row.get('tag', 'platform'), '常用平台'),
         'profile_name': PROFILES.get(profile, {}).get('name', profile),
         'mixed': any(source_differences(row, case.get('source') or {}) for case in idx_cases.values()),
+        'version_count': versions.version_count(_archive_dir(store, row['id']), idx_cases),
         'total_catalog': len(cat_map),
         'valid_count': valid_count,
         'stale_count': stale_count,
@@ -356,6 +358,20 @@ def _validate_archive_fields(name: str, profile: str, tag: str, notes: str = '')
     return clean_name, profile, clean_tag, clean_notes
 
 
+def _legacy_tag(tag, source_kind):
+    if source_kind is None or tag == 'snapshot':
+        return tag
+    return 'official' if source_kind == 'official' else 'platform'
+
+
+def check_target_classification(row, standard_model, source_kind):
+    """A write to an existing ID cannot silently move it to another group."""
+    standard, kind = archive_classification(standard_model, source_kind)
+    if ((standard_model is not None and standard != row['standard_model'])
+            or (kind is not None and kind != row['source_kind'])):
+        raise HTTPException(409, '目标存档的标准模型或来源与提交信息不一致，请重新选择存档')
+
+
 @_locked
 def create_archive(
     store,
@@ -364,6 +380,8 @@ def create_archive(
     profile: str = DEFAULT_PROFILE,
     tag: str = 'platform',
     notes: str = '',
+    standard_model: str | None = None,
+    source_kind: str | None = None,
     object_id: str = '',
     object_name: str = '',
     url: str = '',
@@ -373,20 +391,25 @@ def create_archive(
     channel: str = '',
 ) -> dict:
     clean_name, profile, clean_tag, clean_notes = _validate_archive_fields(name, profile, tag, notes)
+    standard_model, source_kind = archive_classification(standard_model, source_kind)
+    if source_kind is None:
+        source_kind = 'official' if clean_tag == 'official' else ''
+    clean_tag = _legacy_tag(clean_tag, source_kind)
     archive_id = uuid.uuid4().hex[:16]
     ts = _now_iso()
     with _ARCHIVE_LOCK:
         try:
             store.execute(
                 '''INSERT INTO interface_archives(
-                    id,name,profile,tag,notes,object_id,object_name,url,anthropic_url,model,provider_name,channel,created,updated
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                    id,name,profile,tag,notes,object_id,object_name,url,anthropic_url,model,provider_name,channel,created,updated,
+                    standard_model,source_kind
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (
                     archive_id, clean_name, profile, clean_tag, clean_notes,
                     (object_id or '').strip(), (object_name or '').strip(), (url or '').strip(),
                     (anthropic_url or '').strip(), (model or '').strip(),
                     (provider_name or 'unknown').strip() or 'unknown', (channel or '').strip(),
-                    ts, ts,
+                    ts, ts, standard_model, source_kind,
                 ),
             )
         except sqlite3.IntegrityError:
@@ -398,17 +421,21 @@ def create_archive(
 
 
 @_locked
-def update_archive(store, archive_id: str, *, name: str | None = None, tag: str | None = None, notes: str | None = None) -> dict:
+def update_archive(store, archive_id: str, *, name: str | None = None, tag: str | None = None,
+                   notes: str | None = None, standard_model: str | None = None, source_kind: str | None = None) -> dict:
     row = _get_row(store, archive_id)
     new_name = row['name'] if name is None else name
     new_tag = row['tag'] if tag is None else tag
     new_notes = row['notes'] if notes is None else notes
     clean_name, _, clean_tag, clean_notes = _validate_archive_fields(new_name, row['profile'], new_tag, new_notes)
+    standard, kind = archive_classification(standard_model, source_kind)
+    clean_tag = _legacy_tag(clean_tag, kind)
     with _ARCHIVE_LOCK:
         try:
             store.execute(
-                'UPDATE interface_archives SET name=?,tag=?,notes=?,updated=? WHERE id=?',
-                (clean_name, clean_tag, clean_notes, _now_iso(), archive_id),
+                'UPDATE interface_archives SET name=?,tag=?,notes=?,standard_model=?,source_kind=?,updated=? WHERE id=?',
+                (clean_name, clean_tag, clean_notes, row['standard_model'] if standard_model is None else standard,
+                 row['source_kind'] if kind is None else kind, _now_iso(), archive_id),
             )
         except sqlite3.IntegrityError:
             raise HTTPException(409, '存档名称已存在，请换一个名称') from None
@@ -451,6 +478,8 @@ def clone_archive(store, archive_id: str, *, name: str, tag: str = 'snapshot', n
         name=name,
         profile=src['profile'],
         tag=tag or 'snapshot',
+        standard_model=src['standard_model'],
+        source_kind=src['source_kind'],
         notes=src['notes'] if notes is None else notes,
         object_id=src['object_id'],
         object_name=src['object_name'],
@@ -482,9 +511,16 @@ def source_differences(row, meta):
                 continue
         elif not old or not new or (key == 'provider_name' and 'unknown' in (old, new)):
             continue
-        if old.rstrip('/') != new.rstrip('/'):
+        if key in {'url', 'anthropic_url'}:
+            old, new = old.rstrip('/'), new.rstrip('/')
+        if old != new:
             changes.append(f'{label} {old or "默认"} → {new or "默认"}')
     return changes
+
+
+def _has_binding(row):
+    return (any(row.get(k) for k in ('model', 'url', 'anthropic_url', 'channel', 'object_id'))
+            or row.get('provider_name') not in ('', 'unknown', None))
 
 
 def _usable_existing(store, archive_id, profile, item, entry):
@@ -512,24 +548,28 @@ def checked_case(profile, item, raw):
 
 @_locked
 def upsert_cases(store, archive_id, cases, *, source_meta=None, merge_mode='only_missing',
-                 secrets=(), allow_mixed=False, preview=False, new_archive=None, expected_updated=None):
+                 secrets=(), allow_mixed=False, preview=False, new_archive=None, expected_updated=None,
+                 standard_model=None, source_kind=None):
     """Validate the entire write plan first. Only explicit IDs permit merging."""
     if merge_mode not in {'safe_overwrite', 'only_missing', 'keep_newer'}:
         raise ValueError('无效的存档合并策略')
     meta = source_meta or {}
     if new_archive:
         name, profile, tag, notes = _validate_archive_fields(**new_archive)
+        standard_model, source_kind = archive_classification(standard_model, source_kind)
         ensure_new_name(store, name)
         row = {**meta, 'profile': profile}
         idx = {}
     else:
         row = _get_row(store, archive_id)
+        check_target_classification(row, standard_model, source_kind)
         if expected_updated and row['updated'] != expected_updated:
             raise HTTPException(409, '存档在预览后已更新，请刷新后重新确认')
         profile = row['profile']
         idx = _load_index(store, archive_id)
     catalog_map = _catalog_by_id(profile)
     planned, reasons, conflicts = {}, [], set()
+    check_source = bool(idx or new_archive or _has_binding(row))
     skipped = 0
     for raw in cases:
         if not isinstance(raw, dict) or not isinstance(raw.get('id'), str):
@@ -561,7 +601,7 @@ def upsert_cases(store, archive_id, cases, *, source_meta=None, merge_mode='only
         if not isinstance(origin, dict) or any(not isinstance(origin.get(k, ''), str) for k in fields):
             raise ValueError('存档来源格式无效')
         source = {k: origin.get(k, meta.get(k, row.get(k, ''))) for k in fields}
-        if idx or new_archive or row.get('model') or row.get('url'):
+        if check_source:
             conflicts.update(source_differences(row, source))
         planned[cid] = {
             'id': cid, 'name': item['name'], 'purpose': item.get('purpose', ''),
@@ -586,14 +626,18 @@ def upsert_cases(store, archive_id, cases, *, source_meta=None, merge_mode='only
         return {**plan, 'archive': get_archive(store, archive_id)}
     if new_archive:
         created = create_archive(store, name=name, profile=profile, tag=tag, notes=notes,
+                                 standard_model=standard_model, source_kind=source_kind,
                                  **{k: meta[k] for k in versions.BINDINGS if k in meta})
         archive_id = created['id']
         row = _get_row(store, archive_id)
     adir = _archive_dir(store, archive_id)
     try:
         with versions.before_change(store, adir, row, idx, planned, '写入前') if not new_archive else nullcontext():
-            if not idx:
-                row.update({k: meta[k] for k in versions.BINDINGS if k in meta and meta[k]})
+            if not idx and not conflicts:
+                # On first capture, fill unbound fields without replacing an
+                # explicitly chosen origin, even on an approved mixed merge.
+                row.update({k: meta[k] for k in versions.BINDINGS if meta.get(k) and
+                            (not row.get(k) or (k == 'provider_name' and row[k] == 'unknown'))})
             for cid, record in planned.items():
                 path = _case_path(adir, cid)
                 _write_json(path, record, secrets=secrets)
@@ -623,7 +667,8 @@ def archive_history(store, archive_id, version_id=None, action=None, name=None):
         shutil.rmtree(path)
         return {'deleted': True}
     if action == 'clone':
-        dest = create_archive(store, name=name, profile=row['profile'], tag='snapshot', **info['binding'])
+        dest = create_archive(store, name=name, profile=row['profile'], tag='snapshot', **info['binding'],
+                              standard_model=row['standard_model'], source_kind=row['source_kind'])
         try:
             versions.checkout(store, _archive_dir(store, dest['id']), path, info)
         except Exception:
@@ -640,6 +685,49 @@ def archive_history(store, archive_id, version_id=None, action=None, name=None):
     return get_archive(store, archive_id)
 
 
+def _task_results_dir(folder: Path) -> Path:
+    published = folder / 'artifacts/consistency'
+    work = folder / 'work/consistency/results'
+    if not (published / 'summary.json').is_file() and (work / 'summary.json').is_file():
+        return work
+    return published
+
+
+def _task_reference(folder: Path, results: Path):
+    snapshot = _read_json(results / 'reference.json') or _read_json(folder / 'reference.json') or {}
+    cases = snapshot.get('cases')
+    if not isinstance(cases, list):
+        return snapshot, {}
+    return snapshot, {c['id']: c for c in cases if isinstance(c, dict) and isinstance(c.get('id'), str)}
+
+
+def reference_case_summaries(folder: Path, summary: dict) -> dict:
+    """Project only public A-side metadata from this comparison's frozen snapshot."""
+    cases = summary.get('cases')
+    if not isinstance(cases, list) or not cases:
+        return {}
+    _, reference = _task_reference(folder, _task_results_dir(folder))
+    result = {}
+    for case in cases:
+        cid = case.get('id') if isinstance(case, dict) else None
+        row = reference.get(cid) if isinstance(cid, str) else None
+        if not row:
+            continue
+        verdict = row.get('verdict')
+        captured = _parse_iso(row.get('captured_at'))
+        try:
+            captured_at = captured.astimezone(timezone.utc).isoformat() if captured else ''
+        except OverflowError:
+            captured_at = ''
+        evidence = row.get('evidence')
+        result[cid] = {
+            'verdict': verdict if verdict in ('pass', 'fail') else 'unknown',
+            'captured_at': captured_at,
+            'evidence_complete': isinstance(evidence, list) and bool(evidence) and _entry_is_complete(row),
+        }
+    return result
+
+
 def _extract_cases_from_task(store, task_id: str, side: str = 'a', case_ids: list[str] | None = None) -> tuple[str, dict, list[dict]]:
     """Extract normalized single-side case records + source metadata from any consistency task."""
     task = store.task(task_id)
@@ -649,9 +737,7 @@ def _extract_cases_from_task(store, task_id: str, side: str = 'a', case_ids: lis
     op = (spec.get('options') or {}).get('operation', 'direct')
     profile = (spec.get('options') or {}).get('profile', DEFAULT_PROFILE)
     folder = store.directory / 'tasks' / task_id
-    res_dir = folder / 'artifacts/consistency'
-    if not (res_dir / 'summary.json').is_file() and (folder / 'work/consistency/results/summary.json').is_file():
-        res_dir = folder / 'work/consistency/results'
+    res_dir = _task_results_dir(folder)
     summary = _read_json(res_dir / 'summary.json')
     if not summary:
         raise ValueError('该任务暂无可导入的接口测试结果')
@@ -662,8 +748,7 @@ def _extract_cases_from_task(store, task_id: str, side: str = 'a', case_ids: lis
     if op == 'record' and side != 'a':
         raise ValueError('单平台采集任务仅包含平台 A 的结果')
 
-    ref_doc = _read_json(res_dir / 'reference.json') or _read_json(folder / 'reference.json') or {}
-    ref_cases = {c['id']: c for c in ref_doc.get('cases', []) if isinstance(c, dict) and c.get('id')}
+    ref_doc, ref_cases = _task_reference(folder, res_dir)
 
     # Build source identity metadata for the requested side.
     targets = summary.get('targets') or {}
@@ -762,6 +847,8 @@ def import_from_task(
     name: str | None = None,
     tag: str = 'platform',
     notes: str = '',
+    standard_model: str | None = None,
+    source_kind: str | None = None,
     case_ids: list[str] | None = None,
     merge_mode: str = 'only_missing',
     secrets=(), allow_mixed=False, preview=False, expected_updated=None,
@@ -775,6 +862,7 @@ def import_from_task(
         default = f"{meta['provider_name']} · {meta['model']}" + ('-' + meta['channel'] if meta['channel'] else '')
         new = dict(name=(name or '').strip() or default, profile=profile, tag=tag, notes=notes)
     return upsert_cases(store, archive_id, cases, source_meta=meta, merge_mode=merge_mode, secrets=secrets,
+                        standard_model=standard_model, source_kind=source_kind,
                         new_archive=new, allow_mixed=allow_mixed, preview=preview, expected_updated=expected_updated)
 
 
@@ -811,8 +899,10 @@ def sync_from_task_if_configured(store, task: dict, secrets=()) -> dict | None:
     if not target_id and not create_name:
         return None
 
+    prefix = 'archive' if op == 'record' else 'sync-archive'
     return import_from_task(
         store, task['id'], side=side, archive_id=target_id, name=create_name, tag=create_tag,
+        standard_model=opts.get(prefix + '-standard-model'), source_kind=opts.get(prefix + '-source-kind'),
         notes=create_notes, merge_mode=merge_mode, secrets=secrets,
         allow_mixed=opts.get('allow-mixed') == '1', expected_updated=task.get('archive_updated'),
     )
@@ -935,6 +1025,8 @@ def build_reference_snapshot(store, archive_id: str, spec: dict) -> dict:
             'source_type': 'archive',
             'archive_id': archive_id,
             'archive_name': row['name'],
+            'standard_model': row['standard_model'],
+            'source_kind': row['source_kind'],
             'mixed': any(source_differences(row, case.get('source') or {}) for case in selected_cases),
             'archive_tag': row['tag'],
             'archive_tag_label': ARCHIVE_TAGS.get(row['tag'], '常用平台'),
@@ -1036,13 +1128,20 @@ def import_archive_bundle(
                         new_archive=new, allow_mixed=allow_mixed, preview=preview, expected_updated=expected_updated)
 
 
-@_locked
-def _load_offline_side(store, source: dict) -> tuple[str, dict, dict[str, dict]]:
+def _load_offline_side(store, source: dict, required_kind=None) -> tuple[str, dict, dict[str, dict]]:
     """Load (profile, target_identity, cases_by_id) for either an archive or a historical task side."""
     src_type = (source or {}).get('type')
     src_id = str((source or {}).get('id') or '').strip()
+    if required_kind and src_type != 'archive':
+        raise ValueError('原厂与供应商对比仅支持已保存的接口存档')
     if src_type == 'archive':
         row = _get_row(store, src_id)
+        if source.get('expected_updated') is not None and source['expected_updated'] != row['updated']:
+            raise HTTPException(409, f'存档「{row["name"]}」已更新，请刷新后重新确认对比内容')
+        if required_kind and row['source_kind'] != required_kind:
+            raise ValueError('请选择原厂 API 存档作为 A，供应商实测存档作为 B')
+        if required_kind and not (row['standard_model'].strip() or row['model'].strip()):
+            raise ValueError('请先为两侧存档指定标准模型')
         profile = row['profile']
         adir = _archive_dir(store, src_id)
         idx = _load_index(store, src_id)
@@ -1051,10 +1150,17 @@ def _load_offline_side(store, source: dict) -> tuple[str, dict, dict[str, dict]]
             data = _read_json(_case_path(adir, cid))
             if data:
                 cases_by_id[cid] = data
+        mixed = any(source_differences(row, case.get('source') or {})
+                    for cases in (idx, cases_by_id) for case in cases.values())
+        if required_kind and mixed:
+            raise ValueError('混合来源存档不能用于原厂与供应商对比')
         ident = {
             'source_type': 'archive',
             'archive_id': src_id,
             'archive_name': row['name'],
+            'standard_model': row['standard_model'],
+            'source_kind': row['source_kind'],
+            'mixed': mixed,
             'archive_tag': row['tag'],
             'archive_tag_label': ARCHIVE_TAGS.get(row['tag'], '常用平台'),
             'name': row['name'],
@@ -1086,10 +1192,20 @@ def _load_offline_side(store, source: dict) -> tuple[str, dict, dict[str, dict]]
     raise ValueError('离线对比来源仅支持接口存档（archive）或历史任务（task）')
 
 
-def run_offline_compare(store, *, source_a: dict, source_b: dict, case_ids: list[str] | None = None) -> dict:
+def run_offline_compare(store, *, source_a: dict, source_b: dict, case_ids: list[str] | None = None,
+                        official_pair: bool = False) -> dict:
     """Zero-token offline comparison between any two archived sides, persisted as a full task + report."""
-    profile_a, ident_a, cases_a = _load_offline_side(store, source_a)
-    profile_b, ident_b, cases_b = _load_offline_side(store, source_b)
+    # Read and validate both origins under a single lock. A stale selection
+    # must never silently compare a reclassified or newly mixed archive.
+    with _ARCHIVE_LOCK:
+        if official_pair and source_a['id'].strip() == source_b['id'].strip():
+            raise ValueError('原厂与供应商对比需要两个不同的存档')
+        profile_a, ident_a, cases_a = _load_offline_side(store, source_a, 'official' if official_pair else None)
+        profile_b, ident_b, cases_b = _load_offline_side(store, source_b, 'vendor' if official_pair else None)
+        if official_pair:
+            a, b = [(ident['standard_model'].strip() or ident['model'].strip()).casefold() for ident in (ident_a, ident_b)]
+            if a != b:
+                raise ValueError('两侧存档的标准模型不一致，无法进行原厂与供应商对比')
     if profile_a != profile_b:
         raise ValueError('两侧所属厂商测试套件不同，无法进行离线对比')
     profile = profile_a
