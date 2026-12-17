@@ -1,7 +1,7 @@
-// Shared matrix for upstream scores, local measurements and other references.
+// Shared matrix for upstream scores and local measurements.
 window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
   const compact = window.matchMedia('(max-width: 750px)');
-  const names = {official: '腾讯上游参考', measured: '本地实测基线', other: '其他参考值'};
+  const names = {official: '腾讯上游参考', measured: '本地实测基线'};
   const title = col => [col.model, col.provider].filter(Boolean).join(' · ');
   let view, selected, picker;
 
@@ -187,8 +187,7 @@ window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
       th.title = title(col);
       th.append(el('div', col.model, 'score-model'));
       if (col.provider) {
-        const upstream = ['official', 'official_test'].includes(col.kind);
-        th.append(el('span', col.provider, upstream ? 'score-origin' : ''));
+        th.append(el('span', col.provider, col.kind === 'official_test' ? 'score-origin' : ''));
       }
       header.append(th);
     }
@@ -206,7 +205,7 @@ window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
       for (const col of columns) tr.append(scoreCell(col, row));
     }
     grid.replaceChildren(table);
-    const action = {official: '版本详情', measured: '来源任务', other: '参考值来源'};
+    const action = {official: '版本详情', measured: '来源任务'};
     hint.textContent = changesOnly ? '差值单位为百分点，· 表示未变化，— 表示缺少成绩。' :
       '点击分数可查看' + action[mode] + '。— 表示缺少成绩。';
   }

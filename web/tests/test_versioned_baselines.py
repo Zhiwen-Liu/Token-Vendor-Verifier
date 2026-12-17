@@ -1,5 +1,7 @@
 """Exercise snapshot selection and upgrade behavior with real local SQLite and mock results."""
 import json
+from pathlib import Path
+import re
 
 import pytest
 
@@ -45,6 +47,16 @@ def submit(console, mode='eval', model='glm-5.4', replay=None, **fields):
         (root / '性能测试报告.html').write_text('unrelated native thresholds')
     store.execute("UPDATE tasks SET status='succeeded' WHERE id=?", (tid,))
     return tid
+
+
+def test_eval_baseline_page_and_picker_exclude_legacy_references():
+    static = Path(__file__).resolve().parents[1] / 'static'
+    html = (static / 'index.html').read_text(encoding='utf-8')
+    assert re.findall(r'data-eval-source="([^"]+)"', html) == ['official', 'measured']
+    assert all(f'id="{control}"' not in html for control in ('ev-other', 'ev-copy', 'ev-add'))
+    assert all(f'id="{control}"' in html for control in ('ev-update', 'ev-import', 'ev-history', 'official-copy'))
+    picker = (static / 'baselines.js').read_text(encoding='utf-8')
+    assert "option('measured'" in picker and "option('other'" not in picker
 
 
 def test_bundled_versions_match_framework_and_are_independent(console):

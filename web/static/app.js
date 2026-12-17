@@ -613,7 +613,7 @@
       }
       await loadTasks();
       if(activeTask())throw new Error('已有测试任务正在进行，请等待结束后再开始测试');
-      if(['custom','measured','other'].includes(body.baseline)&&!body.baseline_model)throw new Error('请选择参考模型');
+      if(['custom','measured'].includes(body.baseline)&&!body.baseline_model)throw new Error('请选择参考模型');
       if(body.baseline==='missing'||body.baseline==='')throw new Error('请选择有效的参考基线');
       if(!body.object_id||!body.model)throw new Error('请选择测试对象并填写模型名称');
       buttonBusy(b,true,'正在检查就绪状态…');

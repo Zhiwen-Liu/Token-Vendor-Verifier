@@ -1,8 +1,8 @@
-// Effect baselines have three distinct sources. Performance only shares snapshot dialogs.
+// Compare upstream scores or measured results. Performance shares the snapshot dialogs.
 window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedback, showError, withButton,
                                    catalog, reload, refreshPerf, refreshPicker, importTask}) {
   const el = id => q('#ev-' + id);
-  const labels = {measured:'本地实测基线', other:'其他参考值', perf:'自定义性能基线'};
+  const labels = {measured:'本地实测基线', perf:'自定义性能基线'};
   const tabs = [...q('#web-bl-eval-panel').querySelectorAll('[data-eval-source]')];
   const versions = el('version'), origin = el('origin'), dialog = el('dialog');
   const option = (id, name) => '<option value="' + esc(id) + '">' + esc(name) + '</option>';
@@ -59,7 +59,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     const groups = new Map();
     for (const r of entries) {
       const kind = r.source.split(':')[0];
-      if (r.scope !== mode || (origin.value && origin.value !== kind)) continue;
+      if (origin.value && origin.value !== kind) continue;
       // Keep differently sourced cells separate even for pre-upgrade mixed columns.
       const id = JSON.stringify([r.model, kind]);
       if (!groups.has(id)) groups.set(id, {
@@ -73,16 +73,12 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
   }
 
   function render() {
-    const official = mode === 'official', other = mode === 'other';
+    const official = mode === 'official';
     for (const tab of tabs) {
-      tab.hidden = tab.dataset.evalSource === 'other' && !other;
       tab.setAttribute('aria-pressed', String(tab.dataset.evalSource === mode));
     }
     for (const id of ['version-wrap','diff-wrap','update']) el(id).hidden = !official;
-    for (const id of ['copy','add']) el(id).hidden = !other;
-    el('other').hidden = other;
-    el('import').hidden = mode !== 'measured';
-    q('#web-bl-rollback-bar').hidden = el('origin-wrap').hidden = official;
+    el('import').hidden = q('#web-bl-rollback-bar').hidden = el('origin-wrap').hidden = official;
     el('model-label').textContent = mode === 'measured' ? '对比对象' : '对比模型';
     const d = doc(), older = previous();
     el('diff').disabled = !older;
@@ -101,7 +97,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     table.render({mode, key:official ? d.version : origin.value, columns, rows, changesOnly});
     el('ref').textContent = official
       ? 'Tencent · ' + d.upstream.slice(0, 7) + (d.version === catalog().latest ? ' · 新任务默认版' : ' · 历史版本')
-      : other ? '初始值、上游副本与手工录入独立保存。' : '仅收录本地效果任务导入的成绩。';
+      : '仅收录本地效果任务导入的成绩。';
     el('update').textContent = update?.candidate ? '查看更新' : '检查更新';
     el('message').hidden = !official || !(update?.error || update?.candidate || update?.checking);
     el('message').textContent = update?.error ? update.error + '。当前参考版本保持不变。' :
@@ -110,8 +106,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
 
   function selectMode(next) {
     mode = next;
-    const kinds = mode === 'measured' ? ['official_test','vendor_test','task'] : ['seed','official','manual'];
-    origin.innerHTML = option('', '全部来源') + kinds.map(k => option(k,source(k))).join('');
+    origin.value = '';
     render();
   }
   function setVersions(target) {
@@ -122,7 +117,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     const generation = ++request;
     const data = await api('/baselines');
     if (generation !== request) return;
-    entries = data.datasets.flatMap(ds => ds.entries);
+    entries = data.datasets.flatMap(ds => ds.entries).filter(r => r.scope === 'measured');
     if (openMode) selectMode(openMode);
     else render();
   }
@@ -139,7 +134,8 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
   versions.onchange = () => {el('diff').checked = false; render();};
   origin.onchange = el('diff').onchange = render;
   for (const tab of tabs) tab.onclick = () => selectMode(tab.dataset.evalSource);
-  el('other').onclick = () => selectMode('other');
+  origin.innerHTML = option('', '全部来源') +
+    ['official_test','vendor_test','task'].map(k => option(k,source(k))).join('');
 
   function details(column, row) {
     const id = row.dataset_id;
@@ -156,10 +152,9 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
       return;
     }
     const r = column.cells.get(id);
-    const [kind, ref, ...extra] = r.source.split(':');
+    const [kind, ref] = r.source.split(':');
     body += item('来源',source(kind)) + item('更新时间',when(r.updated));
-    if (kind === 'official') body += item('上游版本',ref) + item('上游模型',extra.join(':'));
-    if (r.scope === 'measured' && ref) {
+    if (ref) {
       const task = tasks().find(t => t.id === ref);
       body += item('来源任务','#' + ref.slice(0,8)) +
         (task ? item('测试对象',task.object.name) + item('原始模型',task.spec.model) +
@@ -185,43 +180,6 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     popup('从本地评测任务导入',field('已完成的效果评测任务','<select id="ev-task">' + list + '</select>'),
       '选择来源和名称', () => {importTask(el('task').value);});
   };
-
-  el('add').onclick = () => {
-    const ids = [...new Set([...datasets.map(ds=>ds.id),...entries.map(r=>r.dataset)])];
-    const modelNames = [...new Set(entries.filter(r=>r.scope === 'other').map(r=>r.model))];
-    const input = (id,options) => '<input id="ev-input-' + id + '" required maxlength="200" autocomplete="off" list="ev-' +
-      id + '-list"><datalist id="ev-' + id + '-list">' + options.map(v=>option(v,v)).join('') + '</datalist>';
-    popup('手工录入其他参考值', field('模型名称',input('model',modelNames)) + field('数据集',input('ds',ids)) +
-      field('分数（%）','<input required type="number" min="0" max="100" step="0.01" id="ev-score">') +
-      note('同名模型的同一数据集会更新。写入前自动保存快照。'), '保存参考值', async () => {
-        await api('/baselines','POST',{model:el('input-model').value.trim(), dataset:el('input-ds').value.trim(),
-          score:el('score').valueAsNumber});
-        await modified('other');
-        feedback('已保存到其他参考值');
-      });
-  };
-
-  el('copy').onclick = () => {
-    popup('复制上游分数',field('上游版本','<select id="ev-copy-version">' + versions.innerHTML + '</select>') +
-      field('模型','<select id="ev-copy-model"></select>') +
-      field('副本名称','<input id="ev-copy-name" maxlength="200" required>') +
-      note('副本保存在其他参考值中，原版和本地实测成绩保持不变。'), '复制', async () => {
-        const result = await api('/official-baselines/copy','POST',{mode:'eval',version:el('copy-version').value,
-          model:el('copy-model').value, name:el('copy-name').value.trim()});
-        await modified('other');
-        feedback('已复制 ' + result.copied + ' 条参考值');
-      });
-    const model = el('copy-model'), version = el('copy-version');
-    model.onchange = () => {el('copy-name').value = model.value + ' · ' + version.value;};
-    version.onchange = () => {
-      const d = catalog().versions.find(x=>x.version === version.value);
-      model.innerHTML = d.models.map(m=>option(m,m)).join('');
-      model.onchange();
-    };
-    version.value = versions.value;
-    version.onchange();
-  };
-
 
   function changesHTML(changes) {
     const added = changes.filter(c => c.before == null).length;

@@ -6,7 +6,7 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
   const option = (v, text) => '<option value="' + esc(v) + '">' + esc(text) + '</option>';
   const labels = {seed:'原有初始值',manual:'手工',task:'待确认来源',official_test:'原厂 API 实测',vendor_test:'供应商实测',official:'上游副本'};
 
-  const localChoice = key => ['measured', 'other', 'custom'].includes(key);
+  const localChoice = key => ['measured', 'custom'].includes(key);
   const perfVersions = () => catalog.versions.filter(doc => doc.admission);
   const evalUI = window.TVVEvalBaselines({
     q, api, esc, datasets, tasks, source, feedback, showError, withButton,
@@ -48,7 +48,7 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     const perf = state.mode === 'perf';
     html += option('latest', perf ? '最新官方 · ' + catalog.perf_latest : '腾讯上游参考 · 最新已确认版 ' + catalog.latest);
     html += (perf ? perfVersions() : catalog.versions).map(v => option('official:' + v.version, '指定官方版本 · ' + v.version)).join('');
-    html += perf ? option('custom', '自定义性能基线') : option('measured', '本地实测基线') + option('other', '其他参考值');
+    html += perf ? option('custom', '自定义性能基线') : option('measured', '本地实测基线');
     html += tasks().filter(t => t.spec.mode === state.mode && t.status === 'succeeded')
       .map(t => option('task:' + t.id, '任务 · ' + t.spec.model + ' · ' + t.object.name + ' · #' + t.id.slice(0, 8))).join('');
     html += option('none', '不比较');

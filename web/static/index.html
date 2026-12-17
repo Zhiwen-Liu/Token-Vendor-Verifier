@@ -454,14 +454,11 @@
         <div class="ev-tabs" role="group" aria-label="效果基线来源">
           <button type="button" data-eval-source="official" aria-pressed="true">腾讯上游参考 <span class="ev-tag">只读</span></button>
           <button type="button" data-eval-source="measured" aria-pressed="false">本地实测基线</button>
-          <button type="button" data-eval-source="other" aria-pressed="false" hidden>其他参考值</button>
         </div>
         <div class="ev-actions">
           <button type="button" id="ev-update" class="ev-btn">检查更新</button>
           <div id="web-bl-rollback-bar" hidden><button type="button" id="ev-history" class="ev-btn">快照历史</button></div>
           <button type="button" id="ev-import" class="ev-btn ev-primary" hidden>从任务导入</button>
-          <button type="button" id="ev-copy" class="ev-btn" hidden>复制上游分数</button>
-          <button type="button" id="ev-add" class="ev-btn ev-primary" hidden>手工录入</button>
         </div>
       </div>
       <div class="ev-controls">
@@ -475,7 +472,6 @@
       <div id="ev-grid" aria-describedby="ev-hint"></div>
       <div class="ev-foot"><span id="ev-hint"></span><span id="ev-ref"></span></div>
     </section>
-    <button type="button" id="ev-other">其他参考值（初始值、上游副本、手工录入）</button>
   </div>
   <dialog id="ev-dialog" aria-labelledby="ev-heading">
     <form id="ev-form">
