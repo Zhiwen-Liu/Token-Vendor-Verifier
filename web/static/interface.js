@@ -34,7 +34,7 @@ window.TVVInterface = function({
 
   const legacyProfileMap = {zhipu_basic: 'zhipu', zhipu_anthropic: 'zhipu', zhipu_responses: 'zhipu', glm_flash: 'zhipu', deepseek_flash: 'deepseek'};
   const expandedProtocols = new Map();
-  const archiveDetailsCache = new Map();
+  let archiveRequest = 0, planOrigin = null;
 
   let meta = null, archives = [], archivesLoaded = false;
   let op = 'direct', ids = [], lastCatalogKey = '', targetId = '', targetKey = '';
@@ -307,7 +307,7 @@ window.TVVInterface = function({
 
       const recItems = [
         {value: '__new__', label: '+ 新建接口存档', sub: '采集后自动创建独立接口存档'},
-        ...pArcs.map(a => ({value: a.id, label: '追加到 ' + configArchiveLabel(a), sub: configArchiveDetail(a)})),
+        ...pArcs.map(a => ({value: a.id, label: '写入 ' + configArchiveLabel(a), sub: configArchiveDetail(a)})),
       ];
       renderDropdown('interface-record-archive', recItems, recordArchiveVal);
 
@@ -340,8 +340,15 @@ window.TVVInterface = function({
     q('#interface-record-skip-wrap').hidden = isNewRec;
     const recArc = isNewRec ? null : findArchive(recordArchiveVal);
     q('#interface-record-archive-note').textContent = recArc
-      ? '目标存档已有 ' + recArc.valid_count + '/' + recArc.total_catalog + ' 项有效记录；可一键“只选缺失项”或“只选异常/过期项”。'
+      ? '目标存档已有 ' + recArc.valid_count + '/' + recArc.total_catalog + ' 项有效记录。可在下方用例列表调整实测范围。'
       : '请填写存档名称并选择来源。留空标准模型时，存档按实际请求模型归组。';
+
+    const fromPlan = recArc && planOrigin?.id === recArc.id && op === 'record';
+    q('#interface-plan-source').hidden = !fromPlan;
+    if (fromPlan) {
+      const label = planOrigin.intent === 'fill' ? '补采未测' : '重测已有';
+      q('#interface-plan-summary').textContent = '从「' + recArc.name + '」带入 ' + planOrigin.count + ' 项 · ' + label;
+    }
 
     // Sync-B form toggle
     const syncOn = !!q('#interface-sync-b-enabled')?.checked;
@@ -705,7 +712,7 @@ window.TVVInterface = function({
           const rp = r.record_plan;
           q('#interface-plan').textContent = rp.run_ids.length
             ? ('目标存档「' + rp.archive_name + '」：跳过 ' + rp.skip_ids.length + ' 项有效存档，本次实测 ' + rp.run_ids.length + ' 项（最多 ' + rp.run_requests_max + ' 次请求 · 预估输入 ~' + fmtTokens(rp.run_est_input_tokens) + ' tokens）。')
-            : ('目标存档「' + rp.archive_name + '」已完整覆盖所选 ' + rp.skip_ids.length + ' 项用例，无需重复采集（如需重测请取消勾选“自动跳过”）。');
+            : ('目标存档「' + rp.archive_name + '」已完整覆盖所选 ' + rp.skip_ids.length + ' 项用例，无需重复采集。如需重测，请取消勾选「跳过已有有效用例」。');
         } else if (op === 'compare' && r.reference) {
           const age = r.archive_check?.max_age_days;
           q('#interface-plan').textContent = (r.pinned ? '沿用原任务快照 · ' : '') + r.cases.length + ' 个用例均已覆盖于存档「' + (r.reference.archive_name || r.reference.provider_name) + '」' + (age >= (meta?.expiry_days || 30) ? '（部分采于 ' + age + ' 天前）' : '') + '。本次仅测平台 B，最多 ' + r.requests_max + ' 次请求（预估输入 ~' + fmtTokens(r.est_input_tokens) + ' tokens）。';
@@ -729,6 +736,7 @@ window.TVVInterface = function({
 
   function restore(saved) {
     if (!saved) return;
+    planOrigin = null;
     const savedOp = saved.options?.operation;
     if (['compare', 'offline_compare', 'record', 'direct'].includes(savedOp)) op = savedOp;
     q('#interface-profile').value = resolveProfile(saved.options?.profile);
@@ -764,19 +772,23 @@ window.TVVInterface = function({
   }
 
   async function loadArchives(focusId) {
+    const request = ++archiveRequest;
     try {
       const data = await api('/interface/archives');
+      if (request !== archiveRequest) return;
       if (!Array.isArray(data.archives)) throw new Error('接口存档列表响应格式异常');
       q('#web-arc-load-error').hidden = true;
+      // The baseline tab reloads on entry. Preserve an unchanged plan, focus and in-flight detail views.
+      if (archives.length && !focusId && JSON.stringify(data.archives) === JSON.stringify(archives)) return;
       closeArchiveDialog();
       archives = data.archives;
       archivesLoaded = true;
-      archiveDetailsCache.clear();
       dropdownSig = '';
       lastCatalogKey = '';
       if (meta) update();
       renderArchiveManager(focusId);
     } catch (e) {
+      if (request !== archiveRequest) return;
       q('#web-arc-load-error').hidden = false;
       if (!archives.length) {
         q('#web-bl-interface-cards').replaceChildren();
@@ -786,27 +798,34 @@ window.TVVInterface = function({
     }
   }
 
-  function jumpToCaptureArchive(archiveId, preselectIds) {
+  function jumpToCaptureArchive(archiveId, preselectIds, origin = null) {
     const arc = findArchive(archiveId);
     if (!arc) return;
     op = 'record';
     q('#interface-profile').value = resolveProfile(arc.profile);
     recordArchiveVal = arc.id;
-    q('#interface-record-skip').checked = false;
+    q('#interface-record-skip').checked = origin?.intent === 'fill';
+    q('#interface-search').value = '';
+    setDropdown('interface-filter-protocol', '');
+    expandedProtocols.clear();
+    const chosen = selectedCatalog().filter(c => preselectIds.includes(c.id));
+    planOrigin = origin && {...origin, count:chosen.length};
+    for (const p of protocolOrder) expandedProtocols.set(p, chosen.some(c => c.protocol === p));
     if (typeof selectLiveTarget === 'function') {
       selectLiveTarget({
-        object_id: arc.object_id || '',
+        object_id: arc.mixed ? '' : arc.object_id || '',
         model: arc.model || '',
         provider_name: arc.provider_name || '',
         channel: arc.channel || '',
       });
     }
-    ids = [...new Set(preselectIds || [])];
+    ids = chosen.map(c => c.id);
     lastCatalogKey = ''; dropdownSig = ''; previewKey = '';
     if (typeof navigateToStage === 'function') navigateToStage(2, 'consistency');
     update();
     changed();
-    feedback('已带入存档「' + arc.name + '」的采集配置（共 ' + ids.length + ' 项）');
+    if (origin) q('#interface-back-to-plan').focus();
+    else feedback('已带入存档「' + arc.name + '」的采集配置（共 ' + ids.length + ' 项）');
   }
 
   function jumpToCompareArchive(archiveId) {
@@ -850,9 +869,16 @@ window.TVVInterface = function({
     if (!btn) return;
     const nextOp = btn.dataset.interfaceOp;
     if (nextOp === op) return;
+    planOrigin = null;
     op = nextOp;
     lastCatalogKey = ''; dropdownSig = ''; previewKey = '';
     changed();
+  });
+  q('#interface-back-to-plan').addEventListener('click', () => {
+    if (!planOrigin || recordArchiveVal !== planOrigin.id || !findArchive(planOrigin.id)) return;
+    manager.render(archives, meta, planOrigin.id, planOrigin);
+    navigateToStage(6, null, 'interface');
+    q('nav [data-arc-tab="plan"]').focus();
   });
   q('#interface-manage-archives').addEventListener('click', () => {
     if (typeof navigateToStage === 'function') navigateToStage(6, null, 'interface');
@@ -870,10 +896,10 @@ window.TVVInterface = function({
       if (id === 'interface-target-b') targetId = e.target.value;
       if (id === 'interface-archive-a') { archiveAVal = e.target.value; q('#interface-latest').checked = false; lastCatalogKey = ''; }
       if (id === 'interface-archive-b') { archiveBVal = e.target.value; lastCatalogKey = ''; }
-      if (id === 'interface-record-archive') { recordArchiveVal = e.target.value; lastCatalogKey = ''; }
+      if (id === 'interface-record-archive') { planOrigin = null; recordArchiveVal = e.target.value; lastCatalogKey = ''; }
       if (id === 'interface-record-skip') { lastCatalogKey = ''; }
       if (id === 'interface-sync-b-target') syncArchiveVal = e.target.value;
-      if (id === 'interface-profile') { dropdownSig = ''; lastCatalogKey = ''; }
+      if (id === 'interface-profile') { planOrigin = null; dropdownSig = ''; lastCatalogKey = ''; }
       changed();
     });
     panel.addEventListener('input', e => {
@@ -914,8 +940,8 @@ window.TVVInterface = function({
       else if (mode === 'refresh' && arcA) pick = all.filter(c => { const s = arcA.case_statuses?.[c.id]; return s && (s.status !== 'valid' || s.expired); }).map(c => c.id);
       else if (mode === 'low_cost') pick = all.filter(c => !c.high_cost).map(c => c.id);
       else if (mode === 'high_cost') pick = all.filter(c => c.high_cost).map(c => c.id);
-      setSelection(pick);
       if (mode === 'refresh') q('#interface-record-skip').checked = false;
+      setSelection(pick);
       feedback('已按规则选中 ' + pick.length + ' 个用例');
       return;
     }
@@ -954,38 +980,12 @@ window.TVVInterface = function({
   }).catch(showError));
 
   // ---- Stage 6 Archive Manager ----
-  function renderArchiveCaseTable(arc) {
-    const cases = arc.cases || [];
-    if (!cases.length) return '<p class="th-note">该存档暂无已采集用例。点击上方“补全”开始采集。</p>';
-    const byProto = {};
-    for (const c of cases) (byProto[c.protocol] = byProto[c.protocol] || []).push(c);
-    return protocolOrder.filter(p => byProto[p]?.length).map(p => {
-      const rows = byProto[p].map(c => {
-        const stBadge = c.status === 'valid'
-          ? ('<span class="th-arc-badge is-valid">有效</span>' + (c.expired ? ' <span class="th-arc-badge is-warn">超30天</span>' : ''))
-          : c.status === 'stale' ? '<span class="th-arc-badge is-warn">规则变更</span>'
-          : '<span class="th-arc-badge is-warn">不完整</span>';
-        const vBadge = c.verdict === 'pass' ? '<span class="th-arc-badge is-valid">通过</span>' : c.verdict === 'fail' ? '<span class="th-arc-badge is-warn">未通过</span>' : '<span class="th-arc-badge is-miss">未知</span>';
-        const shortName = c.name.includes('] ') ? c.name.split('] ')[1] : c.name;
-        return '<tr><td><strong>' + esc(shortName) + '</strong><div class="th-small">' + esc(c.category || '') + ' · ' + esc([c.source?.provider_name,c.source?.model,c.source?.channel,c.source?.url].filter(Boolean).join(' / ') || '来源未知') + (c.high_cost ? ' · 高消耗' : '') + '</div></td>'
-          + '<td>' + vBadge + '</td>'
-          + '<td>' + stBadge + '</td>'
-          + '<td style="white-space:nowrap">' + esc(shortDate(c.captured_at)) + (c.age_days != null ? ' <span class="th-small">(' + c.age_days + '天)</span>' : '') + '</td>'
-          + '<td style="font-variant-numeric:tabular-nums">' + esc(fmtTokens(c.tokens?.total || 0)) + '</td>'
-          + '<td><div class="th-task-actions">'
-          + '<button type="button" class="th-task-action" data-arc-view-case="' + esc(arc.id) + '" data-case-id="' + esc(c.id) + '">查看证据</button>'
-          + '<button type="button" class="th-task-action" data-arc-recapture-case="' + esc(arc.id) + '" data-case-id="' + esc(c.id) + '">重采此项</button>'
-          + '<button type="button" class="th-task-action th-task-delete" data-arc-del-case="' + esc(arc.id) + '" data-case-id="' + esc(c.id) + '">删除</button>'
-          + '</div></td></tr>';
-      }).join('');
-      return '<div style="margin-top:10px"><strong style="font-size:13px">' + esc(meta?.protocols?.[p] || p) + '（' + byProto[p].length + ' 项）</strong>'
-        + '<div class="th-table-wrap"><table class="th-arc-case-table"><thead><tr><th>用例</th><th>单侧检查</th><th>存档状态</th><th>采集日期</th><th>消耗 Token</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
-    }).join('');
-  }
-
-  const manager = window.TVVArchiveManager({root, esc, shortDate, protocolOrder, fmtTokens});
+  const manager = window.TVVArchiveManager({
+    root, api, esc, shortDate, displayDate, protocolOrder, fmtTokens, getTasks, configure:jumpToCaptureArchive,
+    refresh:loadArchives, feedback,
+  });
   function renderArchiveManager(focusId) {
-    manager.render(archives, meta?.protocols || {}, focusId);
+    manager.render(archives, meta, focusId);
   }
 
   function confirmPlan(plan) {
@@ -1000,8 +1000,10 @@ window.TVVInterface = function({
     const dlg = q('#web-bl-interface-dialog');
     if (!dlg) return;
     dlg.hidden = false;
-    dlg.innerHTML = '<section class="th-panel" style="margin-bottom:14px">' + html + '</section>';
-    dlg.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+    dlg.innerHTML = html;
+    q('#arc-tools').hidden = true;
+    q('[data-arc-more]').setAttribute('aria-expanded', 'false');
+    dlg.querySelector('input,select,button')?.focus();
   }
   function closeArchiveDialog() {
     const dlg = q('#web-bl-interface-dialog');
@@ -1020,28 +1022,12 @@ window.TVVInterface = function({
       }
     });
 
-    async function toggleDetails(button) {
-      const id = button.dataset.arcExpand;
-      const row = document.getElementById(button.getAttribute('aria-controls'));
-      row.hidden = !row.hidden;
-      button.setAttribute('aria-expanded', String(!row.hidden));
-      button.textContent = row.hidden ? '查看' : '收起';
-      if (row.hidden) return;
-      const box = row.querySelector('[data-arc-cases]');
-      box.innerHTML = '<p class="th-note">正在加载用例明细…</p>';
-      try {
-        const detail = archiveDetailsCache.get(id) || await api('/interface/archives/' + encodeURIComponent(id));
-        if (!row.isConnected) return;
-        archiveDetailsCache.set(id, detail);
-        box.innerHTML = renderArchiveCaseTable(detail);
-      } catch (err) { box.innerHTML = '<p class="th-note">加载失败：' + esc(err.message) + '</p>'; }
-    }
-
     arcPanel.addEventListener('click', async e => {
       const b = e.target.closest('button'); if (!b || b.disabled) return;
       try {
         if (b.id === 'web-arc-retry') { await loadArchives(); return; }
         if (b.id === 'web-arc-new-record') {
+          planOrigin = null;
           op = 'record'; recordArchiveVal = '__new__'; lastCatalogKey = ''; dropdownSig = ''; previewKey = '';
           ids = [];
           for (const field of ['name', 'notes', 'tag', 'standard-model']) q('#interface-record-' + field).value = '';
@@ -1056,10 +1042,14 @@ window.TVVInterface = function({
           navigateToStage(2, 'consistency');
           update(); changed(); return;
         }
-        if (b.dataset.arcExpand) { await toggleDetails(b); return; }
-        if (b.dataset.arcRefresh) {
-          const arc = findArchive(b.dataset.arcRefresh);
-          if (arc) jumpToCaptureArchive(arc.id, Object.keys(arc.case_statuses));
+        if (b.dataset.arcCard) {
+          if (b.getAttribute('aria-pressed') !== 'true') {
+            const list = q('.arc-board aside');
+            const scroll = list.scrollTop;
+            renderArchiveManager(b.dataset.arcCard);
+            q('.arc-board aside').scrollTop = scroll;
+            q('[data-arc-card][aria-pressed=true]').focus({preventScroll:true});
+          }
           return;
         }
         if (b.dataset.arcAgainst) {
@@ -1089,37 +1079,19 @@ window.TVVInterface = function({
         }
         if (b.id === 'web-arc-dlg-close') { closeArchiveDialog(); return; }
 
-        if (b.dataset.arcVersions) {
-          const id = b.dataset.arcVersions;
-          const versions = await api('/interface/archives/' + encodeURIComponent(id) + '/versions');
-          const name = esc(findArchive(id)?.name || '');
-          if (!b.isConnected) return;
-          showArchiveDialog(`<h3>版本历史 · ${name}</h3><p class="th-note">以下为变更前保存的证据。恢复只影响「${name}」，当前内容会自动备份。</p>`
-            + (versions.filter(v => v.count).map(v =>
-              '<div class="arc-version"><strong>' + esc(displayDate(v.created)) + ' · ' + esc(v.action) + ' · ' + v.count + ' 项</strong>'
-              + '<details><summary>变更用例（' + v.changed.length + '）</summary>' + esc(v.changed.join('、')) + '</details><div class="arc-tools">'
-              + [['restore','恢复此版本'],['clone','另存'],['delete','删除版本']].map(([action,label]) =>
-                `<button type="button" class="th-task-action" data-arc-version="${esc(id)}" data-version="${esc(v.id)}" data-created="${esc(displayDate(v.created))}" data-action="${action}">${label}</button>`).join('')
-              + '</div></div>').join('') || '<p class="th-empty">还没有可恢复的历史版本。</p>')
-            + '<button type="button" class="th-link-button" id="web-arc-dlg-close">关闭</button>');
-          return;
-        }
         if (b.dataset.arcVersion) {
           const action = b.dataset.action;
           const name = action === 'clone' ? prompt('请填写新存档名称')?.trim() : undefined;
-          if (action === 'clone' ? !name : !confirm(action === 'restore' ? `将「${findArchive(b.dataset.arcVersion)?.name}」恢复到 ${b.dataset.created} 保存的版本？当前内容会自动备份。` : '永久删除这个历史版本？')) return;
-          await api('/interface/archives/' + encodeURIComponent(b.dataset.arcVersion) + '/versions/' + encodeURIComponent(b.dataset.version), 'POST', {action,name});
-          closeArchiveDialog(); await loadArchives(b.dataset.arcVersion); feedback('版本操作已完成'); return;
+          if (action === 'clone' ? !name : !confirm(action === 'restore' ? `将「${findArchive(b.dataset.arcVersion)?.name}」恢复到 ${b.dataset.created} 保存的版本？当前内容会自动备份。` : `永久删除「${findArchive(b.dataset.arcVersion)?.name}」在 ${b.dataset.created} 保存的版本？当前存档不变。`)) return;
+          await withButton(b, '处理中…', async () => {
+            const result = await api('/interface/archives/' + encodeURIComponent(b.dataset.arcVersion) + '/versions/' + encodeURIComponent(b.dataset.version), 'POST', {action,name});
+            await loadArchives(action === 'clone' ? result.id : b.dataset.arcVersion);
+            feedback({restore:'已恢复所选版本，原内容已自动备份', clone:'已另存为新存档', delete:'已删除所选历史版本'}[action]);
+          });
+          return;
         }
         if (b.dataset.arcUseCompare) { jumpToCompareArchive(b.dataset.arcUseCompare); return; }
         if (b.dataset.arcOffline) { jumpToOfflineCompare(b.dataset.arcOffline); return; }
-        if (b.dataset.arcFillGaps) {
-          const arc = findArchive(b.dataset.arcFillGaps); if (!arc) return;
-          const all = meta?.catalogs?.[arc.profile] || [];
-          const gaps = all.filter(c => { const s = arc.case_statuses?.[c.id]; return !s || s.status !== 'valid' || s.expired; }).map(c => c.id);
-          if (!gaps.length) { feedback('该存档已完整覆盖本套件全部用例且均在有效期内'); return; }
-          jumpToCaptureArchive(arc.id, gaps); return;
-        }
         if (b.dataset.arcEdit) {
           const arc = findArchive(b.dataset.arcEdit); if (!arc) return;
           showArchiveDialog(`<h3>编辑接口存档</h3>
@@ -1155,10 +1127,10 @@ window.TVVInterface = function({
         }
         if (b.dataset.arcCloneSave) {
           await withButton(b, '克隆中…', async () => {
-            await api('/interface/archives/' + encodeURIComponent(b.dataset.arcCloneSave) + '/clone', 'POST', {
+            const clone = await api('/interface/archives/' + encodeURIComponent(b.dataset.arcCloneSave) + '/clone', 'POST', {
               name: q('#arc-clone-name').value.trim(), tag: 'snapshot',
             });
-            closeArchiveDialog(); await loadArchives(); feedback('已创建版本快照');
+            closeArchiveDialog(); await loadArchives(clone.id); feedback('已创建版本快照');
           }); return;
         }
         if (b.dataset.arcDelete) {
@@ -1175,34 +1147,6 @@ window.TVVInterface = function({
           await withButton(b, '删除中…', async () => {
             await api('/interface/archives/' + encodeURIComponent(arcId) + '/cases/' + encodeURIComponent(cid), 'DELETE');
             await loadArchives(); feedback('已删除该用例存档');
-          }); return;
-        }
-        if (b.dataset.arcRecaptureCase) {
-          const arcId = b.dataset.arcRecaptureCase, cid = b.dataset.caseId;
-          if (!confirm(`重新采集「${findArchive(arcId)?.name}」的用例 ${cid}？将向模型发送请求，采集成功后更新存档。`)) return;
-          await withButton(b, '启动重采…', async () => {
-            const task = await api('/interface/archives/' + encodeURIComponent(arcId) + '/recapture-case', 'POST', {case_id: cid});
-            feedback('已创建单条重采任务 #' + task.id.slice(0, 8) + '，完成后自动更新存档');
-            if (typeof onTaskCreated === 'function') await onTaskCreated(task);
-          }); return;
-        }
-        if (b.dataset.arcViewCase) {
-          const arcId = b.dataset.arcViewCase, cid = b.dataset.caseId;
-          await withButton(b, '加载中…', async () => {
-            const c = await api('/interface/archives/' + encodeURIComponent(arcId) + '/cases/' + encodeURIComponent(cid));
-            const taskId = c.source?.task_id;
-            const origin = [c.source?.provider_name, c.source?.model, c.source?.channel,
-              taskId && '来源任务 #' + taskId.slice(0, 8), c.source?.side && c.source.side.toUpperCase() + ' 侧'
-            ].filter(Boolean).join(' · ');
-            const report = taskId && getTasks().some(t => t.id === taskId)
-              ? ` <button type="button" class="th-task-action" data-view-task="${esc(taskId)}">查看来源任务</button>` : '';
-            const stepsHtml = (c.evidence || []).map((ev, i) => '<details style="margin-top:8px"' + (i === 0 ? ' open' : '') + '><summary>步骤 ' + (i + 1) + ' · HTTP ' + esc(ev.status ?? '无响应') + (ev.elapsed_ms != null ? ' · ' + ev.elapsed_ms + ' ms' : '') + '</summary>'
-              + '<p class="th-small" style="margin:6px 0 4px">请求体</p><pre class="th-evidence-pre">' + esc(JSON.stringify(ev.request || {}, null, 2).slice(0, 12000)) + '</pre>'
-              + '<p class="th-small" style="margin:6px 0 4px">响应</p><pre class="th-evidence-pre">' + esc((ev.stream ? (ev.raw || '') : JSON.stringify(ev.observed?.native || ev.raw || '', null, 2)).slice(0, 12000)) + '</pre></details>').join('');
-            if (!b.isConnected) return;
-            showArchiveDialog('<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h3>' + esc(c.name || cid) + ' · 原始存档证据</h3><button type="button" class="th-link-button" id="web-arc-dlg-close">关闭</button></div>'
-              + `<p class="th-note">${esc(origin)}${report}</p>`
-              + '<p class="th-note">采集于 ' + esc(displayDate(c.captured_at)) + ' · 结论：' + esc(c.reason || c.verdict) + ' · 消耗 Token：' + esc(fmtTokens(c.tokens?.total || 0)) + '</p>' + stepsHtml);
           }); return;
         }
       } catch (err) { showError(err); }

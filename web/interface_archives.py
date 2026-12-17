@@ -657,6 +657,55 @@ def ensure_new_name(store, name):
         raise HTTPException(409, '存档名称已存在，请更换名称或明确选择合并目标')
 
 
+def _version_case_ids(folder: Path) -> set[str]:
+    # _load_index may rebuild a missing index on disk. A diff must never repair
+    # either side or mistake a missing file for an intentional deletion.
+    index = (_read_json(folder / 'index.json') or {}).get('cases')
+    cases = folder / 'cases'
+    if (not isinstance(index, dict) or not cases.is_dir()
+            or index.keys() != {p.stem for p in cases.glob('*.json')}):
+        raise HTTPException(409, '存档索引或用例文件不完整，无法对比版本')
+    return set(index)
+
+
+def _version_case(folder: Path, cid: str) -> dict:
+    case = _read_json(_case_path(folder, cid))
+    if not case or case.get('id') != cid:
+        raise HTTPException(409, '存档用例文件损坏，无法对比版本')
+    return case
+
+
+@_locked
+def archive_version_diff(store, archive_id: str, version_id: str) -> dict:
+    """Compare saved evidence to current evidence without exposing either payload."""
+    _get_row(store, archive_id)
+    root = _archive_dir(store, archive_id)
+    try:
+        snapshot, info = versions.get(root, version_id)
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        raise HTTPException(409, '存档版本信息损坏，无法对比版本') from None
+    if (snapshot / 'pending').exists():
+        raise HTTPException(409, '存档版本尚未保存完成，请稍后再试')
+    before = _version_case_ids(snapshot)
+    after = _version_case_ids(root)
+    if (not isinstance(info, dict) or info.get('id') != version_id
+            or not _parse_iso(info.get('created')) or info.get('count') != len(before)):
+        raise HTTPException(409, '存档版本信息不完整，无法对比版本')
+
+    # The snapshot's "changed" only describes the next write. Even identical
+    # index entries can refer to different wire evidence, so compare whole
+    # records one pair at a time, including cases retired from today's catalog.
+    changed = []
+    for cid in sorted(before | after):
+        old = _version_case(snapshot, cid) if cid in before else None
+        new = _version_case(root, cid) if cid in after else None
+        if old and new and old != new:
+            changed.append(cid)
+    return dict(created=info['created'], previous_count=len(before), current_count=len(after),
+                added=sorted(after - before), removed=sorted(before - after), changed=changed,
+                unchanged_count=len(before & after) - len(changed))
+
+
 @_locked
 def archive_history(store, archive_id, version_id=None, action=None, name=None):
     row = _get_row(store, archive_id)

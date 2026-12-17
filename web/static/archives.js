@@ -1,81 +1,78 @@
-/* View of saved evidence. Task history and live configurations have separate entry points. */
-window.TVVArchiveManager = function({root, esc, shortDate, protocolOrder, fmtTokens}) {
+/* Saved evidence is read in place. Only an explicit handoff opens the live test form. */
+window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, protocolOrder, fmtTokens, getTasks, configure, refresh, feedback}) {
   const picker = root.querySelector('#web-arc-model');
   const models = root.querySelector('#web-arc-model-options');
   const cards = root.querySelector('#web-bl-interface-cards');
+  const q = selector => cards.querySelector(selector);
   const model = a => a.standard_model?.trim() || a.model?.trim() || '';
   const key = a => model(a).toLowerCase();
   const source = a => !a.mixed && ['official', 'vendor'].includes(a.source_kind) ? a.source_kind : 'pending';
   const target = a => [...new Set([a.provider_name !== 'unknown' && a.provider_name, a.object_name, a.channel].filter(Boolean))].join(' · ');
-  const lastCapture = a => Object.keys(a.case_statuses || {}).length ? shortDate(a.last_captured_at) : '尚未采集';
+  const lastCapture = a => Object.keys(a.case_statuses).length ? shortDate(a.last_captured_at) : '尚未采集';
   const button = (id, action, label, style = '') =>
     `<button type="button" class="th-task-action ${style}" data-arc-${action}="${esc(id)}">${label}</button>`;
   const optionLabel = a => [...new Set([a.name, target(a), a.model, lastCapture(a)].filter(Boolean))].join(' · ');
+  const tabNames = {cases:'用例明细', versions:'版本记录', plan:'实测计划'};
+  const kindNames = {official:'原厂 API', vendor:'供应商实测', pending:'待确认来源'};
+  const icons = {
+    cases:'M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1',
+    versions:'M3 4v5h5M3 9a9 9 0 1 1 1 8M12 7v5l3 2',
+    plan:'M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10M9 4v4M16 10v4M9 16v4',
+  };
+  let current = null, meta, tab = 'cases', detail = null;
+  let intent = '', singleId = '', issuesOnly = false;
+  const picked = new Set();
+  const catalog = () => meta?.catalogs?.[current.profile] || [];
+  const path = () => '/interface/archives/' + encodeURIComponent(current.id);
+  const protocolLabel = p => esc(meta?.protocols?.[p] || p);
+  const protocols = () => protocolOrder.filter(p => current.protocol_coverage[p]?.total);
+  const shortName = name => name.replace(/^\[[^\]]+\]\s*/, '');
+  const issues = s => s && (s.status !== 'valid' || s.expired);
 
-  function row(a, protocols) {
-    const kind = source(a);
-    const warnings = [
-      a.mixed && '混合来源',
-      a.stale_count && '规则变更 ' + a.stale_count,
-      a.incomplete_count && '不完整 ' + a.incomplete_count,
-      a.expired_count && '超过 30 天 ' + a.expired_count,
-    ].filter(Boolean).map(w => `<span class="th-arc-badge is-warn">${esc(w)}</span>`).join(' ');
-    const protocolSummary = protocolOrder.map(p => {
-      const cov = a.protocol_coverage?.[p];
-      if (!cov?.total) return '';
-      return `<span>${esc(protocols[p] || p)} <b>${cov.valid}/${cov.total}</b></span>`;
-    }).join('');
-    const id = esc(a.id);
-    const mainAction = kind === 'vendor' ? button(a.id, 'against', '对比原厂')
-      : kind === 'official' ? button(a.id, 'refresh', '更新')
-      : !a.mixed ? button(a.id, 'edit', '确认来源') : '';
-    const info = [target(a), a.model && '请求模型 ' + a.model, a.profile_name, a.notes].filter(Boolean).join(' · ');
-    return `<tr data-arc-card="${id}">
-      <th scope="row"><strong>${esc(a.name)}</strong><small>${esc(target(a) || '未指定测试对象')}</small>
-        ${a.model && a.model !== model(a) ? `<small>请求模型 ${esc(a.model)}</small>` : ''}${warnings}</th>
-      <td class="arc-protocols" data-label="协议">${protocolSummary}</td>
-      <td data-label="有效覆盖"><strong>${a.valid_count} / ${a.total_catalog}</strong><small>${esc(a.profile_name)}</small></td>
-      <td data-label="最近采集">${esc(lastCapture(a))}</td>
-      <td data-label="版本"><button type="button" class="th-task-action" data-arc-versions="${id}" title="版本历史包含当前和历史非空证据集">版本历史 (${a.version_count})</button></td>
-      <td><div class="arc-tools">
-        <button type="button" class="th-task-action" data-arc-expand="${id}" aria-expanded="false" aria-controls="arc-detail-${id}">查看</button>
-        ${mainAction}
-        ${button(a.id, 'fill-gaps', '补全')}
-      </div></td>
-    </tr>
-    <tr id="arc-detail-${id}" class="arc-detail" hidden><td colspan="6">
-      <p class="th-note">${esc(info)} · 累计记录 ${esc(fmtTokens(a.total_tokens))} tokens</p>
-      <div class="arc-tools">
-        ${button(a.id, 'edit', '编辑存档')}
-        ${kind !== 'official' ? button(a.id, 'refresh', '更新') : ''}
-        ${button(a.id, 'use-compare', '作为实时比对基准')}
-        ${button(a.id, 'offline', '自选离线互比')}
-        ${button(a.id, 'clone', '另存快照')}
-        <a class="th-task-action" href="/api/interface/archives/${encodeURIComponent(a.id)}/export" download>导出</a>
-        ${button(a.id, 'delete', '删除存档', 'th-task-delete')}
-      </div>
-      <div data-arc-cases="${id}"></div>
-    </td></tr>`;
-  }
-
-  function group(rows, protocols, kind, label, empty) {
+  function group(rows, kind, label) {
     const list = rows.filter(a => source(a) === kind);
     if (kind === 'pending' && !list.length) return '';
-    const note = kind === 'pending'
-      ? '请核对后确认来源。混合来源存档请查看逐项证据，不能用于对比原厂。'
-      : kind === 'vendor' ? '对比原厂仅使用已存证据，不消耗 Token。' : '按协议展示有效用例数与套件总数。';
     return `<section class="arc-group" data-arc-group="${kind}" aria-label="${label}">
-      <header><h3>${label} <span>${list.length}</span></h3><small>${note}</small></header>
-      ${list.length ? `<table class="arc-list" aria-label="${label}">
-        <thead><tr><th scope="col">存档 / ${kind === 'vendor' ? '供应商' : '测试对象'}</th>
-        <th scope="col">协议</th><th scope="col">有效覆盖</th><th scope="col">最近采集</th>
-        <th scope="col">版本</th><th scope="col">操作</th></tr></thead>
-        <tbody>${list.map(a => row(a, protocols)).join('')}</tbody></table>`
-        : `<p class="th-empty">${empty}</p>`}
+      <h3>${label}</h3>
+      ${list.map(a => `<button type="button" class="arc-item" data-arc-card="${esc(a.id)}" aria-pressed="${a.id === current.id}" aria-controls="arc-detail">
+        <span><b>${esc(a.name)}</b><small>${esc(target(a) || a.profile_name)}</small>
+        <small>已采集 ${Object.keys(a.case_statuses).length} 项 · ${a.version_count} 个版本</small></span>
+        <span aria-hidden="true">›</span></button>`).join('') || '<small>该模型暂无此类存档</small>'}
     </section>`;
   }
 
-  function render(archives, protocols, focusId) {
+  function header(a) {
+    const kind = source(a);
+    const info = [kindNames[kind], a.profile_name, Object.keys(a.case_statuses).length ? lastCapture(a) + ' 采集' : '尚未采集'];
+    const identity = [target(a), a.model && '请求模型 ' + a.model].filter(Boolean);
+    return `<header class="arc-head">
+      <div><h3>${esc(a.name)}</h3><small>${esc(info.join(' · '))}</small></div>
+      <div class="arc-tools">
+        ${kind === 'vendor' ? button(a.id, 'against', '对比原厂 · 离线')
+          : kind === 'pending' && !a.mixed ? button(a.id, 'edit', '确认来源') : ''}
+        <button type="button" class="th-task-action" data-arc-more aria-expanded="false" aria-controls="arc-tools">更多操作 ▾</button>
+      </div>
+    </header>
+    <div id="arc-tools" hidden>
+      <small>${esc([...identity, a.notes, '累计 ' + fmtTokens(a.total_tokens) + ' Token'].filter(Boolean).join(' · '))}</small>
+      <div class="arc-tools">
+        ${button(a.id, 'edit', '编辑存档')}
+        ${button(a.id, 'clone', '另存快照')}
+        <a class="th-task-action" href="/api${path()}/export" download>导出</a>
+        ${button(a.id, 'use-compare', '作为基准，去测试配置实时对比 →')}
+        ${button(a.id, 'offline', '去测试配置离线互比 →')}
+        ${button(a.id, 'delete', '删除存档', 'th-task-delete')}
+      </div>
+    </div>
+    ${a.mixed ? '<p class="th-notice">混合来源，请逐项核对证据。此存档不能用于对比原厂。</p>' : ''}
+    <nav aria-label="管理当前存档">${Object.entries(tabNames).map(([id, name]) =>
+      `<button type="button" data-arc-tab="${id}" aria-controls="arc-view" aria-pressed="${id === tab}">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="${icons[id]}"/></svg>${name}</button>`).join('')}
+    </nav>`;
+  }
+
+  function render(archives, metadata, focusId, origin) {
+    meta = metadata;
     const focus = archives.find(a => a.id === focusId);
     const previous = focus ? key(focus) : picker.disabled ? null : picker.value;
     const names = new Map();
@@ -85,16 +82,294 @@ window.TVVArchiveManager = function({root, esc, shortDate, protocolOrder, fmtTok
     picker.replaceChildren(...entries.map(([k,m]) => new Option(m || '未指定模型', k)));
     picker.disabled = !archives.length;
     if (!archives.length) {
+      current = null;
       picker.add(new Option('暂无已存档模型', ''));
-      cards.innerHTML = '<div class="arc-group th-empty"><h3>还没有接口存档</h3><p>已有测试结果可从历史任务导入。保存后会按模型分为原厂 API 存档和供应商实测存档。</p></div>';
+      cards.innerHTML = '<div class="arc-empty th-empty"><h3>还没有接口存档</h3><p>已有测试结果可从历史任务导入。保存后会按模型分为原厂 API 存档和供应商实测存档。</p></div>';
       return;
     }
     picker.value = names.has(previous) ? previous : key(archives[0]);
     const rows = archives.filter(a => key(a) === picker.value);
-    cards.innerHTML = group(rows, protocols, 'official', '原厂 API 存档', '该模型还没有原厂 API 存档。')
-      + group(rows, protocols, 'vendor', '供应商实测存档', '该模型还没有供应商实测存档。')
-      + group(rows, protocols, 'pending', '待确认来源', '');
+    const next = focus || rows.find(a => a.id === current?.id) || rows.find(a => source(a) === 'official') || rows[0];
+    if (origin?.id === next.id) {
+      tab = 'plan';
+      if (origin.updated === next.updated) {
+        resetPlan(origin.intent, origin.singleId);
+        issuesOnly = origin.issuesOnly;
+        origin.picked.forEach(p => picked.add(p));
+      } else {
+        resetPlan();
+        feedback('存档已更新，请重新确认实测范围');
+      }
+    } else if (current?.id !== next.id) {
+      tab = 'cases';
+      resetPlan();
+    } else if (current.updated !== next.updated) {
+      if (tab === 'plan' && intent) feedback('存档已更新，请重新确认实测范围');
+      resetPlan();
+    }
+    current = next;
+    detail = null;
+    cards.innerHTML = `<div class="arc-board">
+      <aside aria-label="选择存档">
+        ${group(rows, 'official', '原厂 API 存档')}
+        ${group(rows, 'vendor', '供应商实测存档')}
+        ${group(rows, 'pending', '待确认来源')}
+      </aside>
+      <section id="arc-detail" aria-label="存档管理">${header(current)}
+        <div id="web-bl-interface-dialog" hidden></div>
+        <div id="arc-view"></div>
+      </section>
+    </div>`;
+    openTab(tab);
   }
+
+  function overview(a) {
+    const stored = Object.keys(a.case_statuses).length;
+    const warnings = [
+      a.stale_count && '规则变更 ' + a.stale_count + ' 项',
+      a.incomplete_count && '证据不完整 ' + a.incomplete_count + ' 项',
+      a.expired_count && '有效证据超过 30 天 ' + a.expired_count + ' 项',
+    ].filter(Boolean);
+    return `<div class="arc-count">
+      <span>有效证据 <strong>${a.valid_count}</strong></span>
+      <span>未采集 <strong>${a.total_catalog - stored}</strong></span>
+      <span>无效 <strong>${a.stale_count + a.incomplete_count}</strong></span>
+    </div>
+    ${warnings.length ? `<p class="th-note">${warnings.join(' · ')}。可在「实测计划」中重测。</p>` : ''}
+    <div class="arc-list">${protocols().map(p => {
+      const cov = a.protocol_coverage[p];
+      const count = cov.valid + cov.stale + cov.incomplete;
+      return `<div class="arc-line">
+        <div><b>${protocolLabel(p)}</b>
+          <div class="arc-meter" aria-hidden="true"><span style="width:${100 * cov.valid / cov.total}%"></span></div>
+          <small>${count ? `已采集 ${count} / ${cov.total} 项 · 有效 ${cov.valid} 项` : `未采集 · 共 ${cov.total} 项`}</small>
+        </div>
+        ${count ? button(p, 'protocol', '查看用例 ›') : '<small>暂无实测数据</small>'}
+      </div>`;
+    }).join('')}</div>
+    <div class="arc-foot"><small>查看证据不请求模型</small>${button('versions', 'tab', '查看版本变化 ›')}</div>`;
+  }
+
+  // Replacing the view detaches the old destination, including while the same archive is being reopened.
+  async function readView(url, markup, back = '') {
+    const view = q('#arc-view');
+    view.innerHTML = back + '<div><p role="status">正在加载…</p></div>';
+    if (back) view.firstElementChild.focus({preventScroll:true});
+    const destination = view.lastElementChild;
+    try {
+      const data = await api(url);
+      if (!destination.isConnected) return;
+      destination.innerHTML = markup(data);
+    } catch (err) {
+      if (destination.isConnected) {
+        destination.setAttribute('role','alert');
+        destination.textContent = '加载失败，' + err.message + '。请重新打开此项。';
+      }
+    }
+  }
+
+  function caseList(arc, protocol) {
+    if (arc.updated !== current.updated) {
+      refresh();
+      return '<p class="th-note">存档已更新，正在重新加载…</p>';
+    }
+    detail = arc;
+    const cases = arc.cases.filter(c => c.protocol === protocol);
+    return `<div class="arc-line"><b>${protocolLabel(protocol)}</b><small>已采集 ${cases.length} 项</small></div>
+      <div class="arc-scroll">${cases.map(c => {
+        const state = c.status === 'valid' ? '有效' : c.status === 'stale' ? '规则变更' : '证据不完整';
+        const verdict = c.verdict === 'pass' ? '单侧通过' : c.verdict === 'fail' ? '单侧未通过' : '单侧未知';
+        const origin = [c.category, c.source?.provider_name, c.source?.model, c.source?.channel, c.source?.url].filter(Boolean).join(' · ');
+        return `<div class="arc-line">
+          <div class="arc-case"><b>${esc(shortName(c.name))}</b>
+            <span class="th-arc-badge ${c.status === 'valid' ? 'is-valid' : 'is-warn'}">${state}</span>
+            ${c.expired ? '<span class="th-arc-badge is-warn">超过 30 天</span>' : ''}
+            <small>${esc(origin || '来源未知')}${c.high_cost ? ' · 高消耗' : ''}</small>
+            <small>${verdict} · ${esc(shortDate(c.captured_at))} · ${esc(fmtTokens(c.tokens?.total))} Token</small>
+          </div><div class="arc-tools">
+            ${[['view-case','查看证据 ›'],['recapture-case','计划重测此项'],['del-case','删除']].map(([action,label]) =>
+              `<button type="button" class="th-task-action ${action === 'del-case' ? 'th-task-delete' : ''}" data-arc-${action}="${esc(arc.id)}" data-case-id="${esc(c.id)}">${label}</button>`).join('')}
+          </div></div>`;
+      }).join('')}</div>`;
+  }
+
+  function showCases(protocol, returnId) {
+    const back = button('cases', 'tab', '← 返回协议概览');
+    if (!detail) return readView(path(), arc => caseList(arc, protocol), back);
+    q('#arc-view').innerHTML = back + caseList(detail, protocol);
+    const previous = [...cards.querySelectorAll('[data-arc-view-case]')].find(b => b.dataset.caseId === returnId);
+    previous?.focus({preventScroll:true});
+    if (previous) previous.closest('.arc-scroll').scrollTop = previous.closest('.arc-line').offsetTop;
+  }
+
+  function evidence(c) {
+    const taskId = c.source?.task_id;
+    const origin = [c.source?.provider_name, c.source?.model, c.source?.channel,
+      taskId && '来源任务 #' + taskId.slice(0, 8), c.source?.side && c.source.side.toUpperCase() + ' 侧'
+    ].filter(Boolean).join(' · ');
+    const report = taskId && getTasks().some(t => t.id === taskId)
+      ? ` <button type="button" class="th-task-action" data-view-task="${esc(taskId)}">查看来源任务 →</button>` : '';
+    const steps = (c.evidence || []).map((ev, i) => `<details ${i ? '' : 'open'}>
+      <summary>步骤 ${i + 1} · HTTP ${esc(ev.status ?? '无响应')}${ev.elapsed_ms != null ? ' · ' + esc(ev.elapsed_ms) + ' ms' : ''}</summary>
+      <small>请求体</small><pre class="th-evidence-pre">${esc(JSON.stringify(ev.request || {}, null, 2).slice(0, 12000))}</pre>
+      <small>响应</small><pre class="th-evidence-pre">${esc((ev.stream ? ev.raw || '' : JSON.stringify(ev.observed?.native || ev.raw || '', null, 2)).slice(0, 12000))}</pre>
+      </details>`).join('');
+    return `<h3>${esc(c.name || c.id)} · 原始存档证据</h3>
+      <p class="th-note">${esc(origin)}${report}</p>
+      <p class="th-note">${esc(displayDate(c.captured_at))} · ${esc(c.reason || c.verdict)} · ${esc(fmtTokens(c.tokens?.total))} Token</p>
+      <div class="arc-scroll">${steps || '<p class="th-note">暂无可展示的请求与响应。</p>'}</div>`;
+  }
+
+  function versions(items) {
+    const saved = items.filter(v => v.count);
+    return `<div class="arc-line"><div><b>当前版本</b>
+      <small>当前套件已采集 ${Object.keys(current.case_statuses).length} 项 · ${current.valid_count} 项有效</small></div>
+      <span class="th-arc-badge is-valid">当前使用</span></div>
+      <div class="arc-scroll">${saved.map(v => `<div class="arc-line">
+        <div><b>${esc(displayDate(v.created))}</b><small>${esc(v.action)}保存 · ${v.count} 项</small></div>
+        <div class="arc-tools">
+          ${button(v.id, 'diff', '对比当前版本 ›')}
+          <details><summary>管理版本</summary><div class="arc-tools">
+            ${[['restore','恢复此版本'],['clone','另存'],['delete','删除版本']].map(([action,label]) =>
+              `<button type="button" class="th-task-action ${action === 'delete' ? 'th-task-delete' : ''}"
+                data-arc-version="${esc(current.id)}" data-version="${esc(v.id)}" data-created="${esc(displayDate(v.created))}" data-action="${action}">${label}</button>`).join('')}
+          </div></details>
+        </div></div>`).join('') || '<p class="th-empty">还没有可对比的历史版本。</p>'}</div>
+      <div class="arc-foot"><small>对比只读。恢复前会自动备份「${esc(current.name)}」的当前内容。</small>${button('cases', 'tab', '返回用例明细')}</div>`;
+  }
+
+  function diff(data) {
+    const names = new Map(catalog().map(c => [c.id, c.name]));
+    const order = new Map(catalog().map((c,i) => [c.id, i]));
+    const rows = [['added','新增'], ['removed','移除'], ['changed','变更']].map(([field, label]) =>
+      data[field].sort((a,b) => (order.get(a) ?? names.size) - (order.get(b) ?? names.size))
+        .map(id => `<div class="arc-line"><span>${esc(names.get(id) || id)}</span>
+        <span class="th-arc-badge ${field === 'added' ? 'is-valid' : 'is-warn'}">${label}</span></div>`).join('')).join('');
+    return `<h3>${esc(displayDate(data.created))} → 当前版本</h3>
+      <p class="arc-note">存档用例 ${data.previous_count} → ${data.current_count} 项 · 新增 ${data.added.length} · 移除 ${data.removed.length} · 变更 ${data.changed.length} · 未变 ${data.unchanged_count}</p>
+      <div class="arc-scroll">${rows || '<p class="th-empty">两个版本的用例证据一致。</p>'}</div>
+      <small>这里只查看差异，不执行版本恢复。</small>`;
+  }
+
+  function resetPlan(mode = '', caseId = '') {
+    intent = mode;
+    singleId = caseId;
+    issuesOnly = false;
+    picked.clear();
+  }
+
+  // Scope is always derived from the selected archive's catalog, never the active test form.
+  function candidates() {
+    if (!intent) return [];
+    return catalog().filter(c => {
+      const s = current.case_statuses[c.id];
+      if (intent === 'fill') return !s;
+      if (singleId) return s && c.id === singleId;
+      return issuesOnly ? issues(s) : !!s;
+    });
+  }
+
+  function selectedCases() {
+    return candidates().filter(c => singleId || picked.has(c.protocol));
+  }
+
+  function plan() {
+    const fill = intent === 'fill';
+    const options = candidates();
+    const issueCount = Object.values(current.case_statuses).filter(issues).length;
+    const choice = (mode, label, description) =>
+      `<button type="button" class="arc-choice" data-arc-plan="${mode}" aria-pressed="${intent === mode}"><b>${label}</b><small>${description}</small></button>`;
+    const scope = singleId
+      ? `<div class="arc-line"><b>只重测「${esc(options[0]?.name || singleId)}」</b>${button('refresh','all-protocols','改按协议选择')}</div>`
+      : `${!fill && issueCount ? `<label class="arc-check"><input type="checkbox" data-arc-issues ${issuesOnly ? 'checked' : ''}>仅重测规则变更、证据不完整或超过 30 天的用例（${issueCount} 项）</label>` : ''}
+        ${protocols().map(p => {
+          const rows = options.filter(c => c.protocol === p);
+          if (!rows.length) return `<div class="arc-line"><small>${protocolLabel(p)}</small><small>${fill ? '已全部采集' : issuesOnly ? '没有符合条件的用例' : '尚未采集'}</small></div>`;
+          const expensive = rows.filter(c => c.high_cost).length;
+          return `<label class="arc-line arc-check"><input type="checkbox" data-arc-protocol="${esc(p)}" ${picked.has(p) ? 'checked' : ''}>
+            <b>${protocolLabel(p)}</b>${expensive ? `<span class="th-arc-badge is-cost">含 ${expensive} 项高消耗</span>` : ''}
+            <span>${rows.length} 项</span></label>`;
+        }).join('')}`;
+    return `<div class="arc-pair">${choice('refresh','重测已有','重新测试已采集的用例')}${choice('fill','补采未测','只采集缺失的用例')}</div>
+      ${intent ? `<p class="arc-note">${fill ? '只新增缺失用例，已有证据保持不变。' : '实测后用有效新结果更新所选用例，写入前保存当前版本。'}</p>${scope}`
+        : '<p class="arc-note">先选实测范围，再勾选协议。默认不选中任何用例。</p>'}
+      ${current.mixed ? '<p class="arc-note">此存档包含多个来源。请在测试配置中重新选择测试对象，核对模型和渠道。</p>' : ''}
+      <div class="arc-foot"><div><b role="status" data-arc-count></b><small>进入配置不请求模型，开始实测才消耗 Token。</small></div>
+        <button type="button" class="th-save-button" data-arc-go disabled>去测试配置 →</button></div>`;
+  }
+
+  function updatePlan() {
+    const rows = selectedCases();
+    const expensive = rows.filter(c => c.high_cost).length;
+    q('[data-arc-count]').textContent = `已选 ${rows.length} 项` + (expensive ? ` · 含 ${expensive} 项高消耗` : '');
+    q('[data-arc-go]').disabled = !rows.length;
+  }
+
+  function openTab(id) {
+    tab = id;
+    q('#web-bl-interface-dialog').replaceChildren();
+    q('#web-bl-interface-dialog').hidden = true;
+    q('#arc-tools').hidden = true;
+    q('[data-arc-more]').setAttribute('aria-expanded','false');
+    for (const b of cards.querySelectorAll('nav [data-arc-tab]')) b.setAttribute('aria-pressed', String(b.dataset.arcTab === tab));
+    const view = q('#arc-view');
+    if (tab === 'versions') readView(path() + '/versions', versions);
+    else if (tab === 'cases') view.innerHTML = overview(current);
+    else {
+      view.innerHTML = plan();
+      updatePlan();
+    }
+  }
+
+  cards.addEventListener('change', event => {
+    const input = event.target;
+    if (input.matches('[data-arc-issues]')) {
+      issuesOnly = input.checked;
+      picked.clear();
+      openTab('plan');
+      q('[data-arc-issues]').focus({preventScroll:true});
+    } else if (input.matches('input[data-arc-protocol]')) {
+      if (input.checked) picked.add(input.dataset.arcProtocol);
+      else picked.delete(input.dataset.arcProtocol);
+      updatePlan();
+    }
+  });
+
+  cards.addEventListener('click', event => {
+    const b = event.target.closest('button');
+    if (!b || b.disabled) return;
+    const d = b.dataset;
+    if (d.arcTab) {
+      openTab(d.arcTab);
+      q('nav [aria-pressed=true]').focus({preventScroll:true});
+    } else if ('arcMore' in d) {
+      const tools = q('#arc-tools');
+      tools.hidden = !tools.hidden;
+      b.setAttribute('aria-expanded', String(!tools.hidden));
+    } else if (d.arcProtocol) {
+      showCases(d.arcProtocol);
+    } else if (d.arcViewCase) {
+      readView(path() + '/cases/' + encodeURIComponent(d.caseId), evidence, button(d.caseId, 'back-list', '← 返回用例'));
+    } else if (d.arcBackList) {
+      showCases(detail.cases.find(c => c.id === d.arcBackList).protocol, d.arcBackList);
+    } else if (d.arcDiff) {
+      readView(path() + '/versions/' + encodeURIComponent(d.arcDiff) + '/diff', diff, button('versions', 'tab', '← 返回版本记录'));
+    } else if (d.arcRecaptureCase) {
+      resetPlan('refresh', d.caseId);
+      openTab('plan');
+      q('[data-arc-plan][aria-pressed=true]').focus({preventScroll:true});
+    } else if (d.arcPlan || d.arcAllProtocols) {
+      const mode = d.arcPlan || d.arcAllProtocols;
+      if (intent !== mode || singleId) resetPlan(mode);
+      openTab('plan');
+      q('[data-arc-plan][aria-pressed=true]').focus({preventScroll:true});
+    } else if ('arcGo' in d) {
+      const selection = selectedCases();
+      if (selection.length) configure(current.id, selection.map(c => c.id), {
+        id:current.id, updated:current.updated, intent, singleId, issuesOnly, picked:[...picked],
+      });
+    }
+  });
 
   // A catalog match is a preview. The server rechecks both sources and reconstructs the evidence.
   function officialChoices(archives, vendor) {

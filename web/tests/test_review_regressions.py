@@ -284,6 +284,80 @@ def test_preview_mixed_origin_history_and_stale_write(console):
     assert len(client.get(history).json()) == 1
 
 
+def test_version_diff_tracks_all_changes_to_live_archive_and_restore(console):
+    client, store = console
+    kept, added = "openai__basic_multi_turn", "openai__param_json_object"
+    _, sync = record(console, "alpha", "reference", (BASIC, STREAM, kept))
+    aid = sync["archive"]["id"]
+    path = f"{BASE}/{aid}"
+    assert client.delete(f"{path}/cases/{STREAM}").status_code == 200
+    snapshot, = client.get(path + "/versions").json()
+    assert snapshot["changed"] == [STREAM]
+    endpoint = path + "/versions/" + snapshot["id"]
+    newer, _ = record(console, "alpha", cases=(BASIC, added))
+    body = dict(task_id=newer["id"], archive_id=aid, merge_mode="safe_overwrite")
+    assert client.post(BASE + "/from-task", json=body).status_code == 201
+    history = client.get(path + "/versions").json()
+    before = client.get(path).json()
+    assert client.get(endpoint + "/diff").json() == dict(
+        created=snapshot["created"], previous_count=3, current_count=3,
+        added=[added], removed=[STREAM], changed=[BASIC], unchanged_count=1,
+    )
+    assert client.get(path).json() == before
+    assert client.get(path + "/versions").json() == history
+
+    assert client.post(endpoint, json=dict(action="restore")).status_code == 200
+    assert client.get(endpoint + "/diff").json() == dict(
+        created=snapshot["created"], previous_count=3, current_count=3,
+        added=[], removed=[], changed=[], unchanged_count=3,
+    )
+
+
+def test_version_diff_compares_complete_records_without_returning_evidence(console):
+    client, store = console
+    _, sync = record(console, "alpha", "reference", (BASIC, STREAM))
+    aid = sync["archive"]["id"]
+    archives.delete_archive_case(store, aid, STREAM)
+    snapshot, = client.get(f"{BASE}/{aid}/versions").json()
+    endpoint = f"{BASE}/{aid}/versions/{snapshot['id']}/diff"
+    root = store.directory / "interface-archives" / aid
+    previous = root / "versions" / snapshot["id"]
+    case = archives.get_archive_case(store, aid, BASIC)
+    case["evidence"][0]["raw"] = "private response"
+    archives._write_json(root / "cases" / (BASIC + ".json"), case)
+    assert json.loads((root / "index.json").read_text())["cases"][BASIC] == (
+        json.loads((previous / "index.json").read_text())["cases"][BASIC])
+    assert client.get(endpoint).json() == dict(
+        created=snapshot["created"], previous_count=2, current_count=1,
+        added=[], removed=[STREAM], changed=[BASIC], unchanged_count=0,
+    )
+
+
+def test_version_diff_rejects_unavailable_snapshots_without_repairing_files(console):
+    client, store = console
+    _, sync = record(console, "alpha", "reference", (BASIC, STREAM))
+    aid = sync["archive"]["id"]
+    archives.delete_archive_case(store, aid, STREAM)
+    snapshot, = client.get(f"{BASE}/{aid}/versions").json()
+    suffix = f"/versions/{snapshot['id']}/diff"
+    other = archives.clone_archive(store, aid, name="other")
+    assert client.get(f"{BASE}/{other['id']}" + suffix).status_code == 422
+    assert client.get(f"{BASE}/{aid}/versions/invalid/diff").status_code == 422
+    endpoint = f"{BASE}/{aid}" + suffix
+    root = store.directory / "interface-archives" / aid
+    previous = root / "versions" / snapshot["id"]
+    (previous / "pending").touch()
+    assert client.get(endpoint).status_code == 409
+    (previous / "pending").unlink()
+    for missing in (root / "index.json", previous / "index.json", previous / "cases" / (STREAM + ".json")):
+        parked = missing.with_suffix(".saved")
+        missing.rename(parked)
+        assert client.get(endpoint).status_code == 409
+        assert not missing.exists()
+        parked.rename(missing)
+    assert client.get(endpoint).status_code == 200
+
+
 def test_threshold_and_incomplete_summary(tmp_path):
     from web.progress import perf_outcome, perf_stages
     group = tmp_path / "_group_1"

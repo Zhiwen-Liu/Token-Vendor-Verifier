@@ -1198,6 +1198,10 @@ def create_app(data_dir=None, run_jobs=True):
     def archive_versions_list(archive_id: str):
         return interface_archives.archive_history(store, archive_id)
 
+    @app.get('/api/interface/archives/{archive_id}/versions/{version_id}/diff')
+    def archive_version_diff(archive_id: str, version_id: str):
+        return interface_archives.archive_version_diff(store, archive_id, version_id)
+
     @app.post('/api/interface/archives/{archive_id}/versions/{version_id}')
     def archive_version_action(archive_id: str, version_id: str, data: ArchiveVersionAction):
         return interface_archives.archive_history(store, archive_id, version_id, data.action, data.name)
@@ -1241,9 +1245,9 @@ def create_app(data_dir=None, run_jobs=True):
         provider = (data.provider_name or arc.get('provider_name') or 'unknown').strip() or 'unknown'
         channel = data.channel if data.channel is not None else (arc.get('channel') or '')
         if not obj_id or not store.rows('SELECT 1 FROM objects WHERE id=?', (obj_id,)):
-            raise HTTPException(422, '该存档未绑定有效测试对象（可能已删除），请前往“采集 / 补全存档”重选对象后再采集')
+            raise HTTPException(422, '该存档未绑定有效测试对象（可能已删除），请前往「采集 / 重测存档」重选对象后再采集')
         if not model:
-            raise HTTPException(422, '该存档未绑定模型名称，请前往“采集 / 补全存档”填写模型后再采集')
+            raise HTTPException(422, '该存档未绑定模型名称，请前往「采集 / 重测存档」填写模型后再采集')
         opts = {
             'operation': 'record',
             'profile': arc['profile'],
@@ -1510,7 +1514,7 @@ def create_app(data_dir=None, run_jobs=True):
                     skip_existing=(opts.get('skip-existing', '1') != '0'),
                 )
                 if not rec_plan['run_ids']:
-                    raise ValueError(f"所选 {len(spec['case_ids'])} 项用例在存档「{rec_plan['archive_name']}」中均已有有效记录，无需重复采集；如需重测请开启“强制覆盖刷新”")
+                    raise ValueError(f"所选 {len(spec['case_ids'])} 项用例在存档「{rec_plan['archive_name']}」中均已有有效记录，无需重复采集。如需重测，请取消勾选「跳过已有有效用例」。")
                 skipped_from_archive = rec_plan['skip_ids']
                 spec['case_ids'] = rec_plan['run_ids']
                 spec['protocols'] = rec_plan['run_protocols']

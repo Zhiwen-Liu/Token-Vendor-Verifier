@@ -153,7 +153,7 @@
         <div id="interface-op-bar" class="th-op-tabs" role="group" aria-label="接口一致性执行方式" hidden>
           <button type="button" data-interface-op="compare" aria-pressed="false">对比存档（省流）</button>
           <button type="button" data-interface-op="offline_compare" aria-pressed="false">离线互比（0 Token）</button>
-          <button type="button" data-interface-op="record" aria-pressed="false">采集 / 补全存档</button>
+          <button type="button" data-interface-op="record" aria-pressed="false">采集 / 重测存档</button>
           <button type="button" data-interface-op="direct" aria-pressed="true">双平台实时直比</button>
         </div>
         <p class="th-note" id="interface-pair-note" hidden>同一组用例同时请求两个平台，以 A 的实际行为为基准，判断 B 是否与 A 一致。用例预设检查仅作辅助说明。</p>
@@ -165,7 +165,7 @@
               <label class="th-field"><span id="interface-archive-a-label">选择接口存档</span><div class="th-dropdown" id="interface-archive-a-wrap"><button type="button" class="th-dropdown-btn" id="interface-archive-a-btn" data-placeholder>暂无接口存档</button><div class="th-dropdown-menu" id="interface-archive-a-menu" hidden></div></div><input type="hidden" id="interface-archive-a" value=""></label>
               <button type="button" class="th-link-button" id="interface-manage-archives">管理存档</button>
             </div>
-            <p class="th-note" id="interface-archive-a-note">可到「基线管理 → 接口存档」导入已有结果，或在「采集 / 补全存档」中重新实测。</p>
+            <p class="th-note" id="interface-archive-a-note">可到「基线管理 → 接口存档」导入已有结果，或在「采集 / 重测存档」中重新实测。</p>
           </div>
           <label id="interface-replay-ref" class="th-check" hidden><input type="checkbox" id="interface-latest">改用当前存档（默认复用原任务参考快照）</label>
           <div id="interface-archive-a-summary" class="th-space"></div>
@@ -208,6 +208,10 @@
         </section>
         <section id="interface-record-target-card" class="th-target-card" aria-labelledby="interface-record-target-heading" hidden>
           <h3 id="interface-record-target-heading" class="th-target-heading"><span class="th-target-letter" style="background:#eaf6ee;color:#28603b">存</span>写入目标存档 <small>测试结束后写入有效证据</small></h3>
+          <div id="interface-plan-source" hidden>
+            <span class="th-small" id="interface-plan-summary"></span>
+            <button type="button" class="th-task-action" id="interface-back-to-plan">← 返回实测计划</button>
+          </div>
           <div class="th-target-choice">
             <label class="th-field">写入方式与目标存档<div class="th-dropdown" id="interface-record-archive-wrap"><button type="button" class="th-dropdown-btn" id="interface-record-archive-btn">新建独立接口存档</button><div class="th-dropdown-menu" id="interface-record-archive-menu" hidden></div></div><input type="hidden" id="interface-record-archive" value="__new__"></label>
             <p class="th-note" id="interface-record-archive-note">新建模式会创建独立存档（重名不覆盖）；选已有存档则按下方规则补采或覆盖更新。</p>
@@ -218,8 +222,8 @@
             <label class="th-field" id="interface-record-standard-model-field">标准模型（可选）<input id="interface-record-standard-model" type="text" list="web-arc-model-options" maxlength="300" placeholder="留空使用实际请求模型" autocomplete="off"><small class="th-default">用于将不同请求别名归入同一模型，不影响实际请求。</small></label>
             <label class="th-field" id="interface-record-notes-field">备注（可选）<input id="interface-record-notes" type="text" maxlength="500" placeholder="如 2026 年 12 月实测，含缓存探测" autocomplete="off"></label>
             <div id="interface-record-skip-wrap" hidden>
-              <label class="th-check"><input type="checkbox" id="interface-record-skip" checked><span>仅补采缺失/无效项（不覆盖存档里已有的有效用例）</span></label>
-              <p class="th-note">勾选：自动跳过已有有效存档，仅跑缺失/规则变更项；取消勾选：强制重测全部所选用例并覆盖更新（遇到异常时不刷脏旧存档）。</p>
+              <label class="th-check"><input type="checkbox" id="interface-record-skip" checked><span>跳过已有有效用例</span></label>
+              <p class="th-note">勾选后只测缺失、规则变更或证据不完整的用例。取消勾选会重测全部所选用例，仅用有效结果更新存档。</p>
             </div>
           </div>
         </section>
@@ -433,7 +437,6 @@
       </div>
     </div>
     <p id="web-arc-load-error" class="th-notice" role="alert" hidden>接口存档加载失败。<button type="button" class="th-link-button" id="web-arc-retry">重新加载</button></p>
-    <div id="web-bl-interface-dialog" hidden></div>
     <div id="web-bl-interface-cards"></div>
     <dialog id="web-arc-history" aria-labelledby="web-arc-task-title">
       <h3 id="web-arc-task-title">从历史任务导入</h3>
