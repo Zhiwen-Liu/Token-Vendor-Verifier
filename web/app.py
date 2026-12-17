@@ -35,7 +35,7 @@ from . import connectivity, engine, interface, interface_archives
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
-from . import archive_versions, baseline_restore, baselines, __version__
+from . import archive_versions, baseline_restore, baselines, perf_measurements, __version__
 from .upstream_eval import EvalUpdates
 
 
@@ -412,11 +412,29 @@ class OfficialCopy(BaseModel):
 
 
 class BaselineImport(BaseModel):
+    standard_model: str = Field(default='', max_length=300)
     kind: Literal['official_test', 'vendor_test'] = 'vendor_test'
     stages: list[str] | None = None
     model_config = ConfigDict(extra='forbid')
     task_id: str = Field(min_length=1)
     model: str = Field(default='', max_length=200)
+
+
+class PerformanceCoverage(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    model: str = Field(min_length=1, max_length=300)
+    options: dict[str, str] = {}
+    baseline: str = Field(max_length=100)
+    baseline_model: str = Field(default='', max_length=200)
+    replay_id: str | None = None
+
+
+class PerformanceRecovery(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(pattern=r'^[0-9a-f]{64}$')
+    kind: Literal['official_test', 'vendor_test'] | None = None
+    standard_model: str = Field(default='', max_length=300)
+    token: str | None = None
 
 
 class StopItemInput(BaseModel):
@@ -429,7 +447,7 @@ class ConfirmEvalUpdate(BaseModel):
     upstream: str = Field(pattern=r'^[0-9a-f]{40}$')
 
 
-RestoreScope = Literal['measured', 'other', 'perf']
+RestoreScope = Literal['measured', 'other', 'perf', 'perf_measured']
 
 
 class RestoreBaseline(BaseModel):
@@ -1982,19 +2000,82 @@ def create_app(data_dir=None, run_jobs=True):
                        (data.model.strip(), data.dataset.strip(), data.score, 'manual', now()))
         return {'ok': True}
 
+    @app.post('/api/perf-baselines/coverage')
+    def performance_coverage(data: PerformanceCoverage):
+        spec = engine.normalize_spec(dict(mode='perf', object_id='', model=data.model,
+                                          protocol='openai', options=data.options))
+        if data.baseline == 'pinned':
+            prior = store.task(data.replay_id or '')
+            if prior['spec']['mode'] != 'perf':
+                raise ValueError('请选择性能任务的基线快照')
+            doc = baselines.frozen(store, prior)
+            if not doc:
+                raise ValueError('原任务未记录参考快照')
+        else:
+            doc = baselines.select(store, spec, data.baseline, data.baseline_model, _load_perf_results)
+        return perf_measurements.coverage(doc, spec['options'])
+
+    @app.get('/api/perf-baselines/measurements/{row_id}/versions')
+    def performance_versions(row_id: str):
+        return {'versions': perf_measurements.versions(store, row_id)}
+
+    @app.delete('/api/perf-baselines/measurements/{row_id}')
+    def remove_measurement(row_id: str):
+        with store.baseline_change('删除本地性能实测场景') as db:
+            row = perf_measurements.find(store, row_id)
+            perf_measurements.remove(db, row)
+        return {'ok': True}
+
+    @app.post('/api/perf-baselines/recover')
+    def verify_performance(data: PerformanceRecovery):
+        row = perf_measurements.find(store, data.id)
+        if row['ready']:
+            raise ValueError('该记录的来源和准入指标已完整，无需补齐')
+        task, values, token = perf_measurements.verify_legacy(store, row)
+        if data.token is None:
+            return {'token': token, 'values': [values[k] for k in baselines.METRICS]}
+        if token != data.token or not data.kind or not data.standard_model.strip():
+            raise ValueError('请重新核对原报告并确认标准模型与来源')
+        stage = f"{row['bucket']}·并发{row['parallel']}"
+        with store.baseline_change('核对历史性能实测 · ' + task['id'][:8]) as db:
+            return perf_measurements.store_stages(db, store, task, data.standard_model, data.kind,
+                                                  {stage: values}, now(), replace=row)
+
+    def performance_candidates(task):
+        if task['spec']['mode'] != 'perf':
+            raise ValueError('请使用性能压测任务')
+        results = _load_perf_results(store.directory / 'tasks' / task['id'], task)
+        return perf_measurements.importable(task, results, PERF_METRICS)
+
+    @app.get('/api/perf-baselines/tasks/{task_id}/stages')
+    def performance_stages(task_id: str):
+        task = store.task(task_id)
+        candidates = performance_candidates(task)
+        return dict(**perf_measurements.identity(task),
+                    stages=[dict(scenario=sc, missing=perf_measurements.missing(scores))
+                            for sc, scores in candidates.items()])
+
     @app.post('/api/baselines/import')
     def import_baseline(data: BaselineImport):
         task = store.task(data.task_id)
-        limited = task['status'] in ('partial', 'early_stopped') and task['spec']['mode'] == 'perf'
-        selectable = {f"{r['bucket']}·并发{r['parallel']}" for r in task.get('perf_stages', [])
-                      if r['state'] == 'completed' and r.get('success', 0) > 0}
-        if limited and (not data.stages or not set(data.stages) <= selectable):
-            raise HTTPException(409, '请只勾选已完成且有成功请求的压测阶段')
-        if not limited and task['status'] != 'succeeded':
-            raise HTTPException(409, '只能从已成功的任务导入基线')
+        if task['spec']['mode'] == 'perf':
+            stages = performance_candidates(task)
+            if data.stages is None and task['status'] != 'succeeded':
+                raise HTTPException(409, '请只勾选已完成且有成功请求的压测阶段')
+            if data.stages is not None:
+                if not data.stages or not set(data.stages) <= stages.keys():
+                    raise HTTPException(409, '请只勾选已完成且有成功请求的压测阶段')
+                stages = {sc: stages[sc] for sc in data.stages}
+            if not stages:
+                raise HTTPException(409, '该任务无可导入的实测阶段')
+            with store.baseline_change('性能任务导入 · ' + task['id'][:8]) as db:
+                return perf_measurements.store_stages(db, store, task, data.standard_model or data.model,
+                                                      data.kind, stages, now())
+        if task['status'] != 'succeeded' or task['spec']['mode'] != 'eval':
+            raise HTTPException(409, '只能从已成功的评测任务导入基线')
         folder = store.directory / 'tasks' / data.task_id
         model_name = data.model.strip() or task['spec']['model']
-        now = datetime.now(timezone.utc).isoformat()
+        updated = now()
         source = f'{data.kind}:{data.task_id}'
         eval_entries = []
         eval_files = (folder / 'artifacts').glob('**/all_eval_summary.json') if task['spec']['mode'] == 'eval' else ()
@@ -2009,50 +2090,16 @@ def create_app(data_dir=None, run_jobs=True):
                 score = float(r['score'])
                 if 0 <= score <= 1:
                     score = score * 100
-                eval_entries.append((model_name, r['dataset'], round(score, 2), source, now))
-        perf_entries = []
-        artifacts_root = folder / 'artifacts'
-        perf_files = _iter_perf_summaries(artifacts_root) if task['spec']['mode'] == 'perf' else ()
-        for p in perf_files:
-            try:
-                perf = json.loads(p.read_text(), parse_constant=lambda _: None)
-            except (ValueError, OSError):
-                continue
-            # Skip 0%-success runs where EvalScope writes negative error sentinels (-1000 ms / -1 s).
-            if (perf.get('Success Requests') or 0) <= 0:
-                continue
-            enriched = _enrich_perf_result(p, artifacts_root, perf, task)
-            parallel = re.fullmatch(r'parallel_(\d+)_number_\d+', p.parent.name)
-            concurrency = enriched.get('Concurrency') or (int(parallel[1]) if parallel else '?')
-            bucket = enriched.get('bucket') or '?'
-            scenario = f"{bucket}\u00b7\u5e76\u53d1{concurrency}"
-            if data.stages is not None and scenario not in data.stages:
-                continue
-            sp = enriched.get('stream_percentiles') or {}
-            for metric in PERF_METRICS:
-                val = enriched.get(metric)
-                if val is None:
-                    val = sp.get(metric)
-                if val is not None:
-                    try:
-                        fval = float(val)
-                    except (ValueError, TypeError):
-                        continue
-                    if math.isnan(fval) or math.isinf(fval) or fval < 0:
-                        continue
-                    perf_entries.append((model_name, scenario, metric, round(fval, 4), source, now))
-        if not eval_entries and not perf_entries:
+                eval_entries.append((model_name, r['dataset'], round(score, 2), source, updated))
+        if not eval_entries:
             raise HTTPException(409, '该任务无可导入的结果')
         with store.baseline_change(f'任务导入: {data.task_id[:8]}') as db:
-            # User-entered values and different measurement sources never replace each other by accident.
-            table = 'baselines' if eval_entries else 'perf_baselines'
-            prior = db.execute(f'SELECT DISTINCT source FROM {table} WHERE model=? COLLATE NOCASE',
+            prior = db.execute('SELECT DISTINCT source FROM baselines WHERE model=? COLLATE NOCASE',
                                (model_name,)).fetchall()
             if any(r['source'].split(':')[0] != data.kind for r in prior):
                 raise HTTPException(409, '同名模型已有其他来源的数据，请使用不同的自定义模型名称')
             db.executemany('INSERT OR REPLACE INTO baselines VALUES(?,?,?,?,?)', eval_entries)
-            db.executemany('INSERT OR REPLACE INTO perf_baselines VALUES(?,?,?,?,?,?)', perf_entries)
-        return {'imported': len(eval_entries), 'perf_imported': len(perf_entries), 'model': model_name}
+        return {'imported': len(eval_entries), 'perf_imported': 0, 'model': model_name}
 
     @app.delete('/api/baselines')
     def delete_baseline(model: str, dataset: str, scope: Literal['measured', 'other'] | None = None,
@@ -2098,24 +2145,36 @@ def create_app(data_dir=None, run_jobs=True):
         scenarios = sorted(set(r['scenario'] for r in rows))
         models = sorted(set(r['model'] for r in rows))
         metrics = sorted(set(r['metric'] for r in rows))
-        return {'rows': rows, 'scenarios': scenarios, 'models': models, 'metrics': metrics, 'admission_table': _perf_admission_table()}
+        return {'rows': rows, 'measurements': perf_measurements.measurements(store, rows),
+                'scenarios': scenarios, 'models': models, 'metrics': metrics, 'admission_table': _perf_admission_table()}
 
     @app.post('/api/perf-baselines', status_code=201)
     def upsert_perf_baseline(data: PerfBaselineEntry):
         with store.baseline_change('手动录入性能基线') as db:
+            if any(baseline_restore.source_scope(r[0]) == 'measured' for r in
+                   db.execute('SELECT source FROM perf_baselines WHERE model=? COLLATE NOCASE', (data.model,))):
+                raise HTTPException(409, '手动录入不能覆盖本地性能实测')
             db.execute('INSERT OR REPLACE INTO perf_baselines VALUES(?,?,?,?,?,?)',
                        (data.model.strip(), data.scenario.strip(), data.metric.strip(), data.value, 'manual', now()))
         return {'ok': True}
 
+    def protect_measurements(db, model, scenario):
+        sources = db.execute('SELECT DISTINCT source FROM perf_baselines WHERE model=? AND scenario=?',
+                             (model, scenario))
+        if any(baseline_restore.source_scope(r[0]) == 'measured' for r in sources):
+            raise HTTPException(409, '该场景含实测数据，请在实测详情确认后移除')
+
     @app.delete('/api/perf-baselines')
     def delete_perf_baseline(model: str, scenario: str, metric: str):
         with store.baseline_change('删除性能基线') as db:
+            protect_measurements(db, model, scenario)
             db.execute('DELETE FROM perf_baselines WHERE model=? AND scenario=? AND metric=?', (model, scenario, metric))
         return {'ok': True}
 
     @app.delete('/api/perf-baselines/rows')
     def delete_perf_baseline_row(model: str, scenario: str):
         with store.baseline_change('删除性能基线整行') as db:
+            protect_measurements(db, model, scenario)
             db.execute('DELETE FROM perf_baselines WHERE model=? AND scenario=?', (model, scenario))
         return {'ok': True}
 

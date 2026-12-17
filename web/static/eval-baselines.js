@@ -2,7 +2,7 @@
 window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedback, showError, withButton,
                                    catalog, reload, refreshPerf, refreshPicker, importTask}) {
   const el = id => q('#ev-' + id);
-  const labels = {measured:'本地实测基线', perf:'自定义性能基线'};
+  const labels = {measured:'本地实测基线', perf_measured:'本地性能实测'};
   const tabs = [...q('#web-bl-eval-panel').querySelectorAll('[data-eval-source]')];
   const versions = el('version'), origin = el('origin'), dialog = el('dialog');
   const option = (id, name) => '<option value="' + esc(id) + '">' + esc(name) + '</option>';
@@ -191,7 +191,8 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
         const origin = source(kind) + (ref ? ' · ' + ref.slice(0,12) : '');
         return fmt(value) + (src ? ' · ' + origin + ' · ' + when(updated) : '');
       };
-      return '<li><strong>' + esc(c.model) + '</strong>　' + esc(c.dataset) + '<br>' +
+      const model = c.scenario == null ? c.model : c.model.replace(/ #[a-f0-9]{20}$/, '');
+      return '<li><strong>' + esc(model) + '</strong>　' + esc(c.dataset) + '<br>' +
         esc(meta(c.before, c.before_source, c.before_updated)) + ' → ' +
         esc(meta(c.after, c.after_source, c.after_updated)) + '</li>';
     });
@@ -260,7 +261,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
             (plan.changes.length ? changesHTML(plan.changes) : note('当前内容与快照一致，无需恢复。'));
           popup('确认恢复范围',body,plan.changes.length ? '恢复' + labels[scope] : null,async () => {
             await api('/baselines/restore','POST',{scope, snapshot_id:plan.id, token:plan.token});
-            if (scope === 'perf') {await refreshPerf(); await refreshPicker();}
+            if (scope === 'perf_measured') {await refreshPerf(); await refreshPicker();}
             else await modified(scope);
             feedback('已恢复' + labels[scope] + ' · ' + when(plan.created_at));
           },() => history(scope));
@@ -270,6 +271,6 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
   }
 
   el('history').onclick = () => history(mode);
-  q('#perf-history').onclick = () => history('perf');
+  q('#pf-history').onclick = () => history('perf_measured');
   return {open, imported:() => refresh('measured')};
 };

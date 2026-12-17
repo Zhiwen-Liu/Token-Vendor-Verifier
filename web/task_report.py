@@ -303,12 +303,15 @@ def render_eval_report(task: dict, eval_results: list[dict], baseline_rows: list
 
 
 def render_perf_report(task: dict, perf_results: list[dict]) -> str:
-    """Fallback self-contained HTML performance report when native 性能测试报告.html is unavailable."""
+    """Render the Web comparison using the task snapshot or the requested recalculation."""
     spec = task.get('spec') or {}
     obj = task.get('object') or {}
     model = spec.get('model') or 'unknown'
     tid_short = (task.get('id') or '')[:8]
 
+    reference = task.get('perf_reference') or {}
+    reference_label = task.get('baseline_label') or reference.get('label') or '历史基线未知'
+    no_comparison = reference.get('choice') == 'none'
     total_runs = len(perf_results)
     total_reqs = sum(int(r.get('Total Requests') or 0) for r in perf_results)
     ok_reqs = sum(int(r.get('Success Requests') or 0) for r in perf_results)
@@ -351,7 +354,7 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
         elif adm.get('success_pass') is False:
             adm_badge = '<span class="badge bad">成功率 &lt; 100%</span>'
         else:
-            adm_badge = '<span class="muted">—</span>'
+            adm_badge = '<span class="muted">' + ('不比较' if no_comparison else '未匹配') + '</span>'
 
         summary_rows.append(
             f'<tr>'
@@ -384,9 +387,12 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
                     f'<td>{pass_badge}</td></tr>'
                 )
             m_rows = ''.join(m_row_parts)
+            exact_stage = f'{bucket}·并发{conc}' in reference.get('perf', {})
+            scope = '同档位、同并发' if exact_stage else ' · '.join(
+                str(v) for v in (adm.get('model_key'), adm.get('band_label')) if v)
             adm_html = (
                 f'<div class="table-wrap" style="margin-top:10px"><table>'
-                f'<thead><tr><th>准入指标（{_esc(adm.get("model_key", ""))} · {_esc(adm.get("band_label", ""))}）</th><th>实测</th><th>基准</th><th>达标比</th><th>结论</th></tr></thead>'
+                f'<thead><tr><th>准入指标（{_esc(scope)}）</th><th>实测值</th><th>参考值</th><th>达标比</th><th>结论</th></tr></thead>'
                 f'<tbody>{m_rows}</tbody></table></div>'
             )
 
@@ -411,10 +417,16 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
             f'{adm_html}<div class="metric-cols">{"".join(boxes)}</div></section>'
         )
 
+    admission_kpi = ('准入对照', '不比较' if no_comparison else '未匹配',
+                     '仅记录实测结果' if no_comparison else '缺少匹配的四项参考值', '')
+    if adm_checked:
+        admission_kpi = ('准入对照', f'{adm_passed} / {len(adm_checked)}',
+                         f'共 {total_runs} 个阶段，已匹配 {len(adm_checked)} 个，显示达标数 / 匹配数',
+                         'bad' if adm_failed else ('ok' if adm_passed == total_runs else ''))
     kpis = [
         ('压测档位/并发点', f'{total_runs} 组', '已采集完整摘要', 'accent'),
         ('总体成功率', f'{overall_sr:.2f}%', f'{ok_reqs:,} / {total_reqs:,} 请求成功', 'ok' if all_success else 'bad'),
-        ('准入对照', f'{adm_passed} / {len(adm_checked)}' if adm_checked else '未命中', '命中准入表的达标组数' if adm_checked else '未选择基线或缺少匹配参考值', 'ok' if adm_checked and adm_failed == 0 and adm_pending == 0 else ('bad' if adm_failed else '')),
+        admission_kpi,
     ]
     kpi_html = ''.join(
         f'<div class="kpi {cls}"><div class="lbl">{_esc(lbl)}</div><div class="val">{_esc(val)}</div><div class="sub">{_esc(sub)}</div></div>'
@@ -444,6 +456,8 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
         + (f'<div><span>指定渠道</span><code>{_esc((spec.get("options") or {}).get("channel"))}</code></div>' if (spec.get('options') or {}).get('channel') else '') +
         f'<div><span>接口地址</span><code>{_esc(obj.get("url") or "—")}</code></div>'
         f'</div>'
+        f'<div class="meta-bar"><div><span>Web 参考基线</span><strong>{_esc(reference_label)}</strong></div></div>'
+        f'<span class="run-meta">原始 Excel 和压测附件沿用框架当时的准入表，结论可能与本报告不同。</span>'
         f'<div class="kpi-grid">{kpi_html}</div>'
         f'</header>{stage_info}'
         f'<section class="card"><h2>并发梯度汇总</h2>'

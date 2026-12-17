@@ -1,0 +1,40 @@
+#tvv-concept #pf-dialog {
+  width:min(540px,calc(100% - 24px));
+  max-height:90dvh;
+  color:var(--th-text);
+  background:var(--th-panel);
+  border:1px solid var(--th-line);
+  border-radius:14px;
+  overflow-wrap:anywhere;
+  padding:20px;
+}
+#pf-dialog::backdrop {background:#172a4245;backdrop-filter:blur(2px)}
+#tvv-concept #pf-dialog h3 {font-size:17px}
+#tvv-concept #pf-close {font-size:22px;color:var(--th-muted);background:none;border:none;min-width:32px}
+#tvv-concept #pf-buttons {justify-content:flex-end}
+#tvv-concept #pf-body {margin:14px 0}
+#tvv-concept #pf-body :is(.th-field,.ev-callout,details) {margin:12px 0}
+#tvv-concept #pf-body .ev-entry strong {min-width:0;overflow-wrap:anywhere}
+#tvv-concept #pf-body a {display:block;margin-block:10px;color:var(--th-accent)}
+#tvv-concept #pf-body h4 {margin-top:14px}
+#tvv-concept #pf-dialog :is(#pf-remove,#pf-error) {color:light-dark(#b63339,#ff989d);margin-top:12px}
+#tvv-concept .pf-picks {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));margin-top:8px;gap:6px;max-height:32dvh;overflow:auto}
+#tvv-concept .pf-picks label {display:flex;align-items:center;gap:7px;min-height:32px;font-size:13px}
+#tvv-concept #pf-changes {flex-direction:row;align-items:center}
+#tvv-concept #pf-changes input {margin:0}
+#tvv-concept #pf-changes:has(input:disabled) {opacity:.5}
+#tvv-concept #pf-local select {max-width:220px}
+#tvv-concept #pf-coverage {overflow-wrap:anywhere}
+#tvv-concept #pf-coverage details {max-height:220px;overflow:auto}
+#tvv-concept #pf-coverage .th-notice {display:block;padding:12px;border-radius:8px;background:var(--th-tint);margin-top:10px;font-size:13px}
+#tvv-concept #pf-coverage p {margin:5px 0}
+@media(max-width:850px){
+  #tvv-concept #pf-local select {max-width:100%}
+  #tvv-concept #pf-upstream #pf-changes {flex-direction:row;align-items:center}
+  #tvv-concept #pf-dialog {padding:14px}
+  #tvv-concept #pf-actions[hidden] {display:none}
+}
+@media(max-width:370px){
+  #tvv-concept #pf-local label:first-child,
+  #tvv-concept #pf-local label:last-child {grid-column:1/-1}
+}

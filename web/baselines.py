@@ -145,6 +145,10 @@ def select(store, spec, choice, model, load_perf):
                 choice = 'custom'
     if choice == 'none':
         result = dict(label='不比较', rows=[], perf={})
+    elif choice == 'perf_measured':
+        from . import perf_measurements
+        result = perf_measurements.select(store, spec, target)
+        target = result['model_key']
     elif choice in ('custom', 'measured', 'other'):
         result = _custom(store, spec, target, choice)
     elif choice.startswith('task:'):
@@ -157,7 +161,7 @@ def select(store, spec, choice, model, load_perf):
                     == sla_eval._norm_model_name(target)), None)
         perf = {k: dict(zip(METRICS, v)) for k, v in admission_data.get(key, {}).items()}
         rows = doc['rows'] if spec['mode'] == 'eval' else []
-        result = dict(label='官方 · ' + version, version=version, rows=rows, perf=perf,
+        result = dict(label=('腾讯上游参考 · ' if spec['mode'] == 'perf' else '官方 · ') + version, version=version, rows=rows, perf=perf,
                       model_key=key, origin=doc['upstream'])
     result.update(choice=choice, model=target, mode=spec['mode'])
     if spec['mode'] == 'perf':

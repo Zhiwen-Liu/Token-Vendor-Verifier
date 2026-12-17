@@ -4,7 +4,8 @@ import json
 import math
 
 
-_NAMES = {'measured': '本地实测基线', 'other': '其他参考值', 'perf': '性能基线'}
+_NAMES = {'measured': '本地实测基线', 'other': '其他参考值', 'perf': '性能基线',
+          'perf_measured': '本地性能实测'}
 
 
 def source_scope(source):
@@ -14,7 +15,7 @@ def source_scope(source):
 def _schema(scope):
     if not isinstance(scope, str) or scope not in _NAMES:
         raise ValueError('请选择有效的基线恢复范围')
-    if scope == 'perf':
+    if scope in ('perf', 'perf_measured'):
         return 'perf_baselines', 'perf_data', ('model', 'scenario', 'metric'), 'value'
     return 'baselines', 'eval_data', ('model', 'dataset'), 'score'
 
@@ -36,7 +37,9 @@ def _index(rows, scope):
         if not valid or key in seen:
             raise ValueError('基线快照存在无效或重复记录，无法恢复')
         seen.add(key)
-        if scope != 'perf' and source_scope(source) != scope:
+        if scope == 'perf_measured' and source_scope(source) != 'measured':
+            protected.add((key[0].casefold(), *key[1:]))
+        elif scope in ('measured', 'other') and source_scope(source) != scope:
             # The reference selector looks up model names without regard to case.
             protected.add((key[0].casefold(), key[1]))
         else:
@@ -87,7 +90,7 @@ def _plan(db, scope, snapshot_id):
     target = _saved(snap, scope)
     current, protected = _index(db.execute(f'SELECT * FROM {table}'), scope)
     for key in target:
-        if protected and (key[0].casefold(), key[1]) in protected:
+        if protected and (key[0].casefold(), *key[1:]) in protected:
             raise ValueError(f'模型 {key[0]} 的数据集 {key[1]} 已有其他范围的参考值，无法覆盖')
 
     # Bind the confirmation to the entire selected scope, including unchanged
@@ -104,7 +107,7 @@ def _plan(db, scope, snapshot_id):
         change = dict(model=key[0], dataset=' · '.join(key[1:]), before=before, after=after,
                       before_source=old_source, after_source=new_source,
                       before_updated=old_time, after_updated=new_time)
-        if scope == 'perf':
+        if scope in ('perf', 'perf_measured'):
             change.update(scenario=key[1], metric=key[2])
         changes.append(change)
     return dict(id=snapshot_id, created_at=snap['created_at'], label=snap['label'], scope=scope,

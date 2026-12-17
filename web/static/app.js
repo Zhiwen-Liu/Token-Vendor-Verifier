@@ -68,8 +68,9 @@
   }
   const references=window.TVVBaselines({
     q,api,esc,state,tasks:()=>tasks,showError,feedback:(m)=>feedback(m),
-    datasets, refreshPerf:loadPerfBaselineDB, withButton
+    datasets, withButton
   });
+  const perfCoverage=window.TVVPerfCoverage({q,state,taskBody,api,esc});
   const interfaceUI=window.TVVInterface({
     root,api,esc,
     legacyProtocol:()=>q('#th-protocol').value||'openai',
@@ -142,8 +143,8 @@
     'th-success':'内置默认：0，关闭成功率早停。',
     'th-warmup':'内置默认：8 次（4 组前缀 × 2 轮，受 200 万 token 预算裁剪），不计入测量；填 0 关闭预热。',
     'th-warmup-max-tokens':'内置默认：1（预热阶段只 prefill 建缓存不 decode 长输出）；填 0 关闭。',
-    'th-admission-model':'留空沿用模型名称；接入点名或带后缀模型名可在此填标准名以命中原厂分桶准入表。',
-    'th-admission-ratio':'内置默认：0.6（达原厂基准 60% 即准入），支持填 0.6 / 60 / 60%。',
+    'th-admission-model':'留空沿用请求模型名。使用接入点别名时可填写标准模型名，匹配腾讯上游分桶或核对本地实测模型。',
+    'th-admission-ratio':'默认 60%，可填 0.6、60 或 60%。准入需请求全部成功且四项指标达标比均达到阈值。',
     'th-tokenizer':'默认按模型名匹配；未匹配时使用 zai-org/GLM-4.6。'
   };
   for(const [id,rule] of Object.entries(defaultRules)){const small=document.createElement('small');small.className='th-default';small.textContent=rule;q('#'+id).parentElement.appendChild(small);}
@@ -183,6 +184,7 @@
     q('#web-evalscope-restore').hidden=!overridden;
   }
   function update(){
+    perfCoverage.refresh();
     if(state.mode==='consistency'){
       interfaceUI.update();
       const op=interfaceUI.operation();
@@ -234,9 +236,9 @@
     if(perf){
       const bucket=q('#th-bucket').value;
       const rawTokens=q('#th-buckets').value.trim()?q('#th-buckets').value.trim().toLowerCase().split(/[\s,，、;/|]+/).map(s=>s.replace(/档$/,'')).filter(Boolean):[];
-      const effectiveList=rawTokens.length?rawTokens:['1k','9k','16k','32k','64k','128k','200k','512k'];
+      const effectiveList=rawTokens.length?[...new Set(rawTokens)]:['1k','9k','16k','32k','64k','128k','200k','512k'];
       const invalidTokens=rawTokens.filter(t=>!buckets.includes(t));
-      const normBuckets=[...new Set(effectiveList)].join(' ');
+      const normBuckets=effectiveList.join(' ');
       const activeSet=new Set(effectiveList);
       qa('[data-bucket-preset]').forEach(btn=>{
         const match=!invalidTokens.length&&btn.dataset.bucketPreset===normBuckets;
@@ -269,7 +271,6 @@
   }
   const statusNames={queued:'等待运行',running:'运行中',paused:'已暂停',succeeded:'执行完成',partial:'部分完成',early_stopped:'达到阈值早停',failed:'执行失败',interrupted:'已中断'};
   let tasks=[],currentTask=null,loadingTask=false,tasksRequest=null,tasksKnown=false;
-  let perfMetricsList=['TTFT (ms)','TPOT (ms)','ITL (ms)','Output Throughput (tok/s)','Total Throughput (tok/s)','Req Throughput (req/s)','Avg Latency (s)','P50 Rate (t/s)','P5 Rate (t/s)','P50 TTFT (s)','P95 TTFT (s)'];
   let environmentJob=null,environmentBusy=false,starting=false,environmentSelection={},connectionSelection='',judgeSelection='';
   let environmentFlowScopes=new Set();
   let environmentRowsSignature={};
@@ -552,7 +553,7 @@
         const resumeBtn=t.paused?'<button type="button" class="th-task-action" data-resume-task="'+t.id+'">恢复</button>':'';
         const continueBtn=t.can_continue?'<button type="button" class="th-task-action" data-continue-task="'+t.id+'">继续</button>':'';
         const retryFailedBtn=t.can_retry_failed?'<button type="button" class="th-task-action" data-retry-failed="'+t.id+'">补跑失败</button>':'';
-        const importBtn=t.spec.mode!=='consistency'&&t.status==='succeeded'?'<button type="button" class="th-task-action" data-import-task="'+t.id+'">刷入基线</button>':'';
+        const importBtn=t.spec.mode!=='consistency'&&t.status==='succeeded'?'<button type="button" class="th-task-action" data-import-task="'+t.id+'">导入实测基线</button>':'';
         const stopBtn=isActive?'<button type="button" class="th-task-action th-task-delete" data-stop-task="'+t.id+'">终止</button>':'';
         const deleteBtn='<button type="button" class="th-task-action th-task-delete" data-delete-task="'+t.id+'"'+(isActive?' disabled':'')+'>删除</button>';
         const extraA=providerExtra(t.spec.options?.['provider-name'],t.object?.name,t.spec?.model);
@@ -614,6 +615,7 @@
       await loadTasks();
       if(activeTask())throw new Error('已有测试任务正在进行，请等待结束后再开始测试');
       if(['custom','measured'].includes(body.baseline)&&!body.baseline_model)throw new Error('请选择参考模型');
+      if(body.baseline==='perf_measured'&&!body.baseline_model)throw new Error('请选择本地实测参考对象');
       if(body.baseline==='missing'||body.baseline==='')throw new Error('请选择有效的参考基线');
       if(!body.object_id||!body.model)throw new Error('请选择测试对象并填写模型名称');
       buttonBusy(b,true,'正在检查就绪状态…');
@@ -628,6 +630,16 @@
           if(!result.ready)throw new Error(scope==='environment'?'运行环境尚未就绪，可在运行环境中点击"准备缺失项"':'数据尚未就绪，可在数据分组中点击"准备缺失项"');
         }
         if(JSON.stringify(body)!==JSON.stringify(taskBody())||replayId!==state.replay?.id)throw new Error('配置已变更，请按新配置重新开始');
+      }
+      if(body.mode==='perf'){
+        buttonBusy(b,true,'正在核对参考基线…');
+        const checkUnchanged=()=>{
+          if(state.stage!==2||state.mode!=='perf'||JSON.stringify(body)!==JSON.stringify(taskBody())||replayId!==state.replay?.id)
+            throw new Error('配置已变更，请按新配置重新开始');
+        };
+        checkUnchanged();
+        if(!await perfCoverage.allow(body,replayId))return;
+        checkUnchanged();
       }
       buttonBusy(b,true,'正在创建任务…');
       const submit = () => api(replayId?'/tasks/'+replayId+'/replay':'/tasks','POST',body);
@@ -926,17 +938,20 @@
     }
     else if(t.perf_results.length){
       const isLive=['queued','running'].includes(t.status);
+      const reference=t.baseline_label||'历史基线未知';
+      const noReference=t.perf_reference?.choice==='none';
       const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
       const xlsxArt=(t.artifacts||[]).find(a=>a.path.includes('/_group_')&&a.path.endsWith('.xlsx'))||(t.artifacts||[]).find(a=>a.path.endsWith('.xlsx'));
       const xlsxUrl=xlsxArt?'/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+xlsxArt.path.split('/').map(encodeURIComponent).join('/'):'';
       const livePill=isLive?'<span class="th-task-badge" data-status="running" style="margin-left:8px">实时更新中 · 已完成 '+t.perf_results.length+' 个阶段</span>':'';
-      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>性能结果</span>'+livePill+'</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">'+(isLive?'预览当前阶段报告':'新窗口预览报告')+'</a><a class="th-link-button" href="'+reportUrl+'?download=1" download>导出 HTML 报告</a>'+(xlsxUrl?'<a class="th-link-button" href="'+xlsxUrl+'" download>导出 Excel</a>':'')+'</div></div>';
+      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>性能结果</span>'+livePill+'</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">'+(isLive?'预览当前阶段报告':'新窗口预览报告')+'</a><a class="th-link-button" href="'+reportUrl+'?download=1" download>导出 HTML 报告</a>'+(xlsxUrl?'<a class="th-link-button" href="'+xlsxUrl+'" download>原始 Excel</a>':'')+'</div></div>';
+      if(xlsxUrl||t.artifacts?.some(a=>a.path.endsWith('.html')))results+='<p class="th-note">原始 Excel 和压测附件沿用框架当时的准入表，结论可能与当前 Web 参考不同。</p>';
       const fmtCell=(v,u,dec=2)=>v===undefined||v===null||(typeof v==='number'&&v<0)?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(dec))+(u?' '+u:''):String(v);
       const overviewRows=t.perf_results.map((r,i)=>{
         const tot=r['Total Requests']||0,ok=r['Success Requests']||0;
         const sr=tot>0?Math.round(100*ok/tot):0;
         const adm=r.admission||null,sp=r.stream_percentiles||null;
-        let badge='<span class="th-small">—</span>';
+        let badge='<span class="th-small">'+(noReference?'不比较':'未匹配')+'</span>';
         if(adm?.matched){
           if(adm.pass===true)badge='<span class="th-task-badge" data-status="succeeded">达标</span>';
           else if(adm.pass===false)badge='<span class="th-task-badge" data-status="failed">未达标</span>';
@@ -962,7 +977,8 @@
         const srColor=successRate>=99?'#28a745':successRate>=90?'#e8a630':'#d64545';
         const adm=r.admission||null;
         const sp=r.stream_percentiles||null;
-        const bucketLabel=r.bucket?(r.bucket+(adm?.band_label?'（'+adm.band_label+'）':'')):'';
+        const stageReference=t.perf_reference?.perf?.[r.bucket+'·并发'+get('Concurrency','?')];
+        const bucketLabel=r.bucket?(r.bucket+(!stageReference&&adm?.matched&&adm.band_label?'（'+adm.band_label+'）':'')):'';
         let admBadge='';
         if(adm?.matched){
           if(adm.pass===true)admBadge='<span class="th-task-badge" data-status="succeeded" style="margin-left:8px">准入达标</span>';
@@ -984,7 +1000,8 @@
           if(adm?.matched){
             const kvHit=r['KV Cache Hit Rate (%)'];
             const kvInfo=adm.kv_design_pct!=null?(' · KV 设计命中 '+adm.kv_design_pct+'%'+(kvHit!=null?' / 实测 '+Number(kvHit).toFixed(1)+'%':'')):'';
-            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">分桶准入对照（单流分位数）</strong><span class="th-small">基准模型 '+esc(adm.model_key)+' · 分桶 '+esc(adm.band_label)+' · 准入阈值 ≥'+ratioPct+'%'+esc(kvInfo)+'</span></div>';
+            const scope=stageReference?'同档位、同并发':adm.model_key+' · 分桶 '+adm.band_label;
+            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">准入对照（单流分位数）</strong><span class="th-small">'+esc(reference)+' · '+esc(scope)+' · 准入阈值 ≥'+ratioPct+'%'+esc(kvInfo)+'</span></div>';
             if(adm.success_pass===false){
               results+='<p style="margin:0 0 8px;padding:7px 10px;border-radius:6px;background:#fff3f3;color:#9a3030;font-size:12px">压测成功率 '+(adm.success_rate!=null?(adm.success_rate*100).toFixed(2)+'%':'< 100%')+'（原厂规则要求 100% 成功，存在失败请求即判定不达标）。</p>';
             }
@@ -997,12 +1014,12 @@
                 const dirHint=m.direction==='high'?'越大越好':'越小越好';
                 return '<tr><td style="text-align:left;padding:6px 8px;color:var(--th-text)">'+esc(m.name)+' <span class="th-small">（'+dirHint+'）</span></td><td style="text-align:right;padding:6px 8px;font-variant-numeric:tabular-nums;color:var(--th-text);font-weight:600">'+esc(measuredText)+'</td><td style="text-align:right;padding:6px 8px;font-variant-numeric:tabular-nums;color:var(--th-muted)">'+esc(baseText)+'</td><td style="text-align:right;padding:6px 8px;font-variant-numeric:tabular-nums;color:'+(m.pass?'#28603b':'#9a3030')+';font-weight:600">'+esc(pctText)+'</td><td style="text-align:center;padding:6px 8px">'+statusHtml+'</td></tr>';
               }).join('');
-              results+='<div class="th-table-wrap"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px">指标</th><th style="padding:6px 8px;text-align:right">实测值</th><th style="padding:6px 8px;text-align:right">原厂基准</th><th style="padding:6px 8px;text-align:right">达标比</th><th style="padding:6px 8px;text-align:center">结论</th></tr></thead><tbody>'+mRows+'</tbody></table></div>';
+              results+='<div class="th-table-wrap"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px">指标</th><th style="padding:6px 8px;text-align:right">实测值</th><th style="padding:6px 8px;text-align:right">参考值</th><th style="padding:6px 8px;text-align:right">达标比</th><th style="padding:6px 8px;text-align:center">结论</th></tr></thead><tbody>'+mRows+'</tbody></table></div>';
             }else{
               results+='<p class="th-note" style="margin:0">未找到同目录 benchmark_data.db，暂无法计算 P50/P5 Rate 与 P50/P95 TTFT 单流分位数。</p>';
             }
           }else if(sp){
-            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">单流分位数（与原厂准入口径一致）</strong><span class="th-small">未选择基线或缺少匹配的四项参考值</span></div>';
+            results+='<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px"><strong style="font-size:13px">单流分位数</strong><span class="th-small">'+(noReference?'本次不比较':'此阶段未匹配完整参考值，不判定准入')+'</span></div>';
             results+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px">'+Object.entries(sp).map(([k,v])=>'<div style="display:flex;justify-content:space-between;padding:6px 10px;background:var(--th-panel);border:1px solid var(--th-line);border-radius:6px;font-size:12px"><span style="color:var(--th-muted)">'+esc(k)+'</span><strong style="font-variant-numeric:tabular-nums">'+esc(typeof v==='number'?v.toFixed(k.includes('TTFT')?2:1):v)+'</strong></div>').join('')+'</div>';
           }
           results+='</div>';
@@ -1027,13 +1044,13 @@
         results+='</div></div>';
       });
       results+='<p class="th-note" style="margin-top:12px">'+(isLive?'压测进行中：每完成一个档位/并发阶段会自动追加到上方总表与详情卡片，无需等待全部结束。':'完整结论和并发梯度可点击上方「导出 HTML 报告」或在「报告与日志」查看。')+'</p>';
-      if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果刷入基线</button></div>';
+      if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果导入本地实测基线</button></div>';
     }
     else if(t.spec.mode!=='consistency') results='<h3>测试结果</h3><p class="th-note">'+(['queued','running'].includes(t.status)?(t.spec.mode==='perf'?'当前阶段压测进行中，首个阶段完成后将立即在此展示结果，后续每完成一个阶段自动追加。':'任务尚未结束，结果生成后自动显示。'):'尚无结果摘要，请查看运行日志。')+'</p>';
     if(t.baseline_label){
       const url='/api/tasks/'+encodeURIComponent(t.id);
       const link=(t.eval_results.length||t.perf_results.length)?'<a class="th-link-button" target="_blank" rel="noopener" href="'+url+'/report?latest=1">按最新官方基线离线重算</a>':'';
-      results='<p class="th-note">参考基线 · '+esc(t.baseline_label)+'　'+link+'　<a target="_blank" rel="noopener" href="'+url+'/baseline">查看快照和版本信息</a></p>'+results;
+      results='<p class="th-note">'+(t.spec.mode==='perf'?'Web 参考基线':'参考基线')+' · '+esc(t.baseline_label)+'　'+link+'　<a target="_blank" rel="noopener" href="'+url+'/baseline">查看快照和版本信息</a></p>'+results;
     }
     if(t.archive_result){
       const a=t.archive_result;
@@ -1065,6 +1082,7 @@
     for(const [key,value] of Object.entries(t.spec.options))view[labels[key]||(key.startsWith('n-')?key.slice(2)+' 档请求数':key)]=value;
     q('#web-task-config').innerHTML='<h3>当次配置</h3><dl class="th-fields th-space">'+Object.entries(view).map(([label,value])=>'<div><dt class="th-small">'+esc(label)+'</dt><dd style="margin:5px 0 0">'+esc(value)+'</dd></div>').join('')+'</dl><p class="th-note">未填写的参数沿用框架默认值。此处记录运行时的配置，之后修改测试对象不会更改历史记录。</p><p class="th-note">框架版本：'+esc(t.framework_commit)+'</p>';
     q('#web-artifacts').innerHTML=t.artifacts.length?t.artifacts.map(a=>{const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');return '<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="'+u+'">'+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB'+(a.path.endsWith('.html')?' · <a href="'+u+'?download=1" download>下载 HTML</a>':'')+'</p>';}).join(''):'<p class="th-note">报告尚未生成。</p>';
+    if(t.spec.mode==='perf'&&t.artifacts.length)q('#web-artifacts').insertAdjacentHTML('afterbegin','<p class="th-note">压测附件保留生成时的框架准入表。当前 Web 参考为「'+esc(t.baseline_label||'历史基线未知')+'」，详见测试结果。</p>');
   }
   let lastTaskRenderStatus=null,lastResultsMarkup='',pendingTaskRefresh=false;
   async function viewTask(id){
@@ -1157,10 +1175,6 @@
       if(b.dataset.continueTask){await withButton(b,'检查并续跑…',async()=>{const detail=await api('/tasks/'+b.dataset.continueTask);await ensureEvalReadyForTask(detail);await api('/tasks/'+b.dataset.continueTask+'/continue','POST');await loadTasks();if(state.taskId===b.dataset.continueTask)await refreshTask();feedback('任务已恢复执行');});return;}
       if(b.dataset.retryFailed){await withButton(b,'检查并创建…',async()=>{const detail=await api('/tasks/'+b.dataset.retryFailed);const failedDs=[...new Set((detail.eval_results||[]).filter(r=>(r.skipped_count||0)>0&&r.dataset).map(r=>r.dataset))];if(failedDs.length)await ensureEvalReadyForTask(detail,failedDs);const created=await api('/tasks/'+b.dataset.retryFailed+'/retry-failed','POST');await loadTasks();if(created?.id)await viewTask(created.id);feedback('已创建补跑任务，将只重跑失败样本，已成功的直接复用');});return;}
       if(b.dataset.importTask){references.importTask(b);return;}
-      if(b.dataset.perfBlDelRowModel&&b.dataset.perfBlDelRowScenario){const m=b.dataset.perfBlDelRowModel,s=b.dataset.perfBlDelRowScenario;const entries=perfBaselineDB?.rows.filter(r=>r.model===m&&r.scenario===s)||[];if(confirm('删除 '+m+' 在 '+s+' 的所有指标（'+entries.length+' 条）？')){await api('/perf-baselines/rows?'+new URLSearchParams({model:m,scenario:s}),'DELETE');loadPerfBaselineDB();}return;}
-      if(b.id==='web-perf-bl-add'){const dlg=q('#web-perf-bl-dialog');if(!dlg.hidden){dlg.hidden=true;}else{showPerfBaselineForm();}return;}
-      if(b.id==='web-perf-bl-form-submit'){await withButton(b,'保存中…',submitPerfBaselineForm);return;}
-      if(b.id==='web-perf-bl-dialog-close'){q('#web-perf-bl-dialog').hidden=true;return;}
       if(b.dataset.blTab){switchBaselineTab(b.dataset.blTab);return;}
       if(b.dataset.taskTab){state.taskTab=b.dataset.taskTab;lastTaskRenderStatus=null;renderTask();if(state.taskTab==='reports'&&currentTask&&['queued','running'].includes(currentTask.status)){const logEl=q('#web-task-log');if(logEl)logEl.scrollTop=logEl.scrollHeight;}return;}
       if(b.dataset.historyTab){state.historyTab=b.dataset.historyTab;renderHistory();return;}
@@ -1169,7 +1183,7 @@
     }catch(error){showError(error);}
   });
   root.addEventListener('change',e=>{const el=e.target;
-    if(el.closest('[data-stage-panel="6"], #task-save-archive-panel, #reference-import'))return;
+    if(el.closest('[data-stage-panel="6"], #task-save-archive-panel, #reference-import, #pf-dialog'))return;
     if(el.id==='th-all-datasets'){state.all=el.checked;renderDatasets();}
     if(el.dataset.dataset){state.datasets=el.checked?[...new Set([...state.datasets,el.dataset.dataset])]:state.datasets.filter(id=>id!==el.dataset.dataset);updateDatasetSelection();}
     update();save();invalidateChecks();
@@ -1199,7 +1213,6 @@
         renderDatasets();update();
       }
       if(!meta.engine.ready){q('#web-status').textContent='页面已就绪。可在下方分别检查、准备运行环境和数据。';q('#web-status').hidden=false;}
-      if(meta.perf_metrics)perfMetricsList=meta.perf_metrics;
       await Promise.all([loadObjects(),loadTasks(),references.load()]);
       environmentJob=await api('/environment');
       refreshSystemStats();
@@ -1214,7 +1227,7 @@
   }
   setInterval(()=>{if(document.hidden||leavingSession)return;loadTasks().catch(showError);if(state.stage===4)refreshTask().catch(showError);if(!environmentBusy&&environmentJob?.status==='running')api('/environment').then(job=>{environmentJob=job;renderEnvironment();}).catch(showError);},2000);
 
-  let perfBaselineDB=null,currentBlTab='interface';
+  let currentBlTab='interface';
   function switchBaselineTab(tab){
     currentBlTab=tab;
     qa('[data-bl-tab]').forEach(t=>t.setAttribute('aria-pressed',String(t.dataset.blTab===currentBlTab)));
@@ -1223,68 +1236,6 @@
     q('#web-bl-interface-panel').hidden=currentBlTab!=='interface';
     references.show(tab);
     if(currentBlTab==='interface')interfaceUI.loadArchives();
-    else if(currentBlTab==='perf')loadPerfBaselineDB();
-  }
-  async function loadPerfBaselineDB(){try{perfBaselineDB=await api('/perf-baselines');renderPerfBaselineCards();}catch(e){showError(e);}}
-  function renderPerfBaselineCards(){
-    const el=q('#web-perf-bl-cards');
-    let html='';
-    if(!perfBaselineDB||!perfBaselineDB.rows.length){
-      el.innerHTML=html+'<p class="th-empty">暂无自定义性能基线数据。点击"录入性能基线"添加，或在历史任务中"刷入基线"。</p>';
-      return;
-    }
-    const scenarios=perfBaselineDB.scenarios;
-    const models=perfBaselineDB.models;
-    const metrics=perfBaselineDB.metrics;
-    const fmtTime=v=>{try{return new Date(v).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});}catch{return '—';}};
-    const lookup={};
-    perfBaselineDB.rows.forEach(r=>{lookup[r.model+'||'+r.scenario+'||'+r.metric]={value:r.value,source:r.source,updated:r.updated};});
-    scenarios.forEach(sc=>{
-      const header='<tr><th style="text-align:left;position:sticky;left:0;background:var(--th-panel);z-index:1;min-width:120px">模型</th>'
-        +metrics.map(m=>'<th style="text-align:center;min-width:90px;font-size:12px;white-space:nowrap">'+esc(m)+'</th>').join('')
-        +'<th style="text-align:center;min-width:48px;font-size:12px">操作</th></tr>';
-      const rows=models.filter(m=>perfBaselineDB.rows.some(r=>r.model===m&&r.scenario===sc)).map((m,ri)=>{
-        const bg=ri%2===0?'':'background:var(--th-bg);';
-        return '<tr style="'+bg+'"><td style="text-align:left;font-weight:600;font-size:13px;position:sticky;left:0;z-index:1;white-space:nowrap;'+(bg||'background:var(--th-panel);')+'">'+esc(m)+'</td>'
-          +metrics.map(met=>{
-            const cell=lookup[m+'||'+sc+'||'+met];
-            if(!cell)return '<td style="text-align:center;color:var(--th-muted);'+bg+'">—</td>';
-            const source=references.source(cell.source);
-            return '<td style="text-align:center;font-variant-numeric:tabular-nums;font-size:13px;font-weight:500;color:var(--th-text);'+bg+'" title="'+esc(m)+' · '+esc(sc)+' · '+esc(source)+' · '+fmtTime(cell.updated)+'">'
-              +(typeof cell.value==='number'?(Number.isInteger(cell.value)?cell.value.toLocaleString():cell.value.toFixed(4)):cell.value)+'</td>';
-          }).join('')
-          +'<td style="text-align:center;font-size:11px;'+bg+'"><button type="button" class="th-task-action th-task-delete" data-perf-bl-del-row-model="'+esc(m)+'" data-perf-bl-del-row-scenario="'+esc(sc)+'" title="删除该模型在此场景的所有指标" style="font-size:11px">删除</button></td></tr>';
-      }).join('');
-      if(rows)html+='<section class="th-panel" style="margin-bottom:12px"><h3>'+esc(sc)+'</h3><div class="th-table-wrap" style="max-height:60vh;overflow:auto"><table style="border-collapse:collapse;font-size:13px;width:max-content">'
-        +'<thead style="position:sticky;top:0;background:var(--th-panel);z-index:2">'+header+'</thead>'
-        +'<tbody>'+rows+'</tbody></table></div>'
-        +'<p class="th-note" style="margin-top:8px">最后更新：'+fmtTime(perfBaselineDB.rows.filter(r=>r.scenario===sc).reduce((mx,r)=>r.updated>mx?r.updated:mx,''))+'</p></section>';
-    });
-    el.innerHTML=html||'<p class="th-empty">暂无性能基线数据。</p>';
-  }
-  function showPerfBaselineForm(){
-    const modelOpts=(perfBaselineDB?perfBaselineDB.models:[]).map(m=>'<option value="'+esc(m)+'">').join('');
-    const scOpts=(perfBaselineDB?perfBaselineDB.scenarios:[]).map(s=>'<option value="'+esc(s)+'">').join('');
-    const metOpts=perfMetricsList.map(m=>'<option value="'+esc(m)+'">').join('');
-    q('#web-perf-bl-dialog').hidden=false;
-    q('#web-perf-bl-dialog').innerHTML='<section class="th-panel" style="margin-bottom:14px"><h3>录入性能基线</h3>'
-      +'<div class="th-fields" style="margin-top:10px">'
-      +'<label class="th-field">模型名称<input id="web-perf-bl-model" list="web-perf-bl-model-list" placeholder="输入或选择模型名" autocomplete="off"><datalist id="web-perf-bl-model-list">'+modelOpts+'</datalist></label>'
-      +'<label class="th-field">测试场景<input id="web-perf-bl-scenario" list="web-perf-bl-sc-list" placeholder="如 1k·并发1" autocomplete="off"><datalist id="web-perf-bl-sc-list">'+scOpts+'</datalist></label>'
-      +'<label class="th-field">指标名<input id="web-perf-bl-metric" list="web-perf-bl-met-list" placeholder="选择或输入指标" autocomplete="off"><datalist id="web-perf-bl-met-list">'+metOpts+'</datalist></label>'
-      +'<label class="th-field">值<input id="web-perf-bl-value" type="number" step="any" placeholder="数值"></label>'
-      +'</div><div style="display:flex;gap:8px;margin-top:12px">'
-      +'<button type="button" class="th-link-button" id="web-perf-bl-form-submit">保存</button>'
-      +'<button type="button" class="th-link-button" id="web-perf-bl-dialog-close">取消</button>'
-      +'</div></section>';
-  }
-  async function submitPerfBaselineForm(){
-    const model=q('#web-perf-bl-model').value.trim();
-    const scenario=q('#web-perf-bl-scenario').value.trim();
-    const metric=q('#web-perf-bl-metric').value.trim();
-    const value=parseFloat(q('#web-perf-bl-value').value);
-    if(!model||!scenario||!metric||isNaN(value)){feedback('请填写完整','warning');return;}
-    try{await api('/perf-baselines','POST',{model,scenario,metric,value});q('#web-perf-bl-dialog').hidden=true;feedback('性能基线已保存');loadPerfBaselineDB();}catch(e){showError(e);}
   }
   let sysStats=null;
   let _prevNet={},_prevNetTime=0;
