@@ -31,7 +31,7 @@ from tvv.consistency.catalog import (
     archive_classification,
     case_signature,
     catalog,
-    signature,
+    matches_task_signature,
 )
 from tvv.consistency.checks import compare
 from tvv.consistency.runner import save as safe_save_json
@@ -160,12 +160,9 @@ def _entry_is_complete(entry: dict) -> bool:
 
 
 def _entry_sig_matches(entry: dict, profile: str, item: dict) -> bool:
-    expected_cs = _expected_case_sig(item)
     if entry.get('case_signature'):
-        return entry['case_signature'] == expected_cs
-    if entry.get('signature'):
-        return entry['signature'] == signature(_legacy_spec_for_sig(profile), item)
-    return False
+        return entry['case_signature'] == _expected_case_sig(item)
+    return matches_task_signature(_legacy_spec_for_sig(profile), item, entry.get('signature'))
 
 
 def _index_entry_from_case(case_data: dict) -> dict:
@@ -543,7 +540,11 @@ def checked_case(profile, item, raw):
         raise ValueError('未完整采集')
     if raw.get('id') != item['id']:
         raise ValueError('证据与用例 ID 不一致')
-    return rebuild(item, raw)
+    checked = rebuild(item, raw)
+    # A verified legacy case can now be compared with current captures. Preserve
+    # its original task signature and leave the historical evidence untouched.
+    checked['case_signature'] = _expected_case_sig(item)
+    return checked
 
 
 @_locked
@@ -606,7 +607,7 @@ def upsert_cases(store, archive_id, cases, *, source_meta=None, merge_mode='only
         planned[cid] = {
             'id': cid, 'name': item['name'], 'purpose': item.get('purpose', ''),
             'group': item.get('group', 'common'), 'protocol': item['protocol'],
-            'signature': raw.get('signature', ''), 'case_signature': _expected_case_sig(item),
+            'signature': raw.get('signature', ''), 'case_signature': raw['case_signature'],
             **{k: raw[k] for k in ('verdict', 'checks', 'facts', 'reason', 'evidence')},
             'evidence_complete': True, 'reference_usable': True,
             'captured_at': captured.astimezone(timezone.utc).isoformat(),
@@ -1282,10 +1283,6 @@ def run_offline_compare(store, *, source_a: dict, source_b: dict, case_ids: list
         item = cat_map[cid]
         ca = dict(cases_a[cid])
         cb = dict(cases_b[cid])
-        # Ensure case_signature is populated so compare() matches cleanly.
-        expected_cs = _expected_case_sig(item)
-        ca.setdefault('case_signature', expected_cs)
-        cb.setdefault('case_signature', expected_cs)
         comp = compare(cb, ca)
         row = {
             **{k: item[k] for k in ('id', 'name', 'purpose', 'group', 'protocol')},

@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 from tvv.consistency import VERSION
-from tvv.consistency.catalog import ARCHIVE_TAGS, DEFAULTS, DEFAULT_PROFILE, PROFILES, PROTOCOLS, case_signature, catalog, plan, signature
+from tvv.consistency.catalog import ARCHIVE_TAGS, DEFAULTS, DEFAULT_PROFILE, PROFILES, PROTOCOLS, catalog, matches_task_signature, plan
 from . import interface_archives
 
 
@@ -104,19 +104,20 @@ def reference_snapshot(store, spec, source=None):
     if saved['spec']['options']['profile'] != spec['options']['profile']:
         raise ValueError('参考的原厂模型规则与本次配置不同')
     by_id = {c['id']: c for c in saved['cases']}
-    for item in plan(spec)['cases']:
+    selected_items = plan(spec)['cases']
+    for item in selected_items:
         row = by_id.get(item['id'])
-        if not row or not row.get('reference_usable') or row['signature'] != signature(spec, item):
+        if not row or not row.get('reference_usable') or not matches_task_signature(spec, item, row.get('signature')):
             raise ValueError('参考缺失、不完整或请求条件已变化，请重新采集：' + item['name'])
     # Preserve only the selected immutable evidence and facts, never reference credentials.
     selected = []
-    for item in plan(spec)['cases']:
+    for item in selected_items:
         row = dict(by_id[item['id']])
         if 'evidence' not in row:
             path = store.directory / 'tasks' / reference_id / 'artifacts/consistency' / (item['id'] + '.json')
             if not path.is_file(): raise ValueError('参考原始证据缺失，请重新采集：' + item['name'])
             row['evidence'] = json.loads(path.read_text()).get('evidence', [])
         if not row['evidence']: raise ValueError('参考原始证据缺失，请重新采集：' + item['name'])
-        selected.append(interface_archives.rebuild(item, row))
+        selected.append(interface_archives.checked_case(spec['options']['profile'], item, row))
     saved = {**saved, 'cases': selected}
     return saved

@@ -1111,10 +1111,30 @@ def signature(spec, item):
         body = request_body({'model': 'deployment-alias'}, item, nonce='tvv-sig')
     except TypeError:
         body = request_body({'model': 'deployment-alias'}, item)
+    return _task_digest(spec, item, body)
+
+
+def _task_digest(spec, item, body):
     # Exclude dynamic display/computed metadata from item hash for stability.
     stable_item = {k: v for k, v in item.items() if k not in ('case_signature', 'est_input_tokens', 'high_cost')}
     raw = [VERSION, item['protocol'], spec['options']['profile'], stable_item, body]
     return hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def matches_task_signature(spec, item, recorded):
+    """Match the full task signature, including v7 probes from before per-case signatures."""
+    if not recorded:
+        return False
+    if recorded == signature(spec, item):
+        return True
+    if VERSION != '7' or item['kind'] != 'prefix_cache_probe':
+        return False
+
+    # Earlier v7 used the fixed "canonical" nonce in the signature template.
+    # The real nonce and every request step are checked separately during rebuild.
+    from .wire import request_body
+    body = request_body({'model': 'deployment-alias'}, item, nonce='canonical')
+    return recorded == _task_digest(spec, item, body)
 
 
 def plan(spec):
