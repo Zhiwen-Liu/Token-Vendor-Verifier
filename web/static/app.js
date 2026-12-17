@@ -68,7 +68,7 @@
   }
   const references=window.TVVBaselines({
     q,api,esc,state,tasks:()=>tasks,showError,feedback:(m)=>feedback(m),
-    refresh:mode=>mode==='perf'?loadPerfBaselineDB():loadBaselineDB()
+    datasets, refreshPerf:loadPerfBaselineDB, withButton
   });
   const interfaceUI=window.TVVInterface({
     root,api,esc,
@@ -269,7 +269,6 @@
   }
   const statusNames={queued:'等待运行',running:'运行中',paused:'已暂停',succeeded:'执行完成',partial:'部分完成',early_stopped:'达到阈值早停',failed:'执行失败',interrupted:'已中断'};
   let tasks=[],currentTask=null,loadingTask=false,tasksRequest=null,tasksKnown=false;
-  let baselineDB=null;
   let perfMetricsList=['TTFT (ms)','TPOT (ms)','ITL (ms)','Output Throughput (tok/s)','Total Throughput (tok/s)','Req Throughput (req/s)','Avg Latency (s)','P50 Rate (t/s)','P5 Rate (t/s)','P50 TTFT (s)','P95 TTFT (s)'];
   let environmentJob=null,environmentBusy=false,starting=false,environmentSelection={},connectionSelection='',judgeSelection='';
   let environmentFlowScopes=new Set();
@@ -622,7 +621,7 @@
       }
       await loadTasks();
       if(activeTask())throw new Error('已有测试任务正在进行，请等待结束后再开始测试');
-      if(body.baseline==='custom'&&!body.baseline_model)throw new Error('请选择自定义参考模型');
+      if(['custom','measured','other'].includes(body.baseline)&&!body.baseline_model)throw new Error('请选择参考模型');
       if(body.baseline==='missing'||body.baseline==='')throw new Error('请选择有效的参考基线');
       if(!body.object_id||!body.model)throw new Error('请选择测试对象并填写模型名称');
       buttonBusy(b,true,'正在检查就绪状态…');
@@ -929,7 +928,7 @@
         }
         return '<tr><td>'+esc(dName)+'</td><td style="text-align:center">'+scoreCell+'</td><td style="text-align:center;min-width:120px">'+baseCell+'</td><td style="text-align:center">'+esc(r.num_samples??'—')+'</td><td style="text-align:center">'+esc(r.skipped_count??0)+'</td><td style="text-align:center">'+(r.success?'完成':'<span style="color:#b32a36">失败</span>')+'</td></tr>';
       }).join('')+'</tbody></table></div><p class="th-note">基线来自基线管理数据库，各模型精度可在 ±2-4% 上下浮动；展开可查看各模型基线分数。</p>';
-      if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果刷入基线</button></div>';
+      if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果导入本地实测基线</button></div>';
     }
     else if(t.perf_results.length){
       const isLive=['queued','running'].includes(t.status);
@@ -1161,21 +1160,11 @@
       if(b.dataset.continueTask){await withButton(b,'检查并续跑…',async()=>{const detail=await api('/tasks/'+b.dataset.continueTask);await ensureEvalReadyForTask(detail);await api('/tasks/'+b.dataset.continueTask+'/continue','POST');await loadTasks();if(state.taskId===b.dataset.continueTask)await refreshTask();feedback('任务已恢复执行');});return;}
       if(b.dataset.retryFailed){await withButton(b,'检查并创建…',async()=>{const detail=await api('/tasks/'+b.dataset.retryFailed);const failedDs=[...new Set((detail.eval_results||[]).filter(r=>(r.skipped_count||0)>0&&r.dataset).map(r=>r.dataset))];if(failedDs.length)await ensureEvalReadyForTask(detail,failedDs);const created=await api('/tasks/'+b.dataset.retryFailed+'/retry-failed','POST');await loadTasks();if(created?.id)await viewTask(created.id);feedback('已创建补跑任务，将只重跑失败样本，已成功的直接复用');});return;}
       if(b.dataset.importTask){references.importTask(b);return;}
-      if(b.dataset.blDelModel&&b.dataset.blDelDataset){const m=b.dataset.blDelModel,d=b.dataset.blDelDataset;if(confirm('删除 '+m+' 在 '+d+' 上的基线？')){await api('/baselines?'+new URLSearchParams({model:m,dataset:d}),'DELETE');loadBaselineDB();}return;}
-      if(b.dataset.blDelRow){const d=b.dataset.blDelRow;const ds=baselineDB?.datasets.find(x=>x.dataset_id===d);if(!ds)return;if(confirm('删除 '+d+' 的所有基线（'+ds.entries.length+' 条）？')){await api('/baselines/rows?'+new URLSearchParams({dataset:d}),'DELETE');loadBaselineDB();}return;}
       if(b.dataset.perfBlDelRowModel&&b.dataset.perfBlDelRowScenario){const m=b.dataset.perfBlDelRowModel,s=b.dataset.perfBlDelRowScenario;const entries=perfBaselineDB?.rows.filter(r=>r.model===m&&r.scenario===s)||[];if(confirm('删除 '+m+' 在 '+s+' 的所有指标（'+entries.length+' 条）？')){await api('/perf-baselines/rows?'+new URLSearchParams({model:m,scenario:s}),'DELETE');loadPerfBaselineDB();}return;}
-      if(b.id==='web-bl-add'){const dlg=q('#web-bl-dialog');if(!dlg.hidden){dlg.hidden=true;}else{showBaselineForm();}return;}
-      if(b.id==='web-bl-form-submit'){await withButton(b,'保存中…',submitBaselineForm);return;}
-      if(b.id==='web-bl-dialog-close'){q('#web-bl-dialog').hidden=true;return;}
       if(b.id==='web-perf-bl-add'){const dlg=q('#web-perf-bl-dialog');if(!dlg.hidden){dlg.hidden=true;}else{showPerfBaselineForm();}return;}
       if(b.id==='web-perf-bl-form-submit'){await withButton(b,'保存中…',submitPerfBaselineForm);return;}
       if(b.id==='web-perf-bl-dialog-close'){q('#web-perf-bl-dialog').hidden=true;return;}
       if(b.dataset.blTab){switchBaselineTab(b.dataset.blTab);return;}
-      if(b.id==='web-bl-rollback-prev'){if(confirm('确定回退到上一版基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'previous'});feedback('已回退到 '+res.label+'（'+displayDate(res.restored_from)+'）');loadBaselineDB();loadPerfBaselineDB();});return;}
-      if(b.id==='web-bl-rollback-1d'){if(confirm('确定回退到1天前的基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'1day'});feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();});return;}
-      if(b.id==='web-bl-rollback-7d'){if(confirm('确定回退到7天前的基线？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'7days'});feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();});return;}
-      if(b.id==='web-bl-snapshots'){const panel=q('#web-bl-snapshots-panel');if(!panel.hidden){panel.hidden=true;}else{await loadSnapshots();}return;}
-      if(b.dataset.snapshotRestore){if(confirm('确定回退到此快照？当前状态将自动备份。'))await withButton(b,'回退中…',async()=>{const res=await api('/baselines/rollback','POST',{target:'snapshot:'+b.dataset.snapshotRestore});feedback('已回退到 '+displayDate(res.restored_from));loadBaselineDB();loadPerfBaselineDB();q('#web-bl-snapshots-panel').hidden=true;});return;}
       if(b.dataset.taskTab){state.taskTab=b.dataset.taskTab;lastTaskRenderStatus=null;renderTask();if(state.taskTab==='reports'&&currentTask&&['queued','running'].includes(currentTask.status)){const logEl=q('#web-task-log');if(logEl)logEl.scrollTop=logEl.scrollHeight;}return;}
       if(b.dataset.historyTab){state.historyTab=b.dataset.historyTab;renderHistory();return;}
       if(b.dataset.stage){state.stage=Number(b.dataset.stage);returnToTest=false;render();if(state.stage===3)await withButton(b,'加载历史…',loadTasks);if(state.stage===5)refreshSystemStats(true);if(state.stage===6){switchBaselineTab(currentBlTab);}return;}
@@ -1183,7 +1172,7 @@
     }catch(error){showError(error);}
   });
   root.addEventListener('change',e=>{const el=e.target;
-    if(el.closest('#web-bl-interface-panel, #task-save-archive-panel'))return;
+    if(el.closest('[data-stage-panel="6"], #task-save-archive-panel, #reference-import'))return;
     if(el.id==='th-all-datasets'){state.all=el.checked;renderDatasets();}
     if(el.dataset.dataset){state.datasets=el.checked?[...new Set([...state.datasets,el.dataset.dataset])]:state.datasets.filter(id=>id!==el.dataset.dataset);updateDatasetSelection();}
     update();save();invalidateChecks();
@@ -1228,70 +1217,16 @@
   }
   setInterval(()=>{if(document.hidden||leavingSession)return;loadTasks().catch(showError);if(state.stage===4)refreshTask().catch(showError);if(!environmentBusy&&environmentJob?.status==='running')api('/environment').then(job=>{environmentJob=job;renderEnvironment();}).catch(showError);},2000);
 
-  async function loadBaselineDB(){try{baselineDB=await api('/baselines');renderBaselineCards();}catch(e){showError(e);}}
-  function renderBaselineCards(){
-    const el=q('#web-bl-cards');
-    if(!baselineDB||!baselineDB.datasets.length){el.innerHTML='<p class="th-empty">暂无基线数据。点击"录入基线"添加，或在历史任务中"刷入基线"。</p>';return;}
-    const models=baselineDB.models;
-    const lookup={};
-    baselineDB.datasets.forEach(ds=>ds.entries.forEach(e=>{lookup[ds.dataset_id+'||'+e.model]={score:e.score,source:e.source,updated:e.updated};}));
-    const fmtTime=v=>{try{return new Date(v).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});}catch{return '—';}};
-    const colScores=models.map(m=>{const vals=baselineDB.datasets.map(ds=>(lookup[ds.dataset_id+'||'+m]||{}).score).filter(v=>v!=null);return vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:0;});
-    const header='<tr><th style="text-align:left;position:sticky;left:0;background:var(--th-panel);z-index:1;min-width:140px">数据集</th>'
-      +models.map((m,i)=>'<th style="text-align:center;min-width:80px;font-size:12px;white-space:nowrap" title="均分 '+colScores[i].toFixed(1)+'">'+esc(m)+'</th>').join('')
-      +'<th style="text-align:center;min-width:48px;font-size:12px">操作</th></tr>';
-    const rows=baselineDB.datasets.map((ds,ri)=>{
-      const bg=ri%2===0?'':'background:var(--th-bg);';
-      return '<tr style="'+bg+'"><td style="text-align:left;font-weight:600;font-size:13px;position:sticky;left:0;z-index:1;white-space:nowrap;'+(bg||'background:var(--th-panel);')+'">'+esc(ds.dataset_id)+'</td>'
-        +models.map(m=>{
-          const cell=lookup[ds.dataset_id+'||'+m];
-          if(!cell)return '<td style="text-align:center;color:var(--th-muted);'+bg+'">—</td>';
-          const source=references.source(cell.source);
-          return '<td class="th-bl-cell" style="text-align:center;font-variant-numeric:tabular-nums;font-size:13px;font-weight:500;color:var(--th-text);'+bg+'" title="'+esc(m)+' · '+esc(source)+' · '+fmtTime(cell.updated)+'">'
-            +cell.score.toFixed(2)+'<button type="button" class="th-task-action th-task-delete th-bl-del-btn" data-bl-del-model="'+esc(m)+'" data-bl-del-dataset="'+esc(ds.dataset_id)+'" title="删除">✕</button></td>';
-        }).join('')
-        +'<td style="text-align:center;font-size:11px;'+bg+'"><button type="button" class="th-task-action th-task-delete" data-bl-del-row="'+esc(ds.dataset_id)+'" title="删除整行" style="font-size:11px">删除行</button></td></tr>';
-    }).join('');
-    const lastUpdated=baselineDB.datasets.reduce((mx,ds)=>ds.updated>mx?ds.updated:mx,'');
-    el.innerHTML='<section class="th-panel"><div class="th-table-wrap" style="max-height:70vh;overflow:auto"><table style="border-collapse:collapse;font-size:13px;width:max-content">'
-      +'<thead style="position:sticky;top:0;background:var(--th-panel);z-index:2">'+header+'</thead>'
-      +'<tbody>'+rows+'</tbody></table></div>'
-      +'<p class="th-note" style="margin-top:10px">每格 hover 查看来源和更新时间。'+(lastUpdated?' 最后更新：'+fmtTime(lastUpdated):'')+'</p></section>';
-  }
-  function showBaselineForm(){
-    const allDs=[...new Set([...datasets.map(d=>d.id),...(baselineDB?baselineDB.datasets.map(d=>d.dataset_id):[])])].sort();
-    const dsOpts=allDs.map(id=>'<option value="'+esc(id)+'">').join('');
-    const modelOpts=(baselineDB?baselineDB.models:[]).map(m=>'<option value="'+esc(m)+'">').join('');
-    q('#web-bl-dialog').hidden=false;
-    q('#web-bl-dialog').innerHTML='<section class="th-panel" style="margin-bottom:14px"><h3>录入基线</h3>'
-      +'<div class="th-fields" style="margin-top:10px">'
-      +'<label class="th-field">模型名称<input id="web-bl-model" list="web-bl-model-list" placeholder="输入或选择模型名" autocomplete="off"><datalist id="web-bl-model-list">'+modelOpts+'</datalist></label>'
-      +'<label class="th-field">数据集<input id="web-bl-dataset" list="web-bl-dataset-list" placeholder="输入或选择数据集" autocomplete="off"><datalist id="web-bl-dataset-list">'+dsOpts+'</datalist></label>'
-      +'<label class="th-field">分数<input id="web-bl-score" type="number" step="0.01" placeholder="0-100"></label>'
-      +'</div><div style="display:flex;gap:8px;margin-top:12px">'
-      +'<button type="button" class="th-link-button" id="web-bl-form-submit">保存</button>'
-      +'<button type="button" class="th-link-button" id="web-bl-dialog-close">取消</button>'
-      +'</div></section>';
-  }
-  async function submitBaselineForm(){
-    const model=q('#web-bl-model').value.trim();
-    const dataset=q('#web-bl-dataset').value.trim();
-    const score=parseFloat(q('#web-bl-score').value);
-    if(!model||!dataset||isNaN(score)){feedback('请填写完整','warning');return;}
-    try{await api('/baselines','POST',{model,dataset,score});q('#web-bl-dialog').hidden=true;feedback('基线已保存');loadBaselineDB();}catch(e){showError(e);}
-  }
   let perfBaselineDB=null,currentBlTab='interface';
   function switchBaselineTab(tab){
     currentBlTab=tab;
-    references.show(tab);
     qa('[data-bl-tab]').forEach(t=>t.setAttribute('aria-pressed',String(t.dataset.blTab===currentBlTab)));
     q('#web-bl-eval-panel').hidden=currentBlTab!=='eval';
     q('#web-bl-perf-panel').hidden=currentBlTab!=='perf';
     q('#web-bl-interface-panel').hidden=currentBlTab!=='interface';
-    const rb=q('#web-bl-rollback-bar');if(rb)rb.hidden=currentBlTab==='interface';
-    if(currentBlTab==='interface'){const sp=q('#web-bl-snapshots-panel');if(sp)sp.hidden=true;interfaceUI.loadArchives();}
-    else if(currentBlTab==='eval')loadBaselineDB();
-    else loadPerfBaselineDB();
+    references.show(tab);
+    if(currentBlTab==='interface')interfaceUI.loadArchives();
+    else if(currentBlTab==='perf')loadPerfBaselineDB();
   }
   async function loadPerfBaselineDB(){try{perfBaselineDB=await api('/perf-baselines');renderPerfBaselineCards();}catch(e){showError(e);}}
   function renderPerfBaselineCards(){
@@ -1354,26 +1289,6 @@
     if(!model||!scenario||!metric||isNaN(value)){feedback('请填写完整','warning');return;}
     try{await api('/perf-baselines','POST',{model,scenario,metric,value});q('#web-perf-bl-dialog').hidden=true;feedback('性能基线已保存');loadPerfBaselineDB();}catch(e){showError(e);}
   }
-  async function loadSnapshots(){
-    try{
-      const data=await api('/baselines/snapshots');
-      const panel=q('#web-bl-snapshots-panel');
-      if(!data.snapshots.length){panel.hidden=false;panel.innerHTML='<section class="th-panel"><h3>快照历史</h3><p class="th-note">暂无快照。每次修改基线时会自动创建快照。</p></section>';return;}
-      const rows=data.snapshots.map(s=>{
-        const evalCount=JSON.parse(s.eval_data||'[]').length;
-        const perfCount=JSON.parse(s.perf_data||'[]').length;
-        return '<tr><td style="text-align:left;white-space:nowrap;font-size:12px">'+esc(displayDate(s.created_at))+'</td>'
-          +'<td style="text-align:left;font-size:12px">'+esc(s.label)+'</td>'
-          +'<td style="text-align:center;font-size:12px">'+evalCount+' 效果 / '+perfCount+' 性能</td>'
-          +'<td style="text-align:center"><button type="button" class="th-task-action" data-snapshot-restore="'+s.id+'" style="font-size:11px">回退到此版本</button></td></tr>';
-      }).join('');
-      panel.hidden=false;
-      panel.innerHTML='<section class="th-panel"><h3>快照历史</h3><p class="th-note" style="margin-bottom:8px">每次修改基线时自动创建快照，此处展示最近 50 条。</p>'
-        +'<div class="th-table-wrap" style="max-height:40vh;overflow:auto"><table style="border-collapse:collapse;width:100%"><thead><tr><th>时间</th><th>操作</th><th>记录数</th><th>操作</th></tr></thead>'
-        +'<tbody>'+rows+'</tbody></table></div></section>';
-    }catch(e){showError(e);}
-  }
-
   let sysStats=null;
   let _prevNet={},_prevNetTime=0;
   const CHART_POINTS=60;

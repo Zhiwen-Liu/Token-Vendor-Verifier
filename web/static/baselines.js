@@ -1,22 +1,36 @@
-window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback, refresh}) {
-  let catalog, context = '', mode = 'eval';
+window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback, datasets, refreshPerf, withButton}) {
+  let catalog, context = '', mode = 'interface';
   const picker = q('#reference-picker');
   const custom = q('#reference-custom');
   const panel = q('#official-view');
   const option = (v, text) => '<option value="' + esc(v) + '">' + esc(text) + '</option>';
-  const labels = {seed:'原有初始值',manual:'手工',task:'历史任务',official_test:'自测官方',vendor_test:'供应商实测',official:'官方副本'};
+  const labels = {seed:'原有初始值',manual:'手工',task:'待确认来源',official_test:'原厂 API 实测',vendor_test:'供应商实测',official:'上游副本'};
+
+  const localChoice = key => ['measured', 'other', 'custom'].includes(key);
+  const perfVersions = () => catalog.versions.filter(doc => doc.admission);
+  const evalUI = window.TVVEvalBaselines({
+    q, api, esc, datasets, tasks, source, feedback, showError, withButton,
+    catalog: () => catalog, reload, refreshPerf, refreshPicker: customOptions,
+    importTask: id => importTask({dataset:{importTask:id}})
+  });
 
   async function customOptions() {
-    custom.parentElement.hidden = picker.value !== 'custom';
-    if (picker.value !== 'custom') return;
-    const requested = state.mode;
+    const key = picker.value;
+    custom.parentElement.hidden = !localChoice(key);
+    if (!localChoice(key)) return;
+    const requested = state.mode, prior = custom.dataset.choice === key ? custom.value : '';
+    custom.dataset.choice = key;
+    custom.innerHTML = option('', '选择参考模型');
     const data = await api(requested === 'eval' ? '/baselines' : '/perf-baselines');
-    if (requested !== state.mode) return;
-    const rows = data.rows || data.datasets.flatMap(d => d.entries);
-    custom.innerHTML = option('', '选择自定义模型') + data.models.map(m => {
+    if (requested !== state.mode || picker.value !== key) return;
+    const rows = data.rows || data.datasets.flatMap(d => d.entries).filter(r => r.scope === key);
+    const models = data.models.filter(m => rows.some(r => r.model === m));
+    if (!models.length) custom.innerHTML = option('', '暂无此类参考模型');
+    custom.innerHTML += models.map(m => {
       const sources = new Set(rows.filter(r => r.model === m).map(r => source(r.source)));
       return option(m, m + ' · ' + [...sources].join(' / '));
     }).join('');
+    if (models.includes(prior)) custom.value = prior;
   }
 
   function source(value) {
@@ -31,9 +45,10 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     const keep = context === next ? picker.value : '';
     context = next;
     let html = replay?.baseline_ref ? option('pinned', '沿用原任务 · ' + replay.baseline_ref.label) : '';
-    html += option('latest', '最新官方 · ' + catalog.latest);
-    html += catalog.versions.map(v => option('official:' + v.version, '指定官方版本 · ' + v.version)).join('');
-    html += option('custom', '自定义基线');
+    const perf = state.mode === 'perf';
+    html += option('latest', perf ? '最新官方 · ' + catalog.perf_latest : '腾讯上游参考 · 最新已确认版 ' + catalog.latest);
+    html += (perf ? perfVersions() : catalog.versions).map(v => option('official:' + v.version, '指定官方版本 · ' + v.version)).join('');
+    html += perf ? option('custom', '自定义性能基线') : option('measured', '本地实测基线') + option('other', '其他参考值');
     html += tasks().filter(t => t.spec.mode === state.mode && t.status === 'succeeded')
       .map(t => option('task:' + t.id, '任务 · ' + t.spec.model + ' · ' + t.object.name + ' · #' + t.id.slice(0, 8))).join('');
     html += option('none', '不比较');
@@ -43,7 +58,7 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     if (keep && !Array.from(picker.options).some(o => o.value === keep))
       picker.add(new Option('原参考任务已删除，请重新选择', 'missing'), 0);
     if (keep && Array.from(picker.options).some(o => o.value === keep)) picker.value = keep;
-    custom.parentElement.hidden = picker.value !== 'custom';
+    custom.parentElement.hidden = !localChoice(picker.value);
     q('#reference-hint').textContent = replay && !replay.baseline_ref
       ? '原任务没有基线快照，请确认本次使用的参考。'
       : '创建任务时固定参考值。历史报告可另按最新官方基线离线重算。';
@@ -53,23 +68,25 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     const key = picker.value;
     if (key === 'pinned') return {};
     return {baseline: key, latest_reference: key === 'latest',
-            ...(key === 'custom' ? {baseline_model: custom.value} : {})};
+            ...(localChoice(key) ? {baseline_model: custom.value} : {})};
   }
 
   function show(tab) {
-    panel.hidden = tab === 'interface';
-    if (panel.hidden || !catalog) return;
     mode = tab;
-    q('#official-version').innerHTML = catalog.versions.map(v => option(v.version, v.version)).join('');
+    panel.hidden = tab !== 'perf';
+    if (!catalog) return;
+    if (mode === 'eval') evalUI.open();
+    if (panel.hidden) return;
+    q('#official-version').innerHTML = perfVersions().map(v => option(v.version, v.version)).join('');
     renderOfficial();
   }
 
   function renderOfficial() {
-    const i = catalog.versions.findIndex(v => v.version === q('#official-version').value);
-    const doc = catalog.versions[i];
-    const older = catalog.versions[i+1];
-    const isEval = mode === 'eval';
-    const models = isEval ? doc.models : Object.keys(doc.admission);
+    const versions = perfVersions();
+    const i = versions.findIndex(v => v.version === q('#official-version').value);
+    const doc = versions[i];
+    const older = versions[i+1];
+    const models = Object.keys(doc.admission);
     const copy = q('#official-model');
     const previousModel = copy.value;
     copy.innerHTML = models.map(m => option(m,m)).join('');
@@ -77,8 +94,8 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     const diff = older && q('#official-diff').checked;
     q('#official-diff').disabled = !older;
     q('#official-diff-label').textContent = older ? '仅看相对 ' + older.version + ' 的变化' : '最早版本';
-    const hdr = isEval ? models : Object.values(catalog.bands);
-    const head = [isEval?'数据集':'标准模型', ...hdr].map(k => '<th>' + esc(k) + '</th>').join('');
+    const hdr = Object.values(catalog.bands);
+    const head = ['标准模型', ...hdr].map(k => '<th>' + esc(k) + '</th>').join('');
     const text = val => Array.isArray(val) ? val.join(' / ') : String(val ?? '—');
     let changes = 0;
     const cells = (name, values) => {
@@ -92,13 +109,10 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
       });
       return (diff && changes === before) ? '' : '<tr><th>' + esc(name) + '</th>' + cols.join('') + '</tr>';
     };
-    const body = isEval ? doc.rows.map(row => {
-      const old = older?.rows.find(r => r.dataset_id === row.dataset_id);
-      return cells(row.dataset, models.map(m => [row.scores[m], old?.scores[m]]));
-    }) : models.map(m => cells(m, Object.keys(catalog.bands).map(b => [doc.admission[m]?.[b], older?.admission[m]?.[b]])));
+    const body = models.map(m => cells(m, Object.keys(catalog.bands).map(b => [doc.admission[m]?.[b], older?.admission[m]?.[b]])));
     q('#official-note').textContent = 'Tencent · ' + doc.upstream.slice(0, 7) + ' · ' + models.length + ' 个模型'
       + (older ? ' · ' + changes + ' 处变化' : '')
-      + (isEval ? ' · 效果分数（%）' : ' · 每格依次为 TPS P50 / P5 和 TTFT P50 / P95（秒）');
+      + ' · 每格依次为 TPS P50 / P5 和 TTFT P50 / P95（秒）';
     q('#official-values').innerHTML = '<table style="white-space:nowrap;width:100%"><thead><tr>' + head
       + '</tr></thead><tbody>' + body.join('') + '</tbody></table>';
   }
@@ -111,9 +125,10 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     const name = prompt('给自定义基线填写新名称', model + ' · ' + version)?.trim();
     if (!name) return;
     try {
-      const res = await api('/official-baselines/copy', 'POST', {mode, version, model, name});
+      const res = await api('/official-baselines/copy', 'POST', {mode:'perf', version, model, name});
       feedback('已复制 ' + res.copied + ' 条参考值到 ' + name);
-      refresh(mode);
+      await refreshPerf();
+      await customOptions();
     } catch (error) { showError(error); }
   });
   function importTask(button) {
@@ -121,6 +136,8 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     const t = tasks().find(t => t.id === button.dataset.importTask);
     const stages = button.dataset.partial ? Array.from(document.querySelectorAll('[data-perf-stage]:checked'), e => e.value) : undefined;
     if (stages && !stages.length) throw new Error('请先勾选要导入的已完成阶段');
+    q('#reference-import-title').textContent = t?.spec.mode === 'eval' ? '导入本地实测基线' : '导入性能基线';
+    q('#reference-kind').value = 'vendor_test';
     q('#reference-name').value = [t?.spec.model, t?.object.name].filter(Boolean).join(' · ').slice(0, 200);
     dialog.returnValue = '';
     dialog.onclose = async () => {
@@ -129,17 +146,23 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
       const kind = q('#reference-kind').value;
       try {
         const res = await api('/baselines/import', 'POST', {task_id:button.dataset.importTask, stages, model, kind});
-        feedback('已导入 ' + (res.imported + res.perf_imported) + ' 条自定义参考值 · ' + res.model);
-        refresh(t?.spec.mode);
+        feedback('已导入 ' + (res.imported + res.perf_imported) + ' 条实测参考值 · ' + res.model);
+        if (t?.spec.mode === 'perf') refreshPerf();
+        else if (mode === 'eval') await evalUI.imported();
+        await customOptions();
       } catch (error) { showError(error); }
     };
     dialog.showModal();
   }
+  async function reload() {
+    catalog = await api('/official-baselines');
+    configure();
+  }
+
   return {configure, selection, source, show, importTask,
     async load() {
-      catalog = await api('/official-baselines');
-      configure();
-      if (!panel.hidden) show(mode);
+      await reload();
+      show(mode);
     }
   };
 };

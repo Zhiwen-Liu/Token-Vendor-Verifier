@@ -1,0 +1,124 @@
+/* Keep the source selector and its actions separate from the module navigation. */
+#tvv-concept .ev-panel {
+  background:var(--th-panel);
+  border:1px solid var(--th-line);
+  border-radius:12px;
+  min-width:0;
+}
+#tvv-concept :is(.ev-head,.ev-controls,.ev-actions,.ev-foot,.ev-tabs,.ev-entry,.ev-snapshot) {
+  display:flex;
+  align-items:center;
+  gap:12px;
+}
+#tvv-concept :is(.ev-head,.ev-foot,.ev-entry,.ev-snapshot) {justify-content:space-between}
+#tvv-concept .ev-panel .ev-head {padding:0 20px;border-bottom:1px solid var(--th-line);flex-wrap:wrap}
+#tvv-concept .ev-tabs {gap:24px}
+#tvv-concept .ev-tabs button {
+  color:var(--th-muted);
+  font-weight:550;
+  font-size:15px;
+  border:0;
+  border-bottom:3px solid transparent;
+  background:none;
+  padding:16px 0 13px;
+  white-space:nowrap;
+}
+#tvv-concept .ev-tabs [aria-pressed=true] {color:var(--th-accent);border-color:var(--th-accent)}
+#tvv-concept .ev-tag {
+  padding:2px 6px;
+  margin-left:3px;
+  color:var(--th-muted);
+  font-size:11px;
+  border-radius:5px;
+  background:var(--th-bg);
+}
+#tvv-concept .ev-actions {gap:8px;flex-wrap:wrap}
+#tvv-concept .ev-controls {flex-wrap:wrap;padding:14px 20px;gap:12px}
+#tvv-concept .ev-controls > :is(label,div) {
+  display:flex;
+  align-items:center;
+  gap:7px;
+  color:var(--th-muted);
+  font-size:13px;
+  white-space:nowrap;
+}
+#tvv-concept .ev-controls select {width:auto;max-width:260px;padding-block:6px;min-height:35px}
+#tvv-concept .ev-controls input[type=checkbox] {margin:0}
+#tvv-concept .ev-controls #ev-diff-wrap {cursor:pointer}
+#tvv-concept #ev-diff-wrap:has(:disabled) {opacity:.6;cursor:default}
+#tvv-concept .ev-btn {
+  border:1px solid var(--th-line);
+  border-radius:7px;
+  padding:6px 12px;
+  min-height:35px;
+  background:var(--th-panel);
+  color:var(--th-text);
+  font-size:13px;
+  white-space:nowrap;
+}
+#tvv-concept .ev-btn:hover:not(:disabled) {color:var(--th-accent);background:var(--th-tint);border-color:var(--th-accent)}
+#tvv-concept .ev-btn.ev-primary {background:var(--th-accent);border-color:var(--th-accent);color:var(--th-panel)}
+#tvv-concept .ev-btn:disabled {opacity:.6}
+#tvv-concept #ev-stats {margin-left:auto;font-size:12px;color:var(--th-muted)}
+#tvv-concept .ev-foot {padding:12px 20px;color:var(--th-muted);font-size:12px;flex-wrap:wrap}
+#tvv-concept #ev-message {margin:0 18px 12px;font-size:13px;color:var(--th-muted)}
+#tvv-concept #ev-other,#tvv-concept .ev-remove,#tvv-concept #ev-close {
+  margin-top:12px;
+  border:0;
+  padding:4px 0;
+  background:none;
+  font-size:13px;
+  color:var(--th-accent);
+}
+#tvv-concept #ev-dialog {
+  width:min(520px,calc(100% - 24px));
+  max-height:90dvh;
+  color:var(--th-text);
+  border:1px solid var(--th-line);
+  border-radius:14px;
+  padding:0;
+  background:var(--th-panel);
+  box-shadow:0 18px 55px #0f244428;
+  overflow-wrap:anywhere;
+}
+#ev-dialog::backdrop {background:#172a4245;backdrop-filter:blur(2px)}
+#ev-form {padding:20px}
+#tvv-concept #ev-close {color:var(--th-muted);font-size:22px;line-height:1;width:32px;margin:0}
+#tvv-concept #ev-dialog h3 {font-size:17px}
+#tvv-concept #ev-body {margin-block:14px}
+#tvv-concept #ev-buttons {justify-content:flex-end}
+#tvv-concept #ev-body .th-field {margin-block:12px}
+#tvv-concept :is(.ev-entry,.ev-snapshot) {padding:6px 0;font-size:13px}
+#tvv-concept .ev-entry span {flex:none;color:var(--th-muted)}
+#tvv-concept .ev-entry strong {font-weight:550;text-align:right}
+#tvv-concept .ev-snapshot {border-bottom:1px solid var(--th-line);padding-block:12px}
+#tvv-concept .ev-snapshot small {display:block;font-size:12px;color:var(--th-muted)}
+#tvv-concept .ev-callout {padding:12px;background:var(--th-tint);border-radius:8px;margin-bottom:10px}
+#tvv-concept .ev-callout strong {color:var(--th-accent)}
+#tvv-concept .ev-changes {max-height:28vh;overflow:auto;padding:0;list-style:none;font-size:13px}
+#tvv-concept .ev-changes li {border-top:1px solid var(--th-line);padding:7px 0}
+#tvv-concept #ev-error,#tvv-concept .ev-remove {color:light-dark(#b63339,#ff989d);margin:12px 0}
+#tvv-concept .ev-remove {display:block}
+#tvv-concept #web-bl-perf-panel {margin-top:16px}
+@media(max-width:850px) {
+  #tvv-concept .ev-panel .ev-head {align-items:stretch;flex-direction:column;gap:0;padding:0;border:0}
+  #tvv-concept .ev-tabs {justify-content:space-evenly;border-bottom:1px solid var(--th-line);gap:5px}
+  #tvv-concept .ev-tabs button {font-size:13px;padding:13px 0 10px}
+  #tvv-concept .ev-tabs:has([data-eval-source=other]:not([hidden])) .ev-tag {display:none}
+  #tvv-concept .ev-panel .ev-actions {padding:12px 12px 0;justify-content:flex-start}
+  #tvv-concept .ev-panel .ev-actions > :is(button,div) {flex:1}
+  #tvv-concept #ev-history {width:100%}
+  #tvv-concept .ev-controls {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:12px;gap:10px}
+  #tvv-concept .ev-controls > :is(label,div):not(#ev-diff-wrap) {flex-direction:column;align-items:stretch;font-size:12px}
+  #tvv-concept .ev-controls :is(select,#ev-models) {width:100%;min-width:0;max-width:100%;font-size:13px}
+  #tvv-concept #ev-diff-wrap {font-size:12px;white-space:normal}
+  #tvv-concept .ev-foot {gap:5px;padding:10px 12px}
+  #tvv-concept #ev-diff-wrap[hidden] + #ev-stats {grid-column:1/-1;margin-left:0}
+  #tvv-concept #ev-form {padding:15px}
+}
+@media(max-width:370px) {
+  #tvv-concept .ev-controls :is(select,#ev-models) {font-size:12px;padding-left:7px}
+  #tvv-concept .ev-btn {font-size:12px;padding-inline:7px}
+  #tvv-concept #ev-stats {font-size:11px}
+  #tvv-concept .ev-tabs button {font-size:12px}
+}

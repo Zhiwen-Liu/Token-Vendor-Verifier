@@ -7,6 +7,7 @@ import fcntl
 import html
 import io
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -34,7 +35,8 @@ from . import connectivity, engine, interface, interface_archives
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
-from . import archive_versions, baselines, __version__
+from . import archive_versions, baseline_restore, baselines, __version__
+from .upstream_eval import EvalUpdates
 
 
 PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)',
@@ -391,7 +393,7 @@ class BaselineEntry(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     model: str = Field(min_length=1, max_length=200)
     dataset: str = Field(min_length=1, max_length=200)
-    score: float = Field(allow_inf_nan=False)
+    score: float = Field(ge=0, le=100, allow_inf_nan=False)
 
 
 class PerfBaselineEntry(BaseModel):
@@ -420,6 +422,21 @@ class BaselineImport(BaseModel):
 class StopItemInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     item_id: str = Field(min_length=1)
+
+
+class ConfirmEvalUpdate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    upstream: str = Field(pattern=r'^[0-9a-f]{40}$')
+
+
+RestoreScope = Literal['measured', 'other', 'perf']
+
+
+class RestoreBaseline(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    scope: RestoreScope
+    snapshot_id: int = Field(gt=0)
+    token: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 
 class BaselineRollback(BaseModel):
@@ -598,29 +615,6 @@ class Store:
                         self.db.execute('INSERT OR IGNORE INTO baselines VALUES(?,?,?,?,?)',
                                         (model, row['dataset_id'], score, 'seed', now()))
             self.db.execute("INSERT INTO console_settings VALUES('baseline_initialized','1')")
-
-    def rollback_baselines(self, snapshot_id):
-        with self.lock, self.db:
-            rows = [dict(r) for r in self.db.execute(
-                'SELECT * FROM baseline_snapshots WHERE id=?', (snapshot_id,)).fetchall()]
-            if not rows:
-                return None
-            snap = rows[0]
-            eval_before = json.dumps([dict(r) for r in self.db.execute(
-                'SELECT model,dataset,score,source,updated FROM baselines').fetchall()])
-            perf_before = json.dumps([dict(r) for r in self.db.execute(
-                'SELECT model,scenario,metric,value,source,updated FROM perf_baselines').fetchall()])
-            self.db.execute('INSERT INTO baseline_snapshots(created_at,label,eval_data,perf_data) VALUES(?,?,?,?)',
-                            (now(), '回退前自动备份', eval_before, perf_before))
-            self.db.execute('DELETE FROM baselines')
-            for r in json.loads(snap['eval_data']):
-                self.db.execute('INSERT INTO baselines VALUES(?,?,?,?,?)',
-                                (r['model'], r['dataset'], r['score'], r['source'], r['updated']))
-            self.db.execute('DELETE FROM perf_baselines')
-            for r in json.loads(snap['perf_data']):
-                self.db.execute('INSERT INTO perf_baselines VALUES(?,?,?,?,?,?)',
-                                (r['model'], r['scenario'], r['metric'], r['value'], r['source'], r['updated']))
-            return snap
 
 
 def _redact_secrets(task):
@@ -952,6 +946,18 @@ class Runner:
         self.jobs.put(task_id)
         return True
 
+def _check_eval_updates(updates, stop):
+    # Give startup priority. The persisted last check also applies across restarts.
+    delay = 30
+    while not stop.wait(delay):
+        delay = 15 * 60
+        try:
+            if updates.due():
+                updates.check()
+        except Exception:
+            logging.getLogger(__name__).exception('上游基线检查失败，继续使用已确认版本')
+
+
 def create_app(data_dir=None, run_jobs=True):
     store = Store(data_dir or os.environ.get('TVV_WEB_DATA', engine.ROOT / '.tvv-web'))
     try:
@@ -964,17 +970,27 @@ def create_app(data_dir=None, run_jobs=True):
     environment = Environment(store.directory, operation_gate, lambda: bool(store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")))
 
     store.initialize_baselines(Path(__file__).parent / 'static' / 'baseline.json')
+    store.eval_updates = EvalUpdates(store.directory)
 
     @asynccontextmanager
     async def lifespan(app):
+        stop_updates = threading.Event()
+        updater = None
         lease = (store.directory / 'server.lock').open('a')
         try:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             archive_versions.recover(store)
             if run_jobs:
                 runner.start()
+                if os.environ.get('TVV_EVAL_AUTO_CHECK', '1') != '0':
+                    updater = threading.Thread(target=_check_eval_updates, args=(store.eval_updates, stop_updates),
+                                               name='tvv-eval-updates', daemon=True)
+                    updater.start()
             yield
         finally:
+            stop_updates.set()
+            if updater and updater.is_alive():
+                updater.join(timeout=2)
             environment.close()
             if run_jobs and hasattr(runner, 'thread'):
                 runner.close()
@@ -1881,7 +1897,21 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.get('/api/official-baselines')
     def official_baselines():
-        return dict(latest=baselines.LATEST, versions=list(baselines.RELEASES.values()), bands=baselines.BANDS)
+        versions = baselines.catalog(store, 'eval')
+        return dict(latest=next(iter(versions)), versions=list(versions.values()), bands=baselines.BANDS,
+                    perf_latest=baselines.LATEST)
+
+    @app.get('/api/official-baselines/updates')
+    def eval_update_status():
+        return store.eval_updates.status()
+
+    @app.post('/api/official-baselines/check')
+    def check_eval_updates():
+        return store.eval_updates.check()
+
+    @app.post('/api/official-baselines/confirm')
+    def confirm_eval_update(data: ConfirmEvalUpdate):
+        return store.eval_updates.confirm(data.upstream)
 
     @app.post('/api/official-baselines/copy', status_code=201)
     def copy_official(data: OfficialCopy):
@@ -1892,6 +1922,7 @@ def create_app(data_dir=None, run_jobs=True):
         rows = store.rows('SELECT model,dataset,score,source,updated FROM baselines ORDER BY dataset,model')
         by_dataset = {}
         for r in rows:
+            r['scope'] = baseline_restore.source_scope(r['source'])
             by_dataset.setdefault(r['dataset'], []).append(r)
         datasets = []
         for ds_id, entries in by_dataset.items():
@@ -1915,6 +1946,10 @@ def create_app(data_dir=None, run_jobs=True):
     @app.post('/api/baselines', status_code=201)
     def upsert_baseline(data: BaselineEntry):
         with store.baseline_change('手动录入') as db:
+            existing = db.execute('SELECT source FROM baselines WHERE model=? COLLATE NOCASE',
+                                  (data.model,)).fetchall()
+            if any(baseline_restore.source_scope(r[0]) == 'measured' for r in existing):
+                raise HTTPException(409, '该名称已用于本地实测基线，请另取名称')
             db.execute('INSERT OR REPLACE INTO baselines VALUES(?,?,?,?,?)',
                        (data.model.strip(), data.dataset.strip(), data.score, 'manual', now()))
         return {'ok': True}
@@ -1934,7 +1969,8 @@ def create_app(data_dir=None, run_jobs=True):
         now = datetime.now(timezone.utc).isoformat()
         source = f'{data.kind}:{data.task_id}'
         eval_entries = []
-        for p in (folder / 'artifacts').glob('**/all_eval_summary.json'):
+        eval_files = (folder / 'artifacts').glob('**/all_eval_summary.json') if task['spec']['mode'] == 'eval' else ()
+        for p in eval_files:
             try:
                 results_list = json.loads(p.read_text(), parse_constant=lambda _: None).get('results', [])
             except (ValueError, OSError):
@@ -1948,7 +1984,8 @@ def create_app(data_dir=None, run_jobs=True):
                 eval_entries.append((model_name, r['dataset'], round(score, 2), source, now))
         perf_entries = []
         artifacts_root = folder / 'artifacts'
-        for p in _iter_perf_summaries(artifacts_root):
+        perf_files = _iter_perf_summaries(artifacts_root) if task['spec']['mode'] == 'perf' else ()
+        for p in perf_files:
             try:
                 perf = json.loads(p.read_text(), parse_constant=lambda _: None)
             except (ValueError, OSError):
@@ -1990,14 +2027,23 @@ def create_app(data_dir=None, run_jobs=True):
         return {'imported': len(eval_entries), 'perf_imported': len(perf_entries), 'model': model_name}
 
     @app.delete('/api/baselines')
-    def delete_baseline(model: str, dataset: str):
+    def delete_baseline(model: str, dataset: str, scope: Literal['measured', 'other'] | None = None,
+                        updated: str | None = None):
         with store.baseline_change('删除基线') as db:
+            row = db.execute('SELECT source,updated FROM baselines WHERE model=? AND dataset=?',
+                             (model, dataset)).fetchone()
+            if (scope is not None or updated is not None) and (
+                    not row or baseline_restore.source_scope(row[0]) != scope or row[1] != updated):
+                raise HTTPException(409, '参考值已变化，请刷新后重试')
             db.execute('DELETE FROM baselines WHERE model=? AND dataset=?', (model, dataset))
         return {'ok': True}
 
     @app.delete('/api/baselines/rows')
     def delete_baseline_row(dataset: str):
         with store.baseline_change('删除效果基线整行') as db:
+            sources = db.execute('SELECT source FROM baselines WHERE dataset=?', (dataset,))
+            if len({baseline_restore.source_scope(r[0]) for r in sources}) > 1:
+                raise HTTPException(409, '该数据集含多类参考值，请在对应页面逐条删除')
             db.execute('DELETE FROM baselines WHERE dataset=?', (dataset,))
         return {'ok': True}
 
@@ -2046,9 +2092,19 @@ def create_app(data_dir=None, run_jobs=True):
         return {'ok': True}
 
     @app.get('/api/baselines/snapshots')
-    def list_snapshots():
+    def list_snapshots(scope: RestoreScope | None = None):
+        if scope:
+            return {'snapshots': baseline_restore.list_scoped(store, scope)}
         rows = store.rows('SELECT id,created_at,label,eval_data,perf_data FROM baseline_snapshots ORDER BY id DESC LIMIT 50')
         return {'snapshots': rows}
+
+    @app.get('/api/baselines/snapshots/{snapshot_id}/preview')
+    def preview_baseline_restore(snapshot_id: int, scope: RestoreScope):
+        return baseline_restore.preview(store, scope, snapshot_id)
+
+    @app.post('/api/baselines/restore')
+    def restore_baseline(data: RestoreBaseline):
+        return baseline_restore.restore(store, **data.model_dump())
 
     @app.post('/api/baselines/rollback')
     def rollback(data: BaselineRollback):
@@ -2057,13 +2113,12 @@ def create_app(data_dir=None, run_jobs=True):
             snap = store.rows('SELECT id,created_at,label FROM baseline_snapshots ORDER BY id DESC LIMIT 1')
             if not snap:
                 raise HTTPException(409, '没有可回退的快照')
-            result = store.rollback_baselines(snap[0]['id'])
+            snap_id = snap[0]['id']
         elif target.startswith('snapshot:'):
             try:
                 snap_id = int(target.split(':', 1)[1])
             except (ValueError, IndexError):
                 raise HTTPException(422, '无效的快照 ID')
-            result = store.rollback_baselines(snap_id)
         elif target in ('1day', '7days'):
             days = 1 if target == '1day' else 7
             cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
@@ -2072,12 +2127,18 @@ def create_app(data_dir=None, run_jobs=True):
                 (cutoff,))
             if not snap:
                 raise HTTPException(409, f'没有 {days} 天前的快照可回退')
-            result = store.rollback_baselines(snap[0]['id'])
+            snap_id = snap[0]['id']
         else:
             raise HTTPException(422, '无效的回退目标')
-        if not result:
-            raise HTTPException(409, '回退失败')
-        return {'ok': True, 'restored_from': result['created_at'], 'label': result['label']}
+        # Old clients have no scope. Never silently restore multiple groups.
+        with store.lock:
+            plans = [baseline_restore.preview(store, scope, snap_id)
+                     for scope in ('measured', 'other', 'perf')]
+            affected = [plan for plan in plans if plan['changes']]
+            if len(affected) != 1:
+                raise HTTPException(409, '请刷新页面，从对应的快照历史中查看影响并恢复')
+            plan = affected[0]
+            return baseline_restore.restore(store, plan['scope'], snap_id, plan['token'])
 
     app.mount('/', StaticFiles(directory=Path(__file__).parent / 'static', html=True), name='web')
     return app

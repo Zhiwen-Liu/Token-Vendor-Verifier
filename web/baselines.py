@@ -8,6 +8,7 @@ import subprocess
 
 from tvv.perf.scripts import sla_eval
 from . import engine, __version__
+from .baseline_restore import source_scope
 
 
 RELEASES = {p.stem: json.loads(p.read_text()) for p in sorted(
@@ -45,14 +46,21 @@ def provenance(spec):
     return stamps
 
 
-def release(version):
-    if version not in RELEASES:
+def catalog(store, mode):
+    if mode != 'eval':
+        return RELEASES
+    versions = {**store.eval_updates.releases(), **RELEASES}
+    return {v: versions[v] for v in sorted(versions, reverse=True)}
+
+
+def release(version, versions=RELEASES):
+    if version not in versions:
         raise ValueError('未找到指定的官方基线版本')
-    return RELEASES[version]
+    return versions[version]
 
 
 def copy_to_custom(store, mode, version, model, name):
-    doc = release(version)
+    doc = release(version, catalog(store, mode))
     target = name.strip()
     if not target:
         raise ValueError('请填写自定义模型名称')
@@ -105,10 +113,15 @@ def scenario(item):
     return f"{item.get('bucket')}·并发{item.get('Concurrency', '?')}"
 
 
-def _custom(store, spec, model):
+def _custom(store, spec, model, choice):
+    labels = {'custom': '自定义基线', 'measured': '本地实测基线', 'other': '其他参考值'}
+    if spec['mode'] != 'eval' and choice != 'custom':
+        raise ValueError('效果参考值不能用于性能任务')
     old, perf, rows = [], {}, {}
     if spec['mode'] == 'eval':
         old = store.rows('SELECT * FROM baselines WHERE model=? COLLATE NOCASE', (model,))
+        if choice != 'custom':
+            old = [r for r in old if source_scope(r['source']) == choice]
         for r in old:
             rows[r['dataset']] = dict(dataset_id=r['dataset'], scores={spec['model']: r['score']})
     else:
@@ -116,30 +129,33 @@ def _custom(store, spec, model):
         for r in old:
             perf.setdefault(r['scenario'], {})[r['metric']] = r['value']
     if not old:
-        raise ValueError('未找到该模型的自定义基线')
-    return dict(label='自定义 · ' + model, rows=list(rows.values()), perf=perf, origin=old)
+        raise ValueError('未找到该模型的' + labels[choice])
+    return dict(label=labels[choice] + ' · ' + model, rows=list(rows.values()), perf=perf, origin=old)
 
 
 def select(store, spec, choice, model, load_perf):
     target = model.strip() or spec['options'].get('admission-model') or spec['model']
+    versions = catalog(store, spec['mode'])
+    latest = next(iter(versions))
     if not choice:
         # Older clients omit the selector. Preserve manually added models outside the upstream catalog.
         choice = 'latest'
-        if spec['mode'] == 'eval' and not any(target.casefold() == m.casefold() for m in RELEASES[LATEST]['models']):
+        if spec['mode'] == 'eval' and not any(target.casefold() == m.casefold() for m in versions[latest]['models']):
             if store.rows('SELECT 1 FROM baselines WHERE model=? COLLATE NOCASE', (target,)):
                 choice = 'custom'
     if choice == 'none':
         result = dict(label='不比较', rows=[], perf={})
-    elif choice == 'custom':
-        result = _custom(store, spec, target)
+    elif choice in ('custom', 'measured', 'other'):
+        result = _custom(store, spec, target, choice)
     elif choice.startswith('task:'):
         result = _prior(store, choice[5:], spec, load_perf)
     else:
-        version = LATEST if choice == 'latest' else choice.removeprefix('official:')
-        doc = release(version)
-        key = next((k for k in doc['admission'] if sla_eval._norm_model_name(k)
+        version = latest if choice == 'latest' else choice.removeprefix('official:')
+        doc = release(version, versions)
+        admission_data = doc.get('admission', {})
+        key = next((k for k in admission_data if sla_eval._norm_model_name(k)
                     == sla_eval._norm_model_name(target)), None)
-        perf = {k: dict(zip(METRICS, v)) for k, v in doc['admission'].get(key, {}).items()}
+        perf = {k: dict(zip(METRICS, v)) for k, v in admission_data.get(key, {}).items()}
         rows = doc['rows'] if spec['mode'] == 'eval' else []
         result = dict(label='官方 · ' + version, version=version, rows=rows, perf=perf,
                       model_key=key, origin=doc['upstream'])

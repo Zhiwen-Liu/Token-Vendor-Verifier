@@ -1,0 +1,215 @@
+/* The matrix is the only scroll container. Keep the dataset column and model names visible. */
+#tvv-concept .tvv-eval-grid {
+  container-type: inline-size;
+  isolation: isolate;
+  max-width: 100%;
+  max-height: max(430px, calc(100dvh - 375px));
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  border-block: 1px solid var(--th-line);
+  scroll-padding: 68px 0 0 202px;
+}
+#tvv-concept .tvv-eval-grid:focus-visible {
+  outline: 2px solid var(--th-accent);
+  outline-offset: -2px;
+}
+#tvv-concept .tvv-eval-grid table {
+  --score-label: 202px;
+  --score-min: 91px;
+  min-width: calc(var(--score-label) + var(--score-count) * var(--score-min));
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+}
+#tvv-concept .tvv-eval-grid :is(th, td) {
+  padding: 0;
+  text-align: center;
+  color: var(--th-text);
+  border-bottom: 1px solid var(--th-line);
+  background: var(--th-panel);
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+#tvv-concept .tvv-eval-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 52px;
+  padding: 9px 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--th-bg);
+}
+#tvv-concept .tvv-eval-grid th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: var(--score-label);
+  text-align: left;
+  padding: 7px 12px 7px 20px;
+  border-right: 1px solid var(--th-line);
+}
+#tvv-concept .tvv-eval-grid thead th:first-child { z-index: 3; }
+#tvv-concept .tvv-eval-grid .score-model {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+#tvv-concept .tvv-eval-grid th small {
+  display: block;
+  margin-top: 1px;
+  color: var(--th-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+#tvv-concept .tvv-eval-grid th span {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  margin-top: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--th-line);
+  color: var(--th-muted);
+  background: var(--th-panel);
+  font-weight: 500;
+  font-size: 11px;
+}
+#tvv-concept .tvv-eval-grid th .score-origin {
+  color: var(--th-accent);
+  background: var(--th-tint);
+}
+#tvv-concept .tvv-eval-grid tbody tr:last-child > * { border-bottom: 0; }
+#tvv-concept .tvv-eval-grid tbody tr:hover > * { background: var(--th-tint); }
+#tvv-concept .tvv-eval-grid td { color: var(--th-muted); height: 39px; }
+#tvv-concept .tvv-eval-grid td button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 2px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--th-text);
+  font-size: 13.5px;
+  line-height: 1.4;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+#tvv-concept .tvv-eval-grid td button:is(:hover, :focus-visible) {
+  color: var(--th-accent);
+  background: var(--th-panel);
+  outline-offset: -3px;
+}
+#tvv-concept .tvv-eval-grid td span { font-size: 11px; font-weight: 500; }
+#tvv-concept .tvv-eval-grid .score-up { color: light-dark(#04775c, #8adeb6); }
+#tvv-concept .tvv-eval-grid .score-down { color: light-dark(#b74429, #ffb8a5); }
+#tvv-concept .tvv-eval-grid .score-added { color: var(--th-accent); }
+#tvv-concept .tvv-eval-grid .score-empty {
+  padding: 36px 12px;
+  text-align: center;
+  color: var(--th-muted);
+}
+#tvv-concept .tvv-eval-models {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 132px;
+  gap: 8px;
+}
+#tvv-concept .tvv-eval-models::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin: -3px 2px 0 0;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+/* The native modal lives outside the test configuration's delegated event handlers. */
+dialog.tvv-eval-picker {
+  width: min(430px, calc(100% - 30px));
+  max-height: 90dvh;
+  box-sizing: border-box;
+  padding: 20px;
+  border: 1px solid #dfe5ec;
+  border-radius: 14px;
+  box-shadow: 0 20px 72px #0c25412b;
+  background: #fff;
+  color: #24313d;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+}
+.tvv-eval-picker::backdrop { background: #172a4245; backdrop-filter: blur(2px); }
+.tvv-eval-picker button, .tvv-eval-picker input {
+  font: inherit;
+  color: inherit;
+  background: #fff;
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+}
+.tvv-eval-picker input[type=search] {
+  width: 100%;
+  border: 1px solid #ccd7e4;
+  border-radius: 7px;
+  padding: 9px 11px;
+  cursor: text;
+}
+.tvv-eval-picker input[type=checkbox] { width: 15px; height: 15px; flex: none; accent-color: #2b5ad7; }
+.tvv-eval-picker :focus-visible { outline: 2px solid #2b5ad7; outline-offset: 2px; }
+.tvv-eval-picker button:disabled { opacity: .45; cursor: default; }
+.tvv-eval-picker button:not(:disabled):hover { text-decoration: underline; }
+.tvv-eval-picker :is(.picker-heading, .picker-tools, .picker-actions) {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.tvv-eval-picker .picker-heading { justify-content: space-between; font-size: 18px; margin-bottom: 16px; }
+.tvv-eval-picker .picker-heading button { width: 30px; height: 30px; font-size: 22px; }
+.tvv-eval-picker .picker-tools { color: #2b5ad7; margin: 10px 0; font-size: 13px; }
+.tvv-eval-picker .picker-tools span { margin-left: auto; color: #637183; }
+.tvv-eval-picker .picker-choices { max-height: min(360px, 44dvh); overflow-y: auto; border-block: 1px solid #dfe5ec; }
+.tvv-eval-picker .picker-choices label:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.tvv-eval-picker .picker-choices label:hover { background: #edf3ff; }
+.tvv-eval-picker .picker-actions { justify-content: flex-end; margin-top: 18px; }
+.tvv-eval-picker .picker-actions button { border: 1px solid #ccd7e4; border-radius: 7px; padding: 7px 14px; }
+.tvv-eval-picker button[type=submit] { background: #2459c9; color: #fff; border-color: #2459c9; }
+
+@media (max-width: 750px) {
+  #tvv-concept .tvv-eval-grid { max-height: 65dvh; scroll-padding-left: 143px; }
+  #tvv-concept .tvv-eval-grid table {
+    --score-label: clamp(94px, 100cqw - 164px, 143px);
+    --score-min: 82px;
+  }
+  #tvv-concept .tvv-eval-grid th { font-size: 12px; }
+  #tvv-concept .tvv-eval-grid th:first-child { padding-inline: 11px 8px; }
+  #tvv-concept .tvv-eval-models { min-width: 0; width: 100%; gap: 4px; }
+  .tvv-eval-picker input[type=search] { font-size: 16px; }
+}
+@media (max-width: 750px), (pointer: coarse) {
+  #tvv-concept .tvv-eval-grid td button { min-height: 44px; }
+  .tvv-eval-picker .picker-choices label { min-height: 28px; }
+  .tvv-eval-picker button { min-height: 38px; }
+}
