@@ -300,6 +300,32 @@ def test_offline_compare_zero_token_and_portable_export_import(tmp_path, monkeyp
         assert imp_merge.json()['archive']['valid_count'] == 2
 
 
+def test_baseline_tabs_match_configuration_and_history_order():
+    from html.parser import HTMLParser
+    from pathlib import Path
+
+    tabs = {attribute: [] for attribute in ('data-mode', 'data-history-tab', 'data-bl-tab')}
+    panels = {}
+
+    class Navigation(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            data = dict(attrs)
+            for attr, rows in tabs.items():
+                if tag == 'button' and attr in data:
+                    value = data[attr]
+                    rows.append('consistency' if value == 'interface' else value)
+            if 'id' in data:
+                panels[data['id']] = 'hidden' in data
+
+    root = Path(__file__).resolve().parents[1] / 'static'
+    Navigation().feed((root / 'index.html').read_text())
+    for values in tabs.values():
+        assert values == ['consistency', 'eval', 'perf']
+    assert not panels['web-bl-interface-panel']
+    assert all(panels[k] for k in ('web-bl-eval-panel', 'web-bl-perf-panel', 'web-bl-rollback-bar'))
+    assert 'web-arc-history' in panels and 'web-arc-load-error' in panels
+
+
 def test_frontend_interface_ui_exports_all_methods_called_by_app_js():
     """Prevent missing exports like interfaceUI.results from breaking task detail rendering."""
     import pathlib, re

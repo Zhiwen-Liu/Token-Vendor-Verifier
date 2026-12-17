@@ -411,20 +411,39 @@
 </div>
 
 <div data-stage-panel="6" hidden>
-  <div class="th-stage-heading"><h2>基线管理</h2><p class="th-small">管理各模型在各数据集上的参考基线分数。支持手动录入和从测试任务导入。</p></div>
+  <div class="th-stage-heading"><h2>基线管理</h2><p class="th-small">管理接口存档、效果基线和性能基线。</p></div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center">
-    <div class="th-mode" style="margin-bottom:0">
-      <button type="button" data-bl-tab="eval" aria-pressed="true">效果基线</button>
-      <button type="button" data-bl-tab="perf">性能基线</button>
-      <button type="button" data-bl-tab="interface">接口存档</button>
+    <div class="th-mode" style="margin-bottom:0" aria-label="按模块管理基线">
+      <button type="button" data-bl-tab="interface" aria-pressed="true">接口存档</button>
+      <button type="button" data-bl-tab="eval" aria-pressed="false">效果基线</button>
+      <button type="button" data-bl-tab="perf" aria-pressed="false">性能基线</button>
     </div>
     <span style="flex:1"></span>
-    <span id="web-bl-rollback-bar" style="display:inline-flex;gap:8px;flex-wrap:wrap">
+    <span id="web-bl-rollback-bar" hidden style="display:inline-flex;gap:8px;flex-wrap:wrap">
     <button type="button" class="th-link-button" id="web-bl-rollback-prev" style="font-size:12px">回退上一版</button>
     <button type="button" class="th-link-button" id="web-bl-rollback-1d" style="font-size:12px">回退到1天前</button>
     <button type="button" class="th-link-button" id="web-bl-rollback-7d" style="font-size:12px">回退到7天前</button>
     <button type="button" class="th-link-button" id="web-bl-snapshots" style="font-size:12px">快照历史</button>
     </span>
+  </div>
+  <div id="web-bl-interface-panel">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center">
+      <button type="button" class="th-link-button" id="web-arc-new-record">+ 采集新存档</button>
+      <button type="button" class="th-link-button" id="web-arc-import-btn">导入存档包（.json / .json.gz）</button>
+      <button type="button" class="th-link-button" id="web-arc-offline-compare-btn">发起 0-Token 离线互比</button>
+      <input type="file" id="web-arc-import-file" accept=".json,.gz,.json.gz" hidden>
+    </div>
+    <div id="web-bl-interface-dialog" hidden></div>
+    <p id="web-arc-load-error" class="th-notice" role="alert" hidden>接口存档加载失败。<button type="button" class="th-link-button" id="web-arc-retry">重新加载</button></p>
+    <div id="web-bl-interface-cards"></div>
+    <details id="web-arc-history" class="th-panel th-space" hidden>
+      <summary style="cursor:pointer;font-weight:600">历史接口任务 <span id="web-arc-history-count" class="th-small"></span></summary>
+      <p class="th-note">历史任务单独保存。可查看原报告，或选择平台和用例，离线校验后再确认转存。旧套件仅支持查看报告。</p>
+      <div class="th-table-wrap" style="max-height:55vh;overflow:auto">
+        <table style="width:100%"><thead><tr><th scope="col">模型与任务</th><th scope="col">测试对象</th><th scope="col">时间与状态</th><th scope="col">操作</th></tr></thead>
+        <tbody id="web-arc-history-rows"></tbody></table>
+      </div>
+    </details>
   </div>
   <div id="web-bl-snapshots-panel" hidden style="margin-bottom:14px"></div>
   <section class="th-panel" id="official-view" hidden>
@@ -440,7 +459,7 @@
       <button type="button" class="th-link-button" id="official-copy">复制到自定义基线</button>
     </div>
   </section>
-  <div id="web-bl-eval-panel">
+  <div id="web-bl-eval-panel" hidden>
     <h3>自定义效果基线</h3>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
       <button type="button" class="th-link-button" id="web-bl-add">录入基线</button>
@@ -455,16 +474,6 @@
     </div>
     <div id="web-perf-bl-dialog" hidden></div>
     <div id="web-perf-bl-cards"></div>
-  </div>
-  <div id="web-bl-interface-panel" hidden>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center">
-      <button type="button" class="th-link-button" id="web-arc-new-record">+ 采集新存档</button>
-      <button type="button" class="th-link-button" id="web-arc-import-btn">导入存档包（.json / .json.gz）</button>
-      <button type="button" class="th-link-button" id="web-arc-offline-compare-btn">发起 0-Token 离线互比</button>
-      <input type="file" id="web-arc-import-file" accept=".json,.gz,.json.gz" hidden>
-    </div>
-    <div id="web-bl-interface-dialog" hidden></div>
-    <div id="web-bl-interface-cards"></div>
   </div>
 </div>
 

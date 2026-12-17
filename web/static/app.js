@@ -488,6 +488,27 @@
     await api('/objects/'+pendingDeleteId,'DELETE');
     if(editingId===pendingDeleteId)editConnection('');pendingDeleteId='';q('#th-delete-object-confirm').hidden=true;await loadObjects();save();feedback('测试对象已删除');
   }
+  let lastArchiveHistory='';
+  function renderArchiveHistory(){
+    const panel=q('#web-arc-history');
+    const history=tasks.filter(t=>t.spec.mode==='consistency'&&!['queued','running'].includes(t.status));
+    panel.hidden=!history.length;
+    q('#web-arc-history-count').textContent='（'+history.length+'）';
+    const html=history.map(t=>{
+      const id=esc(t.id);
+      const save=interfaceUI.supportsArchive(t)
+        ? '<button type="button" class="th-task-action" data-prepare-archive="'+id+'">选择用例转存</button>'
+        : '<span class="th-small">旧套件</span>';
+      return '<tr><td><strong>'+esc(taskModelLabel(t))+'</strong><br><span class="th-small">#'+esc(t.id.slice(0,8))+'</span></td>'
+        +'<td>'+esc(taskTargetSummary(t))+'</td><td>'+esc(displayDate(t.created))+'<br>'+esc(statusNames[t.status]||t.status)+'</td>'
+        +'<td><div class="th-task-actions"><button type="button" class="th-task-action" data-archive-report="'+id+'">查看报告</button>'+save+'</div></td></tr>';
+    }).join('');
+    const tbody=q('#web-arc-history-rows');
+    if(html!==lastArchiveHistory){
+      tbody.innerHTML=html;
+      lastArchiveHistory=html;
+    }
+  }
   function renderHistory(){
     const tabLabels={consistency:'接口一致性',eval:'效果评测',perf:'性能压测'};
     const counts={consistency:0,eval:0,perf:0};
@@ -564,6 +585,7 @@
       tasks=await api('/tasks');
       references.configure();
       renderHistory();
+      renderArchiveHistory();
       interfaceUI.history(tasks);tasksKnown=true;renderTaskAvailability();
     })();
     try{return await tasksRequest;}catch(error){tasksKnown=false;environmentButtons();throw error;}finally{tasksRequest=null;}
@@ -1113,7 +1135,15 @@
         q('#th-buckets').value=buckets.filter(x=>set.has(x)).join(' ');
         update();save();invalidateChecks();return;
       }
-      if(b.dataset.viewTask){await withButton(b,'加载中…',()=>viewTask(b.dataset.viewTask));return;}
+      if(b.dataset.viewTask||b.dataset.archiveReport||b.dataset.prepareArchive){
+        const id=b.dataset.viewTask||b.dataset.archiveReport||b.dataset.prepareArchive;
+        if(!b.dataset.viewTask)state.taskTab='results';
+        await withButton(b,'加载中…',async()=>{
+          await viewTask(id);
+          if(b.dataset.prepareArchive&&state.taskId===id&&currentTask?.id===id)interfaceUI.openTaskSave(currentTask);
+        });
+        return;
+      }
       if(b.dataset.evalscopeVersion){
         if(environmentBusy||starting||activeTask())throw new Error('请等待当前测试或环境操作完成');
         const version=b.dataset.evalscopeVersion;
@@ -1250,7 +1280,7 @@
     if(!model||!dataset||isNaN(score)){feedback('请填写完整','warning');return;}
     try{await api('/baselines','POST',{model,dataset,score});q('#web-bl-dialog').hidden=true;feedback('基线已保存');loadBaselineDB();}catch(e){showError(e);}
   }
-  let perfBaselineDB=null,currentBlTab='eval';
+  let perfBaselineDB=null,currentBlTab='interface';
   function switchBaselineTab(tab){
     currentBlTab=tab;
     references.show(tab);

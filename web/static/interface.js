@@ -714,14 +714,20 @@ window.TVVInterface = function({
   async function loadArchives() {
     try {
       const data = await api('/interface/archives');
-      archives = data.archives || [];
+      if (!Array.isArray(data.archives)) throw new Error('接口存档列表响应格式异常');
+      q('#web-arc-load-error').hidden = true;
+      archives = data.archives;
       archivesLoaded = true;
       archiveDetailsCache.clear();
       dropdownSig = '';
       lastCatalogKey = '';
       if (meta) update();
       renderArchiveManager();
-    } catch (e) { showError(e); }
+    } catch (e) {
+      q('#web-arc-load-error').hidden = false;
+      if (!archives.length) q('#web-bl-interface-cards').replaceChildren();
+      showError(e);
+    }
   }
 
   function jumpToCaptureArchive(archiveId, preselectIds) {
@@ -920,8 +926,13 @@ window.TVVInterface = function({
   function renderArchiveManager() {
     const el = q('#web-bl-interface-cards');
     if (!el) return;
+    const history = q('#web-arc-history');
+    if (history.dataset.initialized !== '1') {
+      history.open = !archives.length;
+      history.dataset.initialized = '1';
+    }
     if (!archives.length) {
-      el.innerHTML = '<p class="th-empty">暂无接口存档。点击上方「+ 采集新存档」、导入存档包，或在「结论与历史」的接口一致性任务详情页点击「存入接口存档」即可建立。</p>';
+      el.innerHTML = '<p class="th-empty">还没有独立接口存档。可从历史接口任务转存、导入存档包或采集新存档。</p>';
       return;
     }
     el.innerHTML = archives.map(a => {
@@ -1000,6 +1011,7 @@ window.TVVInterface = function({
     arcPanel.addEventListener('click', async e => {
       const b = e.target.closest('button'); if (!b || b.disabled) return;
       try {
+        if (b.id === 'web-arc-retry') { await loadArchives(); return; }
         if (b.id === 'web-arc-new-record') {
           op = 'record'; recordArchiveVal = '__new__'; lastCatalogKey = ''; dropdownSig = '';
           if (typeof navigateToStage === 'function') navigateToStage(2, 'consistency');
@@ -1470,12 +1482,7 @@ window.TVVInterface = function({
         const host = q('#task-save-archive-host'); if (host) host.innerHTML = '';
         return;
       }
-      taskSaveOpenFor = tid;
-      const t = getFullTaskById(tid);
-      if (t) {
-        initTaskSaveState(t);
-        refreshTaskSaveHost(tid);
-      }
+      try { openTaskSave(getFullTaskById(tid)); } catch (err) { showError(err); }
       return;
     }
     const modeBtn = e.target.closest('[data-ts-write-mode]');
@@ -1540,14 +1547,28 @@ window.TVVInterface = function({
     if (e.data?.type === 'tvv-report-download') { const a = document.createElement('a'); a.href = frame.getAttribute('src') + '?download=1'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); }
   });
 
+  function supportsArchive(task) {
+    const profile = task.spec?.options?.profile || defaultProfile();
+    return !!meta?.profiles && Object.hasOwn(meta.profiles, profile);
+  }
+
+  function openTaskSave(task) {
+    if (!task?.interface_results?.cases?.length) throw new Error('该任务暂无可转存的接口证据');
+    if (!supportsArchive(task)) throw new Error('该任务使用旧套件，仅支持查看报告');
+    taskSaveOpenFor = task.id;
+    initTaskSaveState(task);
+    refreshTaskSaveHost(task.id);
+    q('#task-save-archive-panel')?.scrollIntoView({block: 'start'});
+  }
+
   function results(task) {
     const url = '/api/tasks/' + encodeURIComponent(task.id) + '/interface-report';
     if (['queued', 'running'].includes(task.status)) {
       const done = task.interface_results?.cases?.length || 0;
       return '<p class="th-note">接口一致性测试正在执行中（已采集 ' + done + ' 项），完成后自动展示完整报告' + (task.interface_results ? '；也可 <a href="' + url + '" target="_blank" rel="noopener">在新窗口查看当前进度报告</a>' : '') + '。</p>';
     }
-    if (!task.interface_results) return '<p class="th-note">正在采集测试证据，任务结束后在这里显示报告。</p>';
-    const saveBtn = '<button type="button" class="th-link-button" data-task-save-archive="' + esc(task.id) + '">存入接口存档</button>';
+    if (!task.interface_results) return '<p class="th-note">未找到该任务的接口结果摘要，请在「报告与日志」中核对原始文件。</p>';
+    const saveBtn = !supportsArchive(task) ? '<span class="th-small">旧套件 · 仅查看报告</span>' : '<button type="button" class="th-link-button" data-task-save-archive="' + esc(task.id) + '">存入接口存档</button>';
     const saveHost = '<div id="task-save-archive-host">' + renderTaskSavePanel(task) + '</div>';
     return '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">'
       + '<a class="th-link-button" href="' + url + '" target="_blank" rel="noopener">在新窗口查看完整报告</a>'
@@ -1601,6 +1622,8 @@ window.TVVInterface = function({
     },
     loadArchives,
     renderArchiveManager,
+    supportsArchive,
+    openTaskSave,
     update,
     protocols,
     targetB,
