@@ -923,7 +923,7 @@
     q('#web-task-progress').innerHTML=taskProgressMarkup(t);
     for(const tab of ['results','config','reports'])q('#web-task-'+tab).hidden=state.taskTab!==tab;
     qa('[data-task-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.taskTab===state.taskTab)));
-    let results=t.spec.mode==='consistency'?interfaceUI.results(t):'';
+    let results=t.spec.mode==='consistency'?interfaceUI.results(t,state.reportCase):'';
     if(t.eval_results.length){
       const blRow=id=>t.baseline_rows?.find(b=>b.dataset_id===id);
       const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
@@ -966,7 +966,8 @@
       results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>性能结果</span>'+livePill+'</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">'+(isLive?'预览当前阶段报告':'新窗口预览报告')+'</a>'+(xlsxUrl?'<a class="th-link-button" href="'+xlsxUrl+'" download>原始 Excel</a>':'')+'</div></div>';
       if(xlsxUrl||t.artifacts?.some(a=>a.path.endsWith('.html')))results+='<p class="th-note">原始 Excel 和压测附件沿用框架当时的准入表，结论可能与当前 Web 参考不同。</p>';
       const fmtCell=(v,u,dec=2)=>v===undefined||v===null||(typeof v==='number'&&v<0)?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(dec))+(u?' '+u:''):String(v);
-      const overviewRows=t.perf_results.map((r,i)=>{
+      const stages=t.perf_results.map(r=>({...r,...r.averages}));
+      const overviewRows=stages.map((r,i)=>{
         const tot=r['Total Requests']||0,ok=r['Success Requests']||0;
         const sr=tot>0?Math.round(100*ok/tot):0;
         const adm=r.admission||null,sp=r.stream_percentiles||null;
@@ -983,13 +984,14 @@
           +'<td style="text-align:center;padding:7px 8px;font-variant-numeric:tabular-nums;color:'+(sr>=99?'#28a745':sr>=90?'#e8a630':'#d64545')+';font-weight:600">'+sr+'% <span class="th-small">('+esc(ok)+'/'+esc(tot)+')</span></td>'
           +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['TTFT (ms)'],'',1))+'</td>'
           +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['TPOT (ms)'],'',2))+'</td>'
+          +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['单流 TPS (tok/s)'],'',2))+'</td>'
           +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(fmtCell(r['Output Throughput (tok/s)'],'',1))+'</td>'
           +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(sp?fmtCell(sp['P50 Rate (t/s)'],'',1):'—')+'</td>'
           +'<td style="text-align:right;padding:7px 8px;font-variant-numeric:tabular-nums">'+esc(sp?fmtCell(sp['P95 TTFT (s)'],'',2):'—')+'</td>'
           +'<td style="text-align:center;padding:7px 8px">'+badge+'</td></tr>';
       }).join('');
-      results+='<div class="th-table-wrap" style="margin:8px 0 12px;border:1px solid var(--th-line);border-radius:8px;background:var(--th-panel)"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:7px 8px">阶段 / 档位</th><th style="padding:7px 8px;text-align:center">并发</th><th style="padding:7px 8px;text-align:center">成功率</th><th style="padding:7px 8px;text-align:right">TTFT (ms)</th><th style="padding:7px 8px;text-align:right">TPOT (ms)</th><th style="padding:7px 8px;text-align:right">输出吞吐 (tok/s)</th><th style="padding:7px 8px;text-align:right">P50 Rate (t/s)</th><th style="padding:7px 8px;text-align:right">P95 TTFT (s)</th><th style="padding:7px 8px;text-align:center">准入</th></tr></thead><tbody>'+overviewRows+'</tbody></table></div>';
-      t.perf_results.forEach((r,i)=>{
+      results+='<div class="th-table-wrap" style="margin:8px 0 12px;border:1px solid var(--th-line);border-radius:8px;background:var(--th-panel)"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:7px 8px">阶段 / 档位</th><th style="padding:7px 8px;text-align:center">并发</th><th style="padding:7px 8px;text-align:center">成功率</th><th style="padding:7px 8px;text-align:right">平均 TTFT (ms)</th><th style="padding:7px 8px;text-align:right">平均 TPOT (ms)</th><th style="padding:7px 8px;text-align:right">平均单流 TPS (tok/s)</th><th style="padding:7px 8px;text-align:right">输出吞吐 (tok/s)</th><th style="padding:7px 8px;text-align:right">P50 Rate (t/s)</th><th style="padding:7px 8px;text-align:right">P95 TTFT (s)</th><th style="padding:7px 8px;text-align:center">准入</th></tr></thead><tbody>'+overviewRows+'</tbody></table></div>';
+      stages.forEach((r,i)=>{
         const get=(k,d)=>r[k]!==undefined?r[k]:d;
         const fmt=(v,u)=>v===undefined||v===null||(typeof v==='number'&&v<0)?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(2))+' '+u:String(v);
         const successRate=get('Total Requests',0)>0?Math.round(100*get('Success Requests',0)/get('Total Requests',1)):0;
@@ -1010,7 +1012,7 @@
         results+='<div class="th-monitor-cards" style="margin:12px 0">';
         results+='<div class="th-monitor-card"><div class="th-card-label">成功率</div><div class="th-card-value" style="color:'+srColor+'">'+successRate+'%</div><div class="th-card-label">'+esc(get('Success Requests',0))+' / '+esc(get('Total Requests',0))+'</div></div>';
         results+='<div class="th-monitor-card"><div class="th-card-label">TTFT</div><div class="th-card-value" style="color:var(--th-accent)">'+esc(fmt(get('TTFT (ms)'),'ms'))+'</div><div class="th-card-label">首 Token 延迟（均值）</div></div>';
-        results+='<div class="th-monitor-card"><div class="th-card-label">TPOT</div><div class="th-card-value" style="color:var(--th-accent)">'+esc(fmt(get('TPOT (ms)'),'ms'))+'</div><div class="th-card-label">每 Token 延迟</div></div>';
+        results+='<div class="th-monitor-card"><div class="th-card-label">TPOT</div><div class="th-card-value" style="color:var(--th-accent)">'+esc(fmt(get('TPOT (ms)'),'ms'))+'</div><div class="th-card-label">每 Token 延迟（均值）</div></div>';
         results+='<div class="th-monitor-card"><div class="th-card-label">吞吐</div><div class="th-card-value" style="color:var(--th-accent)">'+esc(fmt(get('Output Throughput (tok/s)'),'tok/s'))+'</div><div class="th-card-label">输出吞吐</div></div>';
         results+='</div>';
         if(adm?.matched||sp){
@@ -1044,14 +1046,14 @@
           results+='</div>';
         }
         const groups=[
-          {title:'延迟指标',keys:['Avg Latency (s)','TTFT (ms)','First-Turn TTFT (ms)','TPOT (ms)','ITL (ms)']},
+          {title:'平均值',keys:['TTFT (ms)','TPOT (ms)','单流 TPS (tok/s)','ITL (ms)','Avg Latency (s)','First-Turn TTFT (ms)']},
           {title:'吞吐指标',keys:['Req Throughput (req/s)','Output Throughput (tok/s)','Input Throughput (tok/s)','Total Throughput (tok/s)']},
           {title:'Token 统计',keys:['Avg Input Tokens','Avg Output Tokens','Decoded Tok/Iter','Spec. Accept Rate']},
           {title:'请求统计',keys:['Total Requests','Success Requests','Failed Requests','Concurrency','Request Rate (req/s)','Test Duration (s)','Avg Turns/Request','KV Cache Hit Rate (%)']},
         ];
         results+='<div class="th-monitor-grid" style="margin-top:8px">';
         groups.forEach(g=>{
-          const items=g.keys.filter(k=>r[k]!==undefined);
+          const items=g.keys.filter(k=>r[k]!=null);
           if(!items.length)return;
           results+='<div style="padding:12px;background:var(--th-bg);border-radius:8px"><div style="font-size:13px;font-weight:600;margin-bottom:8px">'+g.title+'</div>';
           items.forEach(k=>{
@@ -1086,7 +1088,7 @@
       results='<section class="th-panel"><h3>压测阶段</h3>'+stages.join('')+(limited?'<button class="th-link-button" data-partial="1" data-import-task="'+t.id+'">仅导入勾选的已完成阶段</button>':'')+'</section>'+results;
     }
     const existingFrame=q('#interface-report-frame');
-    const keepSameFrame=t.spec.mode==='consistency'&&!['queued','running'].includes(t.status)&&existingFrame&&existingFrame.dataset.taskId===t.id;
+    const keepSameFrame=lastResultsMarkup&&t.spec.mode==='consistency'&&!['queued','running'].includes(t.status)&&existingFrame&&existingFrame.dataset.taskId===t.id;
     const resultsKey=t.id+':'+results;
     if(!keepSameFrame&&resultsKey!==lastResultsMarkup){q('#web-task-results').innerHTML=results;lastResultsMarkup=resultsKey;}
     const protocols=t.spec.mode==='consistency'?(t.spec.protocols||[t.spec.protocol]):[t.spec.protocol];
@@ -1114,11 +1116,14 @@
     if(t.spec.mode==='perf'&&t.artifacts.length)q('#web-artifacts').insertAdjacentHTML('afterbegin','<p class="th-note">压测附件保留生成时的框架准入表。当前 Web 参考为「'+esc(t.baseline_label||'历史基线未知')+'」，详见测试结果。</p>');
   }
   let lastTaskRenderStatus=null,lastResultsMarkup='',pendingTaskRefresh=false;
-  async function viewTask(id){
+  async function viewTask(id,caseId=''){
+    state.reportCase=caseId;
     state.taskId=id;state.stage=4;lastTaskRenderStatus=null;lastResultsMarkup='';
     const logEl=q('#web-task-log');
     if(logEl){delete logEl.dataset.lastLog;logEl.textContent='正在加载运行日志…';logEl.scrollTop=0;}
     renderStages();q('#web-task-title').textContent='正在加载任务…';
+    // A long history can leave the document scrolled past the new report overview.
+    if(!caseId)q('#qa-return').scrollIntoView({block:'nearest'});
     await refreshTask();
   }
   async function refreshTask(){

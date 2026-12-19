@@ -112,3 +112,72 @@ def test_wire_report_clipboard_reload_and_print(tmp_path):
         assert frame.evaluate('window.getSelection().toString()') == '{"value":"raw-a"}'
         assert not errors
         browser.close()
+
+
+def test_problem_index_filters_jumps_and_print_all(tmp_path):
+    folder = tmp_path / 'artifacts/consistency'
+    folder.mkdir(parents=True)
+    issues = {3:'different',4:'inconclusive',19:'different'}
+    cases = [{'id':f'openai__sample_{n}', 'protocol':'openai', 'name':f'用例 {n}',
+              'comparison':{'status':issues.get(n,'consistent'),'severity':{3:'C',19:'A'}.get(n),
+                            'differences':[]}} for n in range(1,31)]
+    summary = {'operation':'direct', 'cases':cases, 'spec':{'case_ids':[c['id'] for c in cases]}}
+    (folder / 'summary.json').write_text(json.dumps(summary))
+    task = {**TASK, 'model':'model', 'created':'2026-12-01T00:00:00Z'}
+    article = {'task':task, 'source':task, 'data':{}, 'info':{}, 'folder':tmp_path}
+    standalone, exported = tmp_path/'task.html', tmp_path/'export.html'
+    standalone.write_text(render(folder, task))
+    exported.write_text(''.join(combined({'consistency':article}, task, None)))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
+        page = browser.new_page(service_workers='block')
+        page.set_default_timeout(4000)
+        errors = []
+        page.on('pageerror',lambda exc:errors.append(str(exc)))
+        for doc in (standalone,exported):
+            page.goto(doc.as_uri()+'#case=openai__sample_19')
+            expect(page.locator('#case-019')).to_be_focused()
+            expect(page.locator('#case-019')).to_be_in_viewport()
+            page.locator('#case-019 a[href="#wire-overview"]').click()
+            expect(page.locator('#wire-overview')).to_be_in_viewport()
+            for width in [1280, 390, 320]:
+                page.set_viewport_size(dict(width=width,height=900))
+                assert page.locator('#wire-overview').evaluate('el=>el.scrollWidth<=el.clientWidth'), width
+            page.set_viewport_size(dict(width=1280,height=900))
+            expect(page.locator('.wire-issue-link:visible')).to_have_count(3)
+            expect(page.get_by_role('link', name='定位首个不一致')).to_have_attribute('href','#case-019')
+            if doc == standalone:
+                page.fill('#search','no-match')
+                expect(page.locator('.wire-issue-link:visible')).to_have_count(0)
+            page.locator('[data-wire-filter=different]').click()
+            expect(page.locator('[data-wire-case]:visible')).to_have_count(2)
+            expect(page.locator('.wire-issue-link:visible')).to_have_count(2)
+            if doc == standalone:
+                expect(page.locator('#search')).to_have_value('')
+                expect(page.locator('#status')).to_have_value('different')
+            page.locator('.wire-issue-link:visible').first.click()
+            expect(page.locator('#case-019')).to_be_focused()
+            page.locator('#case-019').get_by_role('link', name='下一项不一致').click()
+            expect(page.locator('#case-003')).to_be_focused()
+            page.locator('#case-003').get_by_role('link', name='上一项不一致').click()
+            expect(page.locator('#case-019')).to_be_in_viewport()
+            page.emulate_media(media='print')
+            page.evaluate('window.dispatchEvent(new Event("beforeprint"))')
+            expect(page.locator('[data-wire-case]:visible')).to_have_count(30)
+            expect(page.locator('.wire-issue-link:visible')).to_have_count(3)
+            page.evaluate('window.dispatchEvent(new Event("afterprint"))')
+            page.emulate_media(media='screen')
+            expect(page.locator('[data-wire-case]:visible')).to_have_count(2)
+            page.evaluate('location.hash="case=openai__sample_4"')
+            expect(page.locator('#case-004')).to_be_focused()
+            expect(page.locator('[data-wire-case]:visible')).to_have_count(30)
+            page.locator('[data-wire-filter=inconclusive]').click()
+            expect(page.locator('[data-wire-case]:visible')).to_have_count(1)
+            page.locator('[data-wire-filter=""]').click()
+            expect(page.locator('[data-wire-case]:visible')).to_have_count(30)
+            if doc == standalone:
+                page.locator('[data-filter-sev=A]').click()
+                expect(page.locator('[data-wire-case]:visible')).to_have_count(1)
+                expect(page.locator('#case-019')).to_be_visible()
+        assert not errors
+        browser.close()

@@ -1524,7 +1524,12 @@ window.TVVInterface = function({
     const frame = q('#interface-report-frame');
     if (!frame || e.source !== frame.contentWindow) return;
     if (e.data?.type === 'tvv-report-height' && Number.isFinite(e.data.height)) frame.style.height = Math.max(600, Math.min(40000, e.data.height)) + 'px';
-    if (e.data?.type === 'tvv-report-download') { const a = document.createElement('a'); a.href = frame.getAttribute('src') + '?download=1'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); }
+    if (e.data?.type === 'tvv-report-jump' && Number.isFinite(e.data.top) && frame.getClientRects().length) {
+      // The sandboxed report may fill the page or scroll internally after it reaches the height cap.
+      const offset = Math.max(0, Math.min(frame.clientHeight, e.data.top));
+      window.scrollTo({top:window.scrollY + frame.getBoundingClientRect().top + offset - 16});
+    }
+    if (e.data?.type === 'tvv-report-download') { const a = document.createElement('a'); a.href = frame.getAttribute('src').split('#')[0] + '?download=1'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); }
   });
 
   function supportsArchive(task) {
@@ -1541,8 +1546,9 @@ window.TVVInterface = function({
     q('#task-save-archive-panel')?.scrollIntoView({block: 'start'});
   }
 
-  function results(task) {
-    const url = '/api/tasks/' + encodeURIComponent(task.id) + '/interface-report';
+  function results(task, caseId) {
+    const url = '/api/tasks/' + encodeURIComponent(task.id) + '/interface-report' +
+      (caseId ? '#case=' + esc(encodeURIComponent(caseId)) : '');
     if (['queued', 'running'].includes(task.status)) {
       const done = task.interface_results?.cases?.length || 0;
       return '<p class="th-note">接口一致性测试正在执行中（已采集 ' + done + ' 项），完成后自动展示完整报告' + (task.interface_results ? '；也可 <a href="' + url + '" target="_blank" rel="noopener">在新窗口查看当前进度报告</a>' : '') + '。</p>';

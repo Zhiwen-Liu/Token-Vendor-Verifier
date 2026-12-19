@@ -9,7 +9,7 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap:anywhere;
 }
-#tvv-concept :is(.cmp-history-head,.cmp-heading,.cmp-toolbar,.cmp-toolbar label,.cmp-segments,.cmp-choices,.cmp-vendor,.cmp-batch) {
+#tvv-concept :is(.cmp-history-head,.cmp-heading,.cmp-toolbar,.cmp-toolbar label,.cmp-choices,.cmp-vendor,.cmp-batch) {
   display:flex;
   flex-wrap:wrap;
   align-items:center;
@@ -80,7 +80,7 @@
 #tvv-concept .cmp-picker-foot {border-top:1px solid var(--th-line);padding:14px var(--cmp-pad);gap:12px}
 #tvv-concept .cmp-picker-foot span[role=status] {margin-left:auto}
 #tvv-concept .cmp-content>.cmp-toolbar {padding:14px var(--cmp-pad);gap:12px 20px}
-#tvv-concept .cmp-segments {padding:3px;gap:2px;border-radius:8px;background:var(--cmp-row);flex-wrap:nowrap}
+#tvv-concept .cmp-segments {display:flex;align-items:center;padding:3px;gap:2px;border-radius:8px;background:var(--cmp-row)}
 #tvv-concept .cmp-segments span {padding:0 6px}
 #tvv-concept .cmp-segments button {min-width:48px;min-height:30px;border-color:transparent;background:transparent;padding:3px 8px;color:var(--th-muted)}
 #tvv-concept .cmp-segments button[aria-pressed=true],#tvv-concept .cmp-cols button[aria-expanded=true] {
@@ -151,13 +151,18 @@
   #tvv-concept .cmp-choices label {white-space:normal}
   #tvv-concept .cmp-toolbar label:has(select) {flex:1 1 100%}
   #tvv-concept .cmp-segments {width:100%}
-  #tvv-concept .cmp-segments button {flex:1;min-width:44px;padding-inline:4px}
+  #tvv-concept .cmp-segments button {flex:1;min-width:44px;padding-inline:4px;white-space:nowrap}
+  #tvv-concept .cmp-segments button:first-of-type {min-width:54px}
   #tvv-concept .cmp-segments span {padding-inline:2px}
   #tvv-concept .cmp-content>.cmp-toolbar {gap:9px}
   #tvv-concept .cmp-toolbar select {max-width:100%;width:0;flex:1 1 145px}
   #tvv-concept .cmp-filters label {flex:1 1 100%}
   #tvv-concept .cmp-table th:first-child {min-width:114px}
   #tvv-concept .cmp-sub {font-size:11px}
+}
+@container (max-width:380px) {
+  #tvv-concept .cmp-segments {flex-wrap:wrap}
+  #tvv-concept .cmp-segments span {width:100%;padding:2px 5px}
 }
 @media(pointer:coarse) {
   #tvv-concept :is(.cmp-toolbar label,.cmp-toolbar button,.cmp-button,.cmp-link,.cmp-channel label,.cmp-history-check,.cmp-toolbar select) {min-height:44px}

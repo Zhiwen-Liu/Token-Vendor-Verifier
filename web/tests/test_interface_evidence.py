@@ -167,3 +167,43 @@ def test_absent_records_and_symlink_boundaries(tmp_path):
     (tmp_path / 'case.json').symlink_to(private / 'summary.json')
     assert not report.read(tmp_path, 'case.json')
     assert not report.read(private, '../private/summary.json')
+
+
+def test_problem_index_keeps_original_numbers_and_ungraded_cases(tmp_path):
+    folder = tmp_path / 'artifacts/consistency'
+    folder.mkdir(parents=True)
+    cases = [
+        {'id':'openai__ok','name':'一致用例','comparison':{'status':'consistent'}},
+        {'id':'openai__first','name':'元信息','comparison':{'status':'different','severity':'C'}},
+        {'id':'openai__second','name':'<slow>','comparison':{'status':'inconclusive','reason':'请求超时'}},
+        {'id':'openai__third','name':'工具调用','comparison':{'status':'different','severity':'A',
+              'differences':[{'id':'step1.text','name':'content','diagnosis':'参数缺失 <test>'}]}},
+        {'id':'openai__fourth','name':'旧报告无等级','comparison':{'status':'different'}},
+    ]
+    summary = {'operation':'direct','cases':cases,'spec':{'case_ids':[c['id'] for c in cases]+['openai__missing']}}
+    (folder / 'summary.json').write_text(json.dumps(summary))
+    for html in [report.render(folder,TASK), html_fragment(tmp_path,TASK)]:
+        overview = html.split('<section id="wire-overview"',1)[1].split('</section>',1)[0]
+        assert '只看不一致，3 项' in overview and '只看一致，1 项' in overview
+        assert '只看无法判定，1 项' in overview and '只看未执行，1 项' in overview
+        assert '查看全部用例，6 项' in overview and '参数缺失 &lt;test&gt;' in overview
+        assert '请求超时' in overview and '<slow>' not in overview
+        assert re.findall(r'class="wire-issue-link" data-wire-jump href="#case-(\d+)"', overview) == [
+            '004','002','005','003','006']
+        assert 'data-wire-case="openai__missing"' in html
+        assert '下一项不一致' in html and '上一项不一致' in html
+        assert html.index('id="wire-overview"') < html.index('data-wire-case=')
+
+
+def test_record_only_overview_does_not_infer_pair_consistency(tmp_path):
+    folder = tmp_path / 'artifacts/consistency'
+    folder.mkdir(parents=True)
+    cases = [{'id':'openai__one','name':'单侧采集','verdict':'pass'},
+             {'id':'openai__two','name':'采集问题','verdict':'fail','checks':[
+                 {'id':'step1.http','name':'响应状态','status':'fail','expected':200,'actual':400}]}]
+    (folder / 'summary.json').write_text(json.dumps({'operation':'record','cases':cases,'spec':{}}))
+    for html in [report.render(folder,TASK), html_fragment(tmp_path,TASK)]:
+        overview = html.split('<section id="wire-overview"',1)[1].split('</section>',1)[0]
+        assert '查看全部用例，2 项' in overview and '只看未通过，1 项' in overview
+        assert '只看通过，1 项' in overview and '响应状态' in overview and '#case-002' in overview
+        assert '一致' not in overview

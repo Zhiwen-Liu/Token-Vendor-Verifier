@@ -2,9 +2,10 @@
 window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError}) {
   const host = q('#qa-models'), taskExport = q('#qa-task-export');
   const modes = {consistency:'接口一致性', eval:'效果测试', perf:'性能测试'};
-  const ranks = ['P50','P90','P95','P99'];
+  const mean = '平均值', ranks = ['P50','P90','P95','P99'];
   const statuses = {consistent:'一致', different:'不一致', inconclusive:'无法判定', not_run:'未执行'};
-  let catalog, model, report, inspect, currentStage, sequence = 0, stage = 0, rank = 'P95';
+  let catalog, model, report, inspect, currentStage, sequence = 0, stage = 0, rank = mean;
+  let caseFilter, inspectButton;
 
   const h = v => esc(v ?? '—');
   const small = v => v ? `<small>${h(v)}</small>` : '';
@@ -59,17 +60,30 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   }
 
   function consistency(data) {
-    const counts = Object.entries(statuses).map(([key,label]) => {
-      const n = data.cases.filter(c => c.status === key).length;
-      return `<span>${badge(label)} <strong>${n}</strong></span>`;
+    const counts = {all:data.cases.length};
+    for (const key of Object.keys(statuses)) counts[key] = data.cases.filter(c => c.status === key).length;
+    if (!counts[caseFilter])
+      caseFilter = ['different','inconclusive','not_run','all'].find(key => counts[key]);
+    const options = Object.entries({all:'全部',...statuses}).map(([key,label]) =>
+      `<button type="button" data-qa-filter="${key}" aria-pressed="${caseFilter === key}"${counts[key] ? '' : ' disabled'}>
+        ${label} <strong>${counts[key]}</strong></button>`).join('');
+    const visible = data.cases.filter(c => caseFilter === 'all' || c.status === caseFilter);
+    if (caseFilter === 'different') {
+      const priority = {A:0, B:1, C:2};
+      visible.sort((a,b) => (priority[a.severity] ?? 3) - (priority[b.severity] ?? 3));
+    }
+    const rows = visible.map(c => {
+      const diagnosis = c.differences?.map(d => d.diagnosis || d.name).filter(Boolean).join('、');
+      return [
+        `<strong>${h(c.name)}</strong>` + small(c.id !== c.name ? c.id : ''),
+        badge(statuses[c.status]) + (c.severity ? ` ${h(c.severity)} 级` : ''),
+        h(diagnosis || c.reason || '—'),
+        button(`data-qa-case="${h(c.id)}" aria-label="查看用例 · ${h(c.name)}"`,'查看用例')
+      ];
     });
-    const attention = data.cases.filter(c => c.status !== 'consistent');
-    const rows = attention.map(c => [h(c.name) + small(c.id !== c.name ? c.id : ''), badge(statuses[c.status]),
-      h(c.severity), h(c.reason || c.differences?.map(d => d.diagnosis || d.name).filter(Boolean).join('、') || '—')]);
-    return `<div class="qa-row qa-counts">${counts.join('')}</div>
-      <p class="th-note">${data.reference_official ? '原厂对照' : '当次对照'} · ${h(data.reference_name || '未留存')} · ${data.cases.length} 个用例</p>
-      ${rows.length ? `<details class="th-advanced"><summary>查看差异和未判定项（${rows.length}）</summary>
-      ${table(['用例','结论','等级','原因'],rows)}</details>` : ''}`;
+    return `<div class="qa-row qa-counts" role="group" aria-label="按接口结论筛选">${options}</div>
+      <p class="th-note">${data.reference_official ? '原厂对照' : '当次对照'} · ${h(data.reference_name || '未留存')}</p>
+      ${table(['用例','结论','差异或原因','操作'],rows)}`;
   }
 
   function evaluation(data) {
@@ -87,8 +101,9 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   function performance(data) {
     if (!data.stages.length) return empty('未留存性能阶段');
     const row = data.stages[stage];
-    const available = data.stages.some(s => s.metrics.some(m => m.rank === 'P5')) ? ['P5',...ranks] : ranks;
-    if (!available.includes(rank)) rank = 'P95';
+    const hasP5 = data.stages.some(s => s.metrics.some(m => m.rank === 'P5'));
+    const available = hasP5 ? [mean, 'P5', ...ranks] : [mean, ...ranks];
+    if (!available.includes(rank)) rank = mean;
     const selected = row.metrics.filter(m => m.rank === rank || m.rank === '阶段值');
     const rows = selected.map(m => [
       `<strong>${h(m.name)}</strong> <span class="th-small">${h(m.unit)}</span>`,
@@ -100,10 +115,10 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     return `<div class="qa-row">
       <label>测试场景<select id="qa-stage">${data.stages.map((s,i) =>
         option(i,`${s.bucket.toUpperCase()} · 并发 ${s.parallel}`,stage)).join('')}</select></label>
-      <label>统一百分位<select id="qa-rank">${available.map(r => option(r,r,rank)).join('')}</select></label>
+      <label>统计口径<select id="qa-rank">${available.map(r => option(r,r,rank)).join('')}</select></label>
       <span class="th-small">成功请求 ${h(row.success_count)} / ${h(row.total)}</span></div>
       ${table(['指标','口径','原厂边界','实测','差值','判定'],rows)}
-      <p class="th-note">同条件原厂实测中，延迟取上限，速率、吞吐和成功率取下限。阶段值不随百分位变化。</p>
+      <p class="th-note">同条件原厂实测中，延迟取上限，速率、吞吐和成功率取下限。吞吐和成功率始终显示阶段值。</p>
       ${notes.length ? `<p class="th-note">${h(notes.join(' · '))}</p>` : ''}
       ${sources.length ? `<details class="th-advanced"><summary>原厂对照批次（${sources.length}）</summary>${sources.map(h).join('、')}</details>` : ''}`;
   }
@@ -119,7 +134,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
         <select data-qa-batch="${mode}" aria-label="${modes[mode]}批次">${options.join('')}</select>
         ${button(`data-inspect="${h(task.id)}"`,mode === 'consistency' ? '查看原始请求与响应' : '查看原始结果')}</div>
       <div class="qa-source">${h(meta.filter(Boolean).join(' · '))}</div>
-      ${mode === 'eval' ? evaluation(data) : mode === 'perf' ? `<div id="qa-metrics">${performance(data)}</div>` : consistency(data)}
+      ${mode === 'eval' ? evaluation(data) : mode === 'perf' ? `<div id="qa-metrics">${performance(data)}</div>` : `<div id="qa-cases">${consistency(data)}</div>`}
     </section>`;
   }
 
@@ -135,7 +150,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
         <option disabled selected value="">导出评估报告</option>
         <option value="html">HTML 完整报告</option><option value="xlsx">Excel 完整数据</option>
       </select></div>
-      <div class="qa-source">报告包含各项所选批次的全部用例、已留存的请求与响应、逐题明细和全部性能场景及百分位。</div>
+      <div class="qa-source">报告包含所选批次的全部用例、已留存的请求与响应、逐题明细，以及各性能场景的平均值和百分位。</div>
       ${Object.keys(modes).map(section).join('')}`;
   }
 
@@ -148,7 +163,8 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       if (token !== sequence) return;
       report = result;
       if (!changed || changed === 'perf') stage = 0;
-      if (!changed) rank = 'P95';
+      if (!changed) rank = mean;
+      if (!changed || changed === 'consistency') caseFilter = null;
       detail();
       if (!changed) host.scrollIntoView({block:'nearest'});
     } catch (err) {
@@ -209,10 +225,16 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     if (b.hasAttribute('data-list')) list();
     if (b.hasAttribute('data-refresh')) refresh();
     if (b.dataset.assess) assess(b.dataset.assess);
-    if (b.dataset.inspect) {
-      inspect = b.dataset.inspect;
+    if (b.dataset.qaFilter) {
+      caseFilter = b.dataset.qaFilter;
+      q('#qa-cases').innerHTML = consistency(report.sections.consistency.data);
+      q(`[data-qa-filter="${caseFilter}"]`).focus({preventScroll:true});
+    }
+    if (b.dataset.inspect || b.dataset.qaCase) {
+      inspect = b.dataset.inspect || report.sections.consistency.task.id;
+      inspectButton = b;
       state.taskTab = 'results';
-      viewTask(inspect).catch(showError);
+      viewTask(inspect,b.dataset.qaCase).catch(showError);
     }
   });
 
@@ -244,6 +266,11 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       q('#qa-return').textContent = inspect ? '返回质量评估' : '返回历史任务';
     } else if (state.stage === 3 && !host.hidden) {
       if (!inspect || !report) switchView(true);
+      else if (inspectButton?.isConnected) {
+        inspectButton.focus({preventScroll:true});
+        inspectButton.scrollIntoView({block:'nearest'});
+      }
+      inspectButton = null;
       inspect = null;
     } else if (state.stage !== 3) inspect = null;
     currentStage = state.stage;

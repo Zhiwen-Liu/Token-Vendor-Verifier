@@ -47,3 +47,59 @@
   .wire-evidence .wire-caption,.wire-evidence .wire-head,.wire-case h4{break-after:avoid}
   .wire-case .wire-checks table{table-layout:fixed;width:100%;min-width:0}
 }
+
+/* One shared case index in standalone and embedded reports. */
+#wire-overview{font-size:13px;color:#1b304c;margin:16px 0;padding:16px;border:1px solid #dbe3ef;border-radius:12px;background:#fff;scroll-margin-top:10px}
+#wire-overview:focus,.wire-case:focus,.case[data-wire-case]:focus{outline:0}
+#wire-overview a,.wire-nav a{color:#2154bc;text-decoration:none}
+#wire-overview a:focus-visible,.wire-nav a:focus-visible{outline:2px solid #305ba6;outline-offset:-2px}
+.wire-nav-heading,.wire-nav{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+.wire-nav-heading strong{font-size:16px}
+.wire-nav-heading span{font-size:12px;color:#63758f}
+.wire-nav-heading a{margin-left:auto;font-weight:600}
+.wire-counts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:11px}
+#wire-overview .wire-count{display:flex;flex-wrap:wrap;gap:3px 8px;align-items:center;justify-content:space-between;padding:9px 13px;border:1px solid #dfe6ef;border-radius:8px;background:#f8fafc;color:#304869;font-size:13px}
+.wire-count strong{font-size:21px;line-height:1.2;font-variant-numeric:tabular-nums}
+#wire-overview .wire-count:is([data-wire-filter="different"],[data-wire-filter="fail"]){color:#b12d25;background:#fff1ef;border-color:#facdc8}
+#wire-overview .wire-count:is([data-wire-filter="consistent"],[data-wire-filter="pass"]){color:#146446;background:#ecf8f1;border-color:#c9efde}
+#wire-overview .wire-count:is([data-wire-filter="unknown"],[data-wire-filter="inconclusive"]){color:#8a540b;background:#fff7e7;border-color:#f6ddad}
+#wire-overview .wire-count.wire-zero{color:#697a91;border-color:transparent}
+#wire-overview a.wire-count:hover,#wire-overview a[aria-current=true]{border-color:currentColor;box-shadow:inset 0 0 0 1px currentColor}
+.wire-index{margin-top:12px;max-height:258px;overflow-y:auto;border-top:1px solid #e3eaf3;scrollbar-gutter:stable}
+#wire-overview .wire-issue-link{display:grid;grid-template-columns:minmax(40px,auto) 1.15fr 106px 1.6fr auto;align-items:center;gap:10px;padding:8px;border-bottom:1px solid #e3eaf3;color:#243e61;overflow-wrap:anywhere}
+#wire-overview .wire-issue-link:hover{background:#f2f6ff}
+.wire-index-name{font-weight:600}
+.wire-index-name small{display:block;font-weight:400;font-size:11px;color:#5b7091}
+.wire-idx,.wire-go{color:#2154bc;font-variant-numeric:tabular-nums}
+.wire-index-result{font-weight:600;color:#8a540b}
+.wire-issue-link:is([data-wire-kind=different],[data-wire-kind=fail]) .wire-index-result{color:#ad3328}
+.wire-issue-link[data-wire-kind=not_run] .wire-index-result,.wire-index-reason{color:#576a85}
+.wire-nav{font-size:12px;margin:6px 0 8px}
+.case>.wire-nav{margin:9px 22px 0}
+.wire-nav a:hover,.wire-nav-heading a:hover{text-decoration:underline}
+.wire-nav a:first-child{margin-right:auto}
+[data-wire-case]{scroll-margin-top:12px}
+@media screen{
+  [data-wire-report] [data-wire-filtered]{display:none!important}
+  [data-wire-case].wire-located{box-shadow:0 0 0 2px #547ddb}
+}
+@media screen and (max-width:700px){
+  #wire-overview{padding:12px}
+  .wire-counts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #wire-overview .wire-count{padding:8px 10px}
+  #wire-overview .wire-count:first-child{grid-column:1/-1}
+  .wire-nav-heading a{margin-left:0}
+  #wire-overview .wire-issue-link{grid-template-columns:auto 1fr auto;gap:5px;padding-inline:3px}
+  .wire-index-reason{grid-column:2/-1}
+  .wire-index-reason:empty,.wire-go{display:none}
+  .case>.wire-nav{margin-inline:12px}
+}
+@media print{
+  .wire-screen,.wire-go{display:none!important}
+  #wire-overview{padding:6px 0;border:0}
+  #wire-overview .wire-count{font-size:9pt;padding:6px}
+  #wire-overview .wire-count[aria-current=true]{box-shadow:none;border-color:#dfe6ef}
+  .wire-index{max-height:none;overflow:visible;scrollbar-gutter:auto}
+  #wire-overview .wire-issue-link{grid-template-columns:auto 1fr 86px 1.5fr;font-size:9pt;break-inside:avoid}
+  .wire-nav-heading,.wire-counts{break-after:avoid}
+}

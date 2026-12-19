@@ -341,6 +341,7 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
     summary_rows = []
     detail_cards = []
     for idx, r in enumerate(perf_results, 1):
+        r = {**r, **(r.get('averages') or {})}
         bucket = r.get('bucket') or '—'
         conc = r.get('Concurrency', '—')
         tot = int(r.get('Total Requests') or 0)
@@ -363,6 +364,7 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
             f'<td>{ok}/{tot} ({sr:.1f}%)</td>'
             f'<td>{_fmt_num(r.get("TTFT (ms)"), 2, "ms", reject_neg=True)}</td>'
             f'<td>{_fmt_num(r.get("TPOT (ms)"), 2, "ms", reject_neg=True)}</td>'
+            f'<td>{_fmt_num(r.get("单流 TPS (tok/s)"), 2, "tok/s", reject_neg=True)}</td>'
             f'<td>{_fmt_num(r.get("Output Throughput (tok/s)"), 2, "tok/s", reject_neg=True)}</td>'
             f'<td>{_fmt_num(sp.get("P50 Rate (t/s)"), 1, "t/s")}</td>'
             f'<td>{_fmt_num(sp.get("P5 Rate (t/s)"), 1, "t/s")}</td>'
@@ -397,7 +399,7 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
             )
 
         metric_groups = [
-            ('延迟指标', ['Avg Latency (s)', 'TTFT (ms)', 'First-Turn TTFT (ms)', 'TPOT (ms)', 'ITL (ms)']),
+            ('平均值', ['TTFT (ms)', 'TPOT (ms)', '单流 TPS (tok/s)', 'ITL (ms)', 'Avg Latency (s)', 'First-Turn TTFT (ms)']),
             ('吞吐指标', ['Req Throughput (req/s)', 'Output Throughput (tok/s)', 'Input Throughput (tok/s)', 'Total Throughput (tok/s)']),
             ('请求与 Token', ['Total Requests', 'Success Requests', 'Failed Requests', 'Avg Input Tokens', 'Avg Output Tokens', 'KV Cache Hit Rate (%)']),
         ]
@@ -462,7 +464,7 @@ def render_perf_report(task: dict, perf_results: list[dict]) -> str:
         f'</header>{stage_info}'
         f'<section class="card"><h2>并发梯度汇总</h2>'
         f'<div class="table-wrap"><table><thead><tr>'
-        f'<th>档位</th><th>并发</th><th>成功率</th><th>TTFT</th><th>TPOT</th><th>输出吞吐</th>'
+        f'<th>档位</th><th>并发</th><th>成功率</th><th>平均 TTFT</th><th>平均 TPOT</th><th>平均单流 TPS</th><th>输出吞吐</th>'
         f'<th>P50 Rate</th><th>P5 Rate</th><th>P50 TTFT</th><th>P95 TTFT</th><th>准入</th>'
         f'</tr></thead><tbody>{"".join(summary_rows)}</tbody></table></div></section>'
         f'{"".join(detail_cards)}'

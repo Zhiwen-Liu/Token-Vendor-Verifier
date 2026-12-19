@@ -81,14 +81,12 @@ def _performance(stage, model_report):
             if m['rank'] not in ranks:
                 ranks.append(m['rank'])
             distributions.setdefault((m['name'], m['unit']), {})[m['rank']] = m
-    ranks.sort(key=lambda k: int(k[1:]))
+    ranks.sort(key=lambda k: -1 if k == '平均值' else int(k[1:]))
     label = f'{stage["bucket"].upper()} · 并发 {stage["parallel"]}'
     state = {'completed':'完成', 'incomplete':'未完成', 'failed':'失败', 'unknown':'未知'}
     yield (f'<h3 class="qr-scene">{_e(label)}</h3><p class="qr-note">计划请求 {_e(stage.get("planned"))}'
            f' · 成功 / 实际请求 {_e(stage.get("success_count"))} / {_e(stage.get("total"))}'
            f' · 阶段状态 {_e(state.get(stage.get("state"), stage.get("state")))}</p>')
-    if stage.get('means'):
-        yield _properties({'均值 ' + k: v for k,v in stage['means'].items()})
 
     def metric(m):
         if not m:
@@ -153,9 +151,12 @@ def render(sections, target, sample_rows):
         dates = sorted(_fmt_time(s['task']['created'])[:10] for s in sections.values())
         period = dates[0] if dates[0] == dates[-1] else f'{dates[0]} — {dates[-1]}'
         yield f'<p class="qr-note">{_e(period)} · {len(sections)} 个批次</p>'
+        if len(sections) > 1:
+            yield '<nav class="qr-links" aria-label="跳到报告章节">' + ''.join(
+                f'<a href="#qr-{mode}">{TITLES[mode]}</a>' for mode in sections) + '</nav>'
     for mode, item in sections.items():
         batch, data = item['task'], item['data']
-        yield f'<section class="qr-block"><div class="qr-head"><h2>{TITLES[mode]}</h2>'
+        yield f'<section class="qr-block" id="qr-{mode}"><div class="qr-head"><h2>{TITLES[mode]}</h2>'
         yield f'<span>{_e(_fmt_time(batch["created"]))} · #{_e(batch["id"][:8])}</span></div>'
         omit = {'任务 ID', '测试类型', '测试时间', '标准模型', '供应商', '渠道', '测试对象'}
         yield _properties({k:v for k,v in item['info'].items() if k not in omit})
@@ -163,9 +164,7 @@ def render(sections, target, sample_rows):
             from .interface_evidence import html_fragment
             if data.get('reference_name'):
                 kind = '原厂' if data.get('reference_official') else '对照'
-                cases = data.get('cases', [])
-                count = sum(c['status'] == 'consistent' for c in cases)
-                yield f'<p class="qr-note">{kind} · {_e(data["reference_name"])} · {count} / {len(cases)} 项一致</p>'
+                yield f'<p class="qr-note">{kind} · {_e(data["reference_name"])}</p>'
             yield html_fragment(item['folder'], item['source'])
         elif mode == 'eval':
             if target:

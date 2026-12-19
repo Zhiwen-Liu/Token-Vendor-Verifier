@@ -1,5 +1,6 @@
 """Reports stay bound to the chosen batches. No real provider or sensitive test data."""
 import csv
+import json
 from io import BytesIO
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -116,6 +117,45 @@ def test_record_only_task_export_and_running_guard(console):
     assert '接口响应明细' in _download(client, path, {}, 'xlsx')
     store.execute("UPDATE tasks SET status='running' WHERE id=?", (task['id'],))
     assert client.get(path).status_code == 409
+
+
+def _add_means(store, tid):
+    folder = store.directory / 'tasks' / tid / 'artifacts'
+    summary = next(folder.rglob('benchmark_summary.json'))
+    stats = summary.with_name('benchmark_stream_stats.json')
+    summary.write_text(json.dumps({**json.loads(summary.read_text()), 'TTFT (ms)':1123.45,
+                                   'TPOT (ms)':21, 'ITL (ms)':6.78, 'Avg Latency (s)':1.92,
+                                   'Output Throughput (tok/s)':145}))
+    stats.write_text(json.dumps({**json.loads(stats.read_text()), 'rate_mean':52.1}))
+
+
+def test_means_visible_across_task_and_model_exports(console):
+    client, store, _ = console
+    tid = _run(console, 'perf')
+    _add_means(store, tid)
+    _add_means(store, _run(console, 'perf', official=True))
+    task = f'/api/tasks/{tid}'
+    means = client.get(task).json()['perf_results'][0]['averages']
+    assert means == {'TTFT (ms)':1123.45,'TPOT (ms)':21, 'ITL (ms)':6.78,
+                     'Avg Latency (s)':1.92, '单流 TPS (tok/s)':52.1}
+    native = client.get(task + '/report').text
+    assert '平均单流 TPS' in native and '52.10' in native and 'P95 TTFT' in native
+    url, params, _ = _model(client,_target(store,is_official=False))
+    for path, query in [(task + '/export', {}), (url, params)]:
+        html = _download(client, path, query, 'html')
+        assert html.index('平均值') < html.index('P50')
+        assert '1123.45' in html and '52.1' in html and '1600' in html
+        sheets = _download(client, path, query, 'xlsx')
+        for sheet in ['性能测试明细'] + (['性能评估'] if path == url else []):
+            columns, *rows = sheets[sheet]
+            metrics = [dict(zip(columns,r)) for r in rows]
+            averages = [m for m in metrics if m['统计口径'] == '平均值']
+            assert len(averages) == 5
+            assert {m['指标']: float(m['实测']) for m in averages} == {
+                'TTFT':1123.45, 'TPOT':21, 'ITL':6.78, '端到端延迟':1.92, '单流 TPS':52.1}
+            assert [m['统计口径'] for m in metrics if m['指标'] == '输出吞吐'] == ['阶段值']
+            if sheet == '性能评估':
+                assert all(m['判定'] == '正常范围' for m in averages)
 
 
 def test_task_exports_only_verified_baselines_and_unlinked_detail_files(console):

@@ -104,7 +104,7 @@ def _frozen(store, task, data):
                 continue
             stats = {}
             for metric in stage['metrics']:
-                if metric['value'] is None:
+                if metric['value'] is None or metric['rank'] not in ('P5', 'P50', 'P95'):
                     continue
                 rank = metric['rank'].lower()
                 if metric['id'] == 'ttft':
@@ -150,12 +150,7 @@ def _score_rows(data, assessed):
 
 def _metric_rows(data, assessed):
     for stage in data['stages']:
-        metrics = list(stage['metrics'])
-        if not assessed:
-            for field, value in stage.get('means', {}).items():
-                name, unit = field.rsplit(' (', 1)
-                metrics.append(dict(name=name, rank='平均值', unit=unit.rstrip(')'), value=value))
-        for metric in metrics:
+        for metric in stage['metrics']:
             row = {'场景': stage['bucket'], '并发': stage['parallel'], '阶段状态': stage.get('state'),
                    '计划请求数': stage.get('planned'), '实际请求数': stage.get('total'),
                    '成功请求数': stage.get('success_count'), '指标': metric['name'],

@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from typing import Literal
 
-from . import comparisons, connectivity, engine, interface, interface_archives
+from . import compare_perf, comparisons, connectivity, engine, interface, interface_archives
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
@@ -116,6 +116,13 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
                 stats = None
 
     has_db = stats is not None
+    # Keep the native stage fields intact for baseline imports and SLA checks.
+    means = compare_perf.averages(perf, stats)
+    item['averages'] = {
+        'TTFT (ms)': round(means['ttft'] * 1000, 9) if means['ttft'] is not None else None,
+        'TPOT (ms)': means['tpot'], 'ITL (ms)': means['itl'],
+        'Avg Latency (s)': means['latency'], '单流 TPS (tok/s)': means['tps'],
+    }
     if stats:
         sp = {}
         if stats.get('rate_p50') is not None:

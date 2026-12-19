@@ -166,14 +166,46 @@ def catalog(store, tasks):
     return result
 
 
-def _stage(folder, summary, verified):
+def _aligned_stats(stats, success, total):
+    if (not isinstance(stats, dict) or not success or not total or success > total
+            or _count(stats.get('total')) != total
+            or ('success' in stats and _count(stats['success']) != success)
+            or ('failed' in stats and _number(stats['failed']) != total - success)):
+        return {}
+    return stats
+
+
+def averages(summary, stats=None, *, verified=None):
+    """Stage means for task views and comparisons, with TTFT and latency in seconds."""
+    success, total = _count(summary.get('Success Requests')), _count(summary.get('Total Requests'))
+    stats = _aligned_stats(stats, success, total)
+    if not success or not total or success > total:
+        # Some archived measurements retained explicit means without counts.
+        # Do not publish placeholder zeros from a run with no successful requests.
+        summary = verified or {}
+
+    def delay(label, field, summary_scale=1, stream_scale=1):
+        # EvalScope saves TTFT, TPOT and ITL in ms. TVV's stream statistics
+        # keep all durations in seconds, and can fill gaps in older reports.
+        value = _number(summary.get(label), summary_scale)
+        return value if value is not None else _number(stats.get(field), stream_scale)
+
+    return {
+        'ttft': delay('TTFT (ms)', 'ttft_mean', summary_scale=.001),
+        'tpot': delay('TPOT (ms)', 'tpot_mean', stream_scale=1000),
+        'itl': delay('ITL (ms)', 'itl_mean', stream_scale=1000),
+        'latency': delay('Avg Latency (s)', 'latency_mean'),
+        # Only TVV's mean of individual stream rates uses the same population
+        # as rate_pXX. Aggregate output throughput has a different denominator.
+        'tps': _number(stats.get('rate_mean')),
+    }
+
+
+def _stage(folder, summary, verified, *, include_p5=False):
     stats, percentiles = {}, {}
     success, total = _count(summary.get('Success Requests')), _count(summary.get('Total Requests'))
     if folder:
-        stats = _read(folder / 'benchmark_stream_stats.json', dict)
-        if (_count(stats.get('total')) != total or
-                ('success' in stats and _count(stats['success']) != success)):
-            stats = {}
+        stats = _aligned_stats(_read(folder / 'benchmark_stream_stats.json', dict), success, total)
         for row in _read(folder / 'benchmark_percentile.json', list):
             if isinstance(row, dict):
                 pct = row.get('Percentiles')
@@ -182,8 +214,12 @@ def _stage(folder, summary, verified):
 
     # TVV interpolates at (n - 1) * p. EvalScope selects index int(n * p).
     # Never substitute one estimator for the other within a column. TPOT
-    # is the only distribution unavailable in TVV's published stream stats.
-    result = {key: {} for key in ('ttft', 'tpot', 'tps', 'itl', 'latency')}
+    # percentiles are unavailable in TVV's published stream statistics.
+    result = {key: {'平均值': value} for key, value in averages(summary, stats, verified=verified).items()}
+    if include_p5:
+        p5 = _number(stats.get('rate_p5', verified.get('P5 Rate (t/s)')))
+        if p5 is not None:
+            result['tps']['P5'] = p5
     for p in _LEVELS:
         label = f'P{p}'
         result['tpot'][label] = _number(percentiles.get(f'{p}%', {}).get('TPOT (ms)'))

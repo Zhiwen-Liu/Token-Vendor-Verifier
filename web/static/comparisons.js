@@ -358,7 +358,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       const panel=el('div','','cmp-options');
       const sections=new Map();
       for (const item of options) {
-        const name=item.percentile===undefined?'':item.percentile?'统一百分位':'阶段汇总';
+        const name=item.distribution===undefined?'':item.distribution?'按口径切换':'阶段汇总';
         if (!sections.has(name)) {
           const section=el('div','','cmp-choices');
           section.setAttribute('role','group');

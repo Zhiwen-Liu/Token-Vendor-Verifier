@@ -46,9 +46,11 @@ def seed(console):
         folder = _stage(store,tid,1)
         (folder / 'benchmark_summary.json').write_text(json.dumps({
             'Total Requests':4,'Success Requests':4,'Concurrency':1,
+            'TTFT (ms)':2350,'TPOT (ms)':10.5,'ITL (ms)':18.5,'Avg Latency (s)':8.75,
             'Output Throughput (tok/s)':82-idx,'Total Throughput (tok/s)':356}))
         (folder / 'benchmark_stream_stats.json').write_text(json.dumps(dict(
-            total=4, success=4, ttft_p95=4, ttft_p99=5, rate_p95=112, rate_p99=122, itl_p99=.021)))
+            total=4, success=4, ttft_p95=4, ttft_p99=5, rate_mean=105.75 if not idx else None,
+            rate_p95=112, rate_p99=122, itl_p99=.021)))
         (folder / 'benchmark_percentile.json').write_text(json.dumps([
             {'Percentiles':'95%', 'TPOT (ms)':12}, {'Percentiles':'99%', 'TPOT (ms)':14}]))
         if not idx:
@@ -100,6 +102,11 @@ def test_comparison_workspace(console):
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 assert host.evaluate('n=>n.scrollWidth<=n.clientWidth'), (name,width)
                 assert host.locator('select').first.evaluate('n => n.clientWidth > 116')
+                if name == 'perf':
+                    bounds = host.locator('.cmp-segments button').evaluate_all(
+                        'els => els.map(b => [b.offsetTop, b.scrollWidth, b.clientWidth])')
+                    assert len(bounds) == 5 and all(
+                        y == bounds[0][0] and w <= available for y,w,available in bounds), (width,bounds)
                 if dest := os.environ.get('TVV_CMP_SCREENSHOTS'):
                     host.screenshot(path=Path(dest) / f'{name}-{width}.png')
             page.set_viewport_size(dict(width=1366,height=950))
@@ -179,14 +186,26 @@ def test_comparison_workspace(console):
         for row in loc('#web-history-rows [data-compare-task]').all():
             row.check()
         page.click('#cmp-selected')
-        expect(table).to_contain_text('112.00')
-        host.get_by_text('P99',exact=True).click()
-        for x in ('122.00','5.00','14.00','82.00'):
-            expect(table).to_contain_text(x)
+        levels = host.get_by_role('group',name='统计口径')
+        expect(levels.get_by_role('button',name='平均值')).to_have_attribute('aria-pressed','true')
+        a = table.locator('tbody tr',has_text='供应商 A').locator('td')
+        b = table.locator('tbody tr',has_text='供应商 B').locator('td')
+        expect(a).to_have_text(['2.35','10.50','105.75','82.00'])
+        expect(b).to_have_text(['2.35','10.50','未记录','81.00'])
+        levels.get_by_role('button',name='P95').click()
+        expect(b).to_have_text(['4.00','12.00','112.00','81.00'])
+        levels.get_by_role('button',name='P99').click()
+        expect(a).to_have_text(['5.00','14.00','122.00','82.00'])
         host.get_by_text('选择指标',exact=False).first.click()
         host.get_by_label('ITL',exact=True).check()
+        host.get_by_label('端到端延迟',exact=True).check()
+        host.get_by_label('成功率',exact=True).check()
         expect(table).to_contain_text('21.00')
+        levels.get_by_role('button',name='平均值').click()
+        expect(a).to_have_text(['2.35','10.50','105.75','82.00','18.50','8.75','100.00%'])
         layout('perf')
+        levels.get_by_role('button',name='P99').click()
+        expect(a).to_have_text(['5.00','14.00','122.00','82.00','21.00','未记录','100.00%'])
         host.get_by_label('压测场景').select_option('32k:8')
         expect(table).to_contain_text('未测')
         expect(table).to_contain_text('P99')

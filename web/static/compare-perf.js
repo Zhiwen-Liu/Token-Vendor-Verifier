@@ -1,18 +1,18 @@
-// Every distribution in the table uses the same percentile and exact stage.
+// Every distribution uses the same statistic and exact stage.
 window.TVVComparePerf = function ({root, rows, state, refresh, nameCell, el, columns}) {
   const metrics = [
-    {id: 'ttft', label: 'TTFT', unit: '秒', percentile: true, lower: true},
-    {id: 'tpot', label: 'TPOT', unit: 'ms', percentile: true, lower: true},
-    {id: 'tps', label: '单流 TPS', unit: 'tok/s', percentile: true},
-    {id: 'output', label: '输出吞吐', unit: 'tok/s'},
-    {id: 'itl', label: 'ITL', unit: 'ms', percentile: true, lower: true},
-    {id: 'latency', label: '端到端延迟', unit: '秒', percentile: true, lower: true},
-    {id: 'input', label: '输入吞吐', unit: 'tok/s'},
-    {id: 'total', label: '总吞吐', unit: 'tok/s'},
-    {id: 'requests', label: '请求吞吐', unit: 'req/s'},
-    {id: 'success', label: '成功率', unit: '%'}
+    {id: 'ttft', label: 'TTFT', unit: '秒', distribution: true, lower: true},
+    {id: 'tpot', label: 'TPOT', unit: 'ms', distribution: true, lower: true},
+    {id: 'tps', label: '单流 TPS', unit: 'tok/s', distribution: true},
+    {id: 'output', label: '输出吞吐', unit: 'tok/s', distribution: false},
+    {id: 'itl', label: 'ITL', unit: 'ms', distribution: true, lower: true},
+    {id: 'latency', label: '端到端延迟', unit: '秒', distribution: true, lower: true},
+    {id: 'input', label: '输入吞吐', unit: 'tok/s', distribution: false},
+    {id: 'total', label: '总吞吐', unit: 'tok/s', distribution: false},
+    {id: 'requests', label: '请求吞吐', unit: 'req/s', distribution: false},
+    {id: 'success', label: '成功率', unit: '%', distribution: false}
   ];
-  const levels = ['P50', 'P90', 'P95', 'P99'];
+  const levels = ['平均值', 'P50', 'P90', 'P95', 'P99'];
   const scenarios = new Map();
   const key = stage => stage.bucket + ':' + stage.parallel;
   const size = bucket => Number(bucket.slice(0, -1)) * (bucket.endsWith('m') ? 1024 : 1);
@@ -35,7 +35,7 @@ window.TVVComparePerf = function ({root, rows, state, refresh, nameCell, el, col
     // Start with the best coverage, but keep other scenes visible for inspection.
     state.scene = choices.reduce((best, s) => s.count > best.count ? s : best).id;
   }
-  if (!levels.includes(state.level)) state.level = 'P95';
+  if (!levels.includes(state.level)) state.level = levels[0];
   if (!state.metrics?.length) state.metrics = metrics.slice(0, 4).map(m => m.id);
   const selected = state.metrics.map(id => metrics.find(m => m.id === id));
   const current = scenarios.get(state.scene);
@@ -53,8 +53,8 @@ window.TVVComparePerf = function ({root, rows, state, refresh, nameCell, el, col
   sceneLabel.append(scene);
   const levelsGroup = el('div', '', 'cmp-segments');
   levelsGroup.setAttribute('role', 'group');
-  levelsGroup.setAttribute('aria-label', '统一百分位');
-  levelsGroup.append(el('span', '百分位', 'cmp-muted'));
+  levelsGroup.setAttribute('aria-label', '统计口径');
+  levelsGroup.append(el('span', '统计口径', 'cmp-muted'));
   for (const level of levels) {
     const b = el('button', level);
     b.type = 'button';
@@ -84,7 +84,7 @@ window.TVVComparePerf = function ({root, rows, state, refresh, nameCell, el, col
   for (const metric of selected) {
     const th = el('th', metric.label + (metric.lower ? ' ↓' : ' ↑'));
     th.scope = 'col';
-    th.append(el('small', (metric.percentile ? state.level : '阶段值') + ' · ' + metric.unit, 'cmp-sub'));
+    th.append(el('small', (metric.distribution ? state.level : '阶段值') + ' · ' + metric.unit, 'cmp-sub'));
     header.append(th);
   }
   const body = table.createTBody();
@@ -99,7 +99,7 @@ window.TVVComparePerf = function ({root, rows, state, refresh, nameCell, el, col
       continue;
     }
     for (const m of selected) {
-      const value = m.percentile ? stage[m.id]?.[state.level] : stage[m.id];
+      const value = m.distribution ? stage[m.id]?.[state.level] : stage[m.id];
       if (!Number.isFinite(value)) {
         tr.append(el('td', '未记录', 'cmp-muted'));
         continue;
@@ -112,5 +112,5 @@ window.TVVComparePerf = function ({root, rows, state, refresh, nameCell, el, col
     }
   }
   scroll.append(table);
-  root.append(scroll, el('p', '↓ 越低越好　↑ 越高越好。阶段值不随百分位变化，原报告的准入判定保持不变。', 'cmp-note'));
+  root.append(scroll, el('p', '↓ 越低越好　↑ 越高越好。切换统计口径不影响吞吐、成功率和原报告的准入判定。', 'cmp-note'));
 };

@@ -115,20 +115,10 @@ def _stage_data(task_dir, entry, measured):
             except ValueError:
                 continue
     # A failed run can still have a percentile file full of placeholder zeros.
-    data = compare_perf._stage(folder if success else None, doc, verified if success else {})
+    data = compare_perf._stage(folder if success else None, doc, verified if success else {}, include_p5=True)
     if total and success is not None:
         data['success'] = success * 100 / total
-    p5 = compare_perf._number(verified.get('P5 Rate (t/s)'))
-    if folder and total and success:
-        stats = compare_perf._read(folder / 'benchmark_stream_stats.json', dict)
-        if (_count(stats.get('total')) == total
-                and _count(stats.get('success', success)) == success):
-            p5 = compare_perf._number(stats.get('rate_p5'))
-    if p5 is not None and success:
-        data['tps'] = {'P5': p5, **data['tps']}
-    means = {name: value for name in ('TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Avg Latency (s)')
-             if (value := compare_perf._number(doc.get(name))) is not None}
-    return dict(row, metrics=_metrics(data), means=means)
+    return dict(row, metrics=_metrics(data))
 
 
 def load(directory, entries, measured=()):

@@ -9,13 +9,23 @@
 #tvv-concept #qa-model { min-width:min(220px,40vw); max-width:min(55vw,440px) }
 #tvv-concept .qa-source { margin:8px 0 14px; color:var(--th-muted); font-size:12px }
 #tvv-concept .qa-identity h3 { margin-bottom:4px }
-#tvv-concept .qa-counts { gap:14px }
+#tvv-concept .qa-counts { gap:8px }
+#tvv-concept .qa-counts button { display:flex; gap:8px; align-items:center; color:var(--th-text); background:var(--th-panel); padding:7px 12px; border:1px solid var(--th-line); border-radius:7px }
+#tvv-concept .qa-counts strong { font-variant-numeric:tabular-nums; font-size:15px }
+#tvv-concept .qa-counts button:disabled { color:var(--th-muted); background:var(--th-bg) }
+#tvv-concept .qa-counts button[aria-pressed=true] { color:var(--th-accent); border-color:currentColor; background:var(--th-tint) }
+#tvv-concept .qa-counts [data-qa-filter=different]:enabled { color:#a0391a }
+#tvv-concept .qa-counts [data-qa-filter=different][aria-pressed=true] { background:#fff3ec }
+#tvv-concept #qa-cases .th-table-wrap { max-height:330px; scroll-padding-top:44px }
+#tvv-concept #qa-cases thead { position:sticky; top:0; z-index:1 }
+#tvv-concept #qa-cases td:first-child { width:32% }
+#tvv-concept #qa-cases td:nth-child(3) { min-width:150px; white-space:normal }
 #tvv-concept #qa-models a { text-decoration:none }
 #tvv-concept #qa-models .th-table-wrap { margin-top:12px }
 #tvv-concept #qa-models table { table-layout:auto; font-variant-numeric:tabular-nums }
 #tvv-concept #qa-models th { background:var(--th-bg); white-space:nowrap; padding:9px 12px }
 #tvv-concept #qa-models td { padding:13px 12px; text-align:left; color:var(--th-text); border-bottom:1px solid var(--th-line); white-space:nowrap }
-#tvv-concept #qa-models td:first-child, #tvv-concept #qa-consistency td:last-child { white-space:normal; min-width:115px }
+#tvv-concept #qa-models td:first-child { white-space:normal; min-width:115px }
 #tvv-concept #qa-models tr:last-child td { border-bottom:0 }
 #tvv-concept #qa-models small { display:block; color:var(--th-muted); margin-top:4px; font-size:12px; white-space:normal; max-width:220px }
 #tvv-concept #qa-models summary { cursor:pointer; color:var(--th-accent) }
@@ -24,6 +34,9 @@
 #tvv-concept .qa-badge.warn { color:#85500c; background:#fff2d8 }
 #tvv-concept .qa-badge.bad { color:#ac2828; background:#fff0ef }
 @media(max-width:640px) {
+  #tvv-concept #qa-cases td:last-child, #tvv-concept #qa-cases th:last-child { position:sticky; right:0; padding-inline:6px }
+  #tvv-concept #qa-cases td:last-child { background:var(--th-panel); box-shadow:-1px 0 var(--th-line) }
+  #tvv-concept #qa-cases [data-qa-case] { padding:6px }
   #tvv-concept #qa-task-export { margin-left:0 }
   #tvv-concept .qa-row h3:first-child, #tvv-concept .qa-identity { width:100% }
   #tvv-concept .qa-row { gap:8px }

@@ -42,11 +42,11 @@ def test_distributions_units_and_stage_metrics_are_separate(console):
     ]))
     row = _load(store)
     assert (row['bucket'], row['parallel']) == ('32k', 1)
-    assert row['ttft'] == dict(P50=None, P90=None, P95=1.2345, P99=None)
-    assert row['tps'] == dict(P50=100, P90=None, P95=125, P99=140)
-    assert row['tpot'] == dict(P50=None, P90=11.5, P95=12.3, P99=None)
-    assert row['itl'] == dict(P50=None, P90=None, P95=8, P99=None)
-    assert row['latency'] == dict(P50=None, P90=None, P95=7, P99=None)
+    assert row['ttft'] == dict(平均值=.777, P50=None, P90=None, P95=1.2345, P99=None)
+    assert row['tps'] == dict(平均值=None, P50=100, P90=None, P95=125, P99=140)
+    assert row['tpot'] == dict(平均值=999, P50=None, P90=11.5, P95=12.3, P99=None)
+    assert row['itl'] == dict(平均值=888, P50=None, P90=None, P95=8, P99=None)
+    assert row['latency'] == dict(平均值=6, P50=None, P90=None, P95=7, P99=None)
     assert [row[m] for m in ('input', 'output', 'total', 'requests', 'success')] == [265, 80, 345, .155, 75]
     assert 'ignored-payload' not in json.dumps(row, allow_nan=False)
 
@@ -60,6 +60,8 @@ def test_evalscope_percentiles_can_only_supply_tpot_without_tvv_stats(console):
          'TPOT (ms)': 5, 'Output (tok/s)': 90, 'Decode (tok/s)': 105, 'Rate (t/s)': 98}]))
     row = _load(store)
     assert row['tpot']['P50'] == 5
+    assert row['tpot']['平均值'] is None
+    assert row['itl']['平均值'] == 12
     assert all(row[m]['P50'] is None for m in ('ttft', 'itl', 'latency', 'tps'))
     assert row['output'] is None
 
@@ -77,6 +79,53 @@ def test_native_stream_interpolation_differs_from_evalscope_order_statistic(cons
     row = _load(store)
     assert [row[m]['P50'] for m in ('ttft', 'itl', 'latency', 'tps', 'tpot')] == [2.5, 2.5, 3.5, 25, 30]
     assert row['tpot']['P95'] is None
+
+
+def test_mean_uses_native_stream_averages_without_substituting_medians_or_throughput(console):
+    _, store, _ = console
+    stage = _stage(store, submit(console, 'perf'), 1)
+    summary = {'Total Requests':4, 'Success Requests':3, 'Concurrency':1, 'Output Throughput (tok/s)':99}
+    (stage / 'benchmark_summary.json').write_text(json.dumps(summary))
+    stats = compute_stats([
+        dict(success=1, first_chunk_latency=x, latency=x+1, completion_tokens=x*10,
+             inter_token_latencies=[x/1000], time_per_output_token=x/100)
+        for x in (1, 2, 9)] + [dict(success=0, latency=100, completion_tokens=500)])
+    path = stage / 'benchmark_stream_stats.json'
+    path.write_text(json.dumps(stats))
+    row = _load(store)
+    keys = ('ttft', 'tpot', 'itl', 'latency', 'tps')
+    assert [row[m]['平均值'] for m in keys] == pytest.approx([4, 40, 4, 5, 40])
+    assert row['ttft']['P50'] == 2 and row['tps']['P50'] == 20 and row['output'] == 99
+    for mismatch in ({'success':4}, {'total':5}):
+        path.write_text(json.dumps({**stats, **mismatch}))
+        row = _load(store)
+        assert all(row[m]['平均值'] is None for m in keys)
+
+
+def test_invalid_means_are_not_inferred_from_stage_or_percentile_fields(console):
+    _, store, _ = console
+    stage = _stage(store, submit(console, 'perf'), 1)
+    (stage / 'benchmark_summary.json').write_text(json.dumps({
+        'Total Requests':4,'Success Requests':4,'Concurrency':1,'TTFT (ms)':-1, 'TPOT (ms)':False,
+        'ITL (ms)':float('inf'), 'Avg Latency (s)':float('nan'), 'Output Throughput (tok/s)':100}))
+    (stage / 'benchmark_stream_stats.json').write_text(json.dumps(
+        dict(total=4, success=4, rate_mean=-1, rate_p50=95, ttft_p95=1.5, itl_mean=True, tpot_mean='nan')))
+    row = _load(store)
+    assert all(row[m]['平均值'] is None for m in ('ttft', 'tpot', 'itl', 'latency', 'tps'))
+    assert row['tps']['P50'] == 95 and row['ttft']['P95'] == 1.5 and row['output'] == 100
+
+
+def test_single_task_averages_require_success_and_validate_raw_stream_stats():
+    summary = {'Total Requests':4, 'Success Requests':3, 'TTFT (ms)':1250}
+    stats = dict(total=4, success=3, failed=1, rate_mean=75, latency_mean=3.1)
+    assert compare_perf.averages(summary, stats) == dict(
+        ttft=1.25, tpot=None, itl=None, latency=3.1, tps=75)
+    for altered in (None, [], {}, dict(stats, success=4), dict(stats, total=3), dict(stats, failed=0)):
+        values = compare_perf.averages(summary, altered)
+        assert values['ttft'] == 1.25 and values['latency'] is values['tps'] is None
+    for success in (None, 0, False, 6):
+        values = compare_perf.averages({**summary, 'Success Requests':success}, stats)
+        assert all(v is None for v in values.values())
 
 
 @pytest.mark.parametrize('success,expected', [(3, [None, None, None]), (4, [12, 50, 62])])
@@ -196,6 +245,7 @@ def test_revision_detects_percentile_edits_and_source_files_disappearing(console
     assert archived['task_id'] == tid and '已存基线' in archived['summary']
     row, = compare_perf.load(store, archived)['stages']
     assert row['tps']['P50'] == 100 and row['tpot']['P95'] is None
+    assert row['itl']['平均值'] == 12 and row['tps']['平均值'] is None
     _stage(store, tid, 8)
     assert _load(store)['parallel'] == 8  # no supplement from saved concurrency 1
 

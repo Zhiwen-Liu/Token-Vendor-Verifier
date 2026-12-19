@@ -119,6 +119,38 @@ def _metric(stage, name, rank='P50'):
     return next(m for m in stage['metrics'] if (m['id'], m['rank']) == (name, rank))
 
 
+def test_performance_average_comparison_uses_distinct_boundaries_and_units(console):
+    _, store, _ = console
+    original = _run(console, 'perf', official=True)
+    percentiles_only = _run(console, 'perf', official=True)
+    _stats(store, percentiles_only, 5, 2)
+    vendor = _run(console, 'perf')
+    for tid, ttft_ms, rate in ((original, 1250, 90), (vendor, 1500, 92)):
+        folder = next((store.directory / 'tasks' / tid / 'artifacts').rglob('benchmark_summary.json')).parent
+        (folder / 'benchmark_summary.json').write_text(json.dumps({
+            'Total Requests':4, 'Success Requests':4, 'Concurrency':1, 'TTFT (ms)':ttft_ms,
+            'TPOT (ms)':11.2, 'ITL (ms)':10, 'Avg Latency (s)':6, 'Output Throughput (tok/s)':210}))
+        (folder / 'benchmark_stream_stats.json').write_text(json.dumps(
+            dict(total=4, success=4, rate_mean=rate, ttft_p50=.5, rate_p50=120, rate_p5=75)))
+    target = _target(store, is_official=False)
+    stage, = assessment.report(store, target['id'], {}, {})['sections']['perf']['data']['stages']
+    means = {m['id']: m for m in stage['metrics'] if m['rank'] == '平均值'}
+    assert {k: (m['value'], m['unit']) for k, m in means.items()} == {
+        'ttft':(1500,'ms'), 'tpot':(11.2,'ms'), 'itl':(10,'ms'), 'latency':(6,'s'), 'tps':(92,'tok/s')}
+    assert all(m['reference_ids'] == [original] for m in means.values())
+    ttft, tps = means['ttft'], means['tps']
+    assert (ttft['reference'], ttft['delta'], ttft['status']) == (1250, 250, '建议复测')
+    assert (tps['reference'], tps['delta'], tps['status']) == (90, 2, '正常范围')
+    assert _metric(stage, 'ttft')['reference'] == 5000 and _metric(stage, 'tps', 'P5')['value'] == 75
+    assert [m['rank'] for m in stage['metrics'] if m['id'] == 'tps'] == [
+        '平均值', 'P5', 'P50', 'P90', 'P95', 'P99']
+    assert [m['rank'] for m in stage['metrics'] if m['id'] == 'output'] == ['阶段值']
+    raw, = assessment.raw(store, store.task(vendor))['data']['stages']
+    assert 'means' not in raw
+    assert len([m for m in raw['metrics'] if m['rank'] == '平均值']) == 5
+    assert 'reference' not in _metric(raw, 'tps', '平均值')
+
+
 def test_performance_boundaries_and_failed_stages_raw(console):
     _, store, _ = console
     a, b, c, d = [_run(console, 'perf', official=True) for _ in range(4)]
@@ -153,6 +185,7 @@ def test_performance_boundaries_and_failed_stages_raw(console):
     raw = assessment.raw(store, store.task(vendor))['data']['stages'][0]
     assert raw['success_count'] == 0 and not raw['eligible']
     assert 'status' not in _metric(raw, 'ttft')
+    assert all(m['value'] is None for m in raw['metrics'] if m['rank'] == '平均值')
 
 
 def test_interface_preserves_original_verdict_and_excludes_record_only(console):
