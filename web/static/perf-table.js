@@ -69,9 +69,8 @@ window.TVVPerfTable = function ({grid, onDetails}) {
     button.dataset.pfDetails = row.id;
     button.setAttribute('aria-haspopup', 'dialog');
     button.onclick = () => onDetails(row);
-    const name = el('span', row.object_name || '未知测试对象');
-    const channel = row.channel ? '渠道 ' + row.channel : '默认渠道';
-    name.append(' · ', el('span', channel, 'pf-channel'));
+    const name = el('span', row.provider_name || row.object_name || '未知测试对象');
+    if (row.channel) name.append(' · ', el('span', '渠道 ' + row.channel, 'pf-channel'));
     const kind = sources[row.kind] || sources.task;
     const info = el('small', null, 'pf-origin');
     info.append(el('span', row === base ? '原厂 API · 对比基准' : kind), el('span', row.model));

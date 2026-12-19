@@ -113,6 +113,10 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
         b={**target_b, 'model': second['model'], 'provider_name': spec['target_b']['provider_name'],
            **({'channel': spec['target_b']['channel']} if spec['target_b'].get('channel') else {})},
     )
+    for target in targets.values():
+        for name in ('url', 'anthropic_url'):
+            if target.get(name):
+                target[name] = wire.public_url(target[name])
     report = dict(schema='tvv-interface/v2', rules_version=spec['rules_version'], spec=spec,
                   created=datetime.now(timezone.utc).isoformat(), operation='direct', profile=selected['profile'],
                   targets=targets, cases=[], requests_sent=0, planned_requests=selected['requests_max'], status='running')

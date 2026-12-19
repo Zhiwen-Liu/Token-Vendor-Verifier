@@ -24,8 +24,10 @@ def identity(task, standard=''):
     spec, obj = task['spec'], task.get('object') or {}
     opts = spec.get('options', {})
     requested = spec['model']
-    model = standard_model(standard or opts.get('admission-model') or requested)
+    model = standard_model(standard or opts.get('admission-model') or spec.get('standard_model') or requested)
+    provider = opts.get('provider-name', '')
     return dict(model=model, request_model=requested, object_name=obj.get('name') or '未知对象',
+                provider_name=provider if provider != 'unknown' else '',
                 object_id=obj.get('id') or spec.get('object_id') or task['id'],
                 channel=opts.get('channel', ''), created=task.get('created', ''))
 
@@ -35,8 +37,10 @@ def _series(meta, kind):
 
 
 def label(meta, kind):
-    channel = '渠道 ' + meta['channel'] if meta['channel'] else '默认渠道'
-    return ' · '.join((meta['model'], KINDS[kind], meta['object_name'], channel))
+    parts = [meta['model'], KINDS[kind], meta.get('provider_name') or meta['object_name']]
+    if meta['channel']:
+        parts.append('渠道 ' + meta['channel'])
+    return ' · '.join(parts)
 
 
 def _legacy(store, tid, fallback):
@@ -122,9 +126,9 @@ def select(store, spec, series):
     if not any(r['ready'] for r in rows):
         raise ValueError('未找到可用的本地性能实测，请先核对来源和四项准入指标')
     latest = max(rows, key=lambda r: r['updated'])
-    requested = spec['options'].get('admission-model') or spec['model']
+    requested = spec['options'].get('admission-model') or spec.get('standard_model') or spec['model']
     allowed = {latest['model'].casefold()}
-    if not spec['options'].get('admission-model'):
+    if not (spec['options'].get('admission-model') or spec.get('standard_model')):
         allowed.update(r['request_model'].casefold() for r in rows)
     if standard_model(requested).casefold() not in allowed:
         raise ValueError('参考模型与当前请求不一致。使用别名时请将准入判定模型填写为 ' + latest['model'])

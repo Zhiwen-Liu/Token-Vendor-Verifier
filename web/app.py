@@ -36,6 +36,7 @@ from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
 from . import archive_versions, baseline_restore, baselines, perf_measurements, __version__
 from .upstream import OfficialUpdates
+from . import targets
 
 
 PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)',
@@ -174,45 +175,10 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
         }
         return item
 
-    def _eval_high(name: str, measured: float | None, baseline: float, unit: str) -> dict:
-        if measured is None or baseline <= 0:
-            return {'name': name, 'measured': None, 'baseline': baseline, 'ratio': None, 'unit': unit, 'direction': 'high', 'pass': False}
-        ratio = measured / baseline
-        return {
-            'name': name,
-            'measured': round(measured, 2),
-            'baseline': baseline,
-            'ratio': round(ratio, 4),
-            'unit': unit,
-            'direction': 'high',
-            'pass': ratio + 1e-12 >= ratio_min,
-        }
-
-    def _eval_low(name: str, measured: float | None, baseline: float, unit: str) -> dict:
-        if measured is None:
-            return {'name': name, 'measured': None, 'baseline': baseline, 'ratio': None, 'unit': unit, 'direction': 'low', 'pass': False}
-        if measured <= 0:
-            return {'name': name, 'measured': round(measured, 4), 'baseline': baseline, 'ratio': 1.0, 'unit': unit, 'direction': 'low', 'pass': True}
-        ratio = baseline / measured
-        return {
-            'name': name,
-            'measured': round(measured, 4),
-            'baseline': baseline,
-            'ratio': round(ratio, 4),
-            'unit': unit,
-            'direction': 'low',
-            'pass': ratio + 1e-12 >= ratio_min,
-        }
-
     metrics = []
     overall_pass = None
     if stats is not None:
-        metrics = [
-            _eval_high('P50 Rate (t/s)', stats.get('rate_p50'), base['tps_p50'], 't/s'),
-            _eval_high('P5 Rate (t/s)', stats.get('rate_p5'), base['tps_p5'], 't/s'),
-            _eval_low('P50 TTFT (s)', stats.get('ttft_p50'), base['ttft_p50'], 's'),
-            _eval_low('P95 TTFT (s)', stats.get('ttft_p95'), base['ttft_p95'], 's'),
-        ]
+        metrics = baselines.admission_metrics(stats, base, ratio_min)
         overall_pass = bool(success_pass and all(m['pass'] for m in metrics))
 
     item['admission'] = {
@@ -314,7 +280,13 @@ class LoginInput(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
+class ModelsInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    channel: str = Field(default='', max_length=256)
+
+
 class ObjectInput(BaseModel):
+    is_official: bool | None = None
     model_config = ConfigDict(extra='forbid')
     name: str = Field(min_length=1, max_length=200)
     url: str = Field(min_length=1, max_length=2000)
@@ -326,11 +298,14 @@ class ComparisonTargetInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     object_id: str = ''
     model: str = Field(min_length=1, max_length=300)
-    provider_name: str = ''
+    provider_name: str = Field(default='', max_length=200)
+    standard_model: str = Field(default='', max_length=300)
     channel: str = Field(default='', max_length=256)
 
 
 class TaskInput(BaseModel):
+    standard_model: str = Field(default='', max_length=300)
+    provider_name: str = Field(default='', max_length=200)
     model_config = ConfigDict(extra='forbid')
     object_id: str = ''
     model: str = Field(min_length=1, max_length=300)
@@ -585,6 +560,7 @@ class Store:
         if 'anthropic_url' not in obj_cols:
             self.db.execute("ALTER TABLE objects ADD COLUMN anthropic_url TEXT NOT NULL DEFAULT ''")
             self.db.commit()
+        targets.install(self.db)
         os.chmod(self.directory / 'state.sqlite', 0o600)
 
     def execute(self, sql, params=()):
@@ -1021,6 +997,8 @@ def create_app(data_dir=None, run_jobs=True):
 
     app = FastAPI(lifespan=lifespan)
     comparisons.register(app, store)
+    from . import assessment_api
+    assessment_api.register(app, store)
     app.state.store, app.state.runner = store, runner
     app.state.environment = environment
     app.state.auth = auth
@@ -1092,10 +1070,16 @@ def create_app(data_dir=None, run_jobs=True):
     def interface_readiness():
         return interface.readiness()
 
+    def normalize_task(data):
+        raw = data.model_dump()
+        if data.provider_name.strip():
+            raw['options']['provider-name'] = data.provider_name.strip()
+        return engine.normalize_spec(raw)
+
     @app.post('/api/interface/plan')
     def interface_plan(data: InterfacePlanInput):
         if data.mode != 'consistency': raise ValueError('请选择接口一致性测试')
-        spec = engine.normalize_spec(data.model_dump())
+        spec = normalize_task(data)
         result = interface.plan(spec)
         result['reference_error'] = None
         result['archive_check'] = None
@@ -1285,9 +1269,18 @@ def create_app(data_dir=None, run_jobs=True):
             official_pair=data.official_pair,
         )
 
+    @app.get('/api/targets')
+    def target_preferences():
+        return targets.preferences(store)
+
+    @app.post('/api/objects/{object_id}/models')
+    def discover_models(object_id: str, data: ModelsInput):
+        obj, secrets = resolve_object(object_id)
+        return {'models': targets.discover(obj['url'], secrets.get('api_key', ''), data.channel)}
+
     @app.get('/api/objects')
     def objects():
-        return [{**{k: row[k] for k in ('id', 'name', 'url', 'anthropic_url', 'updated')}, 'has_api_key': bool(store.decrypt(row['secret']).get('api_key'))} for row in store.rows('SELECT * FROM objects ORDER BY updated DESC')]
+        return [{**{k: row[k] for k in ('id', 'name', 'url', 'anthropic_url', 'updated')}, 'is_official': bool(row['is_official']), 'has_api_key': bool(store.decrypt(row['secret']).get('api_key'))} for row in store.rows('SELECT * FROM objects ORDER BY updated DESC')]
 
     def put_object(data, object_id=None):
         name = data.name.strip()
@@ -1303,12 +1296,13 @@ def create_app(data_dir=None, run_jobs=True):
             raise ValueError('密钥不能包含换行或控制字符')
         object_id = object_id or uuid.uuid4().hex
         ts = now()
+        official = data.is_official if data.is_official is not None else bool(old and old[0]['is_official'])
         try:
-            store.execute('INSERT INTO objects(id,name,url,secret,updated,anthropic_url) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,secret=excluded.secret,updated=excluded.updated,anthropic_url=excluded.anthropic_url', (object_id, name, url, store.encrypt({'api_key': key}), ts, anthropic_url))
+            store.execute('INSERT INTO objects(id,name,url,secret,updated,anthropic_url,is_official) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,secret=excluded.secret,updated=excluded.updated,anthropic_url=excluded.anthropic_url,is_official=excluded.is_official', (object_id, name, url, store.encrypt({'api_key': key}), ts, anthropic_url, official))
         except sqlite3.IntegrityError:
             raise HTTPException(409, '对象名称已存在') from None
         return {'id': object_id, 'name': name, 'url': url, 'anthropic_url': anthropic_url,
-                'updated': ts, 'has_api_key': bool(key)}
+                'updated': ts, 'is_official': official, 'has_api_key': bool(key)}
 
     @app.post('/api/objects', status_code=201)
     def add_object(data: ObjectInput):
@@ -1320,7 +1314,10 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.delete('/api/objects/{object_id}')
     def delete_object(object_id: str):
-        store.execute('DELETE FROM objects WHERE id=?', (object_id,))
+        with store.lock, store.db:
+            store.db.execute('DELETE FROM target_models WHERE object_id=?', (object_id,))
+            store.db.execute('DELETE FROM target_routes WHERE object_id=?', (object_id,))
+            store.db.execute('DELETE FROM objects WHERE id=?', (object_id,))
         return {'deleted': True}
 
     def resolve_object(object_id, source=None, side='a'):
@@ -1334,7 +1331,7 @@ def create_app(data_dir=None, run_jobs=True):
         if not rows:
             raise ValueError('请选择已保存的测试对象')
         row = rows[0]
-        obj = {'id': row['id'], 'name': row['name'], 'url': row['url']}
+        obj = {'id': row['id'], 'name': row['name'], 'url': row['url'], 'is_official': bool(row['is_official'])}
         if row['anthropic_url']:
             obj['anthropic_url'] = row['anthropic_url']
         return obj, store.decrypt(row['secret'])
@@ -1499,8 +1496,9 @@ def create_app(data_dir=None, run_jobs=True):
         active = store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")
         if active:
             raise HTTPException(409, '已有测试任务正在进行（' + active[0]['id'][:8] + '），请等待结束后再开始测试')
-        spec = engine.normalize_spec(data.model_dump())
+        spec = normalize_task(data)
         obj, secrets = resolve_object(spec['object_id'], source)
+        targets.bind(store, spec, data, store.task(source)['spec'] if source else None)
         target_b = None
         if spec['mode'] == 'consistency' and spec['options']['operation'] == 'direct':
             target_b, second_secrets = resolve_object(spec['target_b']['object_id'], source, 'b')
@@ -1579,7 +1577,7 @@ def create_app(data_dir=None, run_jobs=True):
             payload['skipped_from_archive'] = skipped_from_archive
         if reference is not None and reference.get('identity'):
             payload['reference_identity'] = reference['identity']
-        if resolved_url and spec['mode'] == 'perf':
+        if resolved_url and spec['mode'] in ('perf', 'eval'):
             payload['resolved_url'] = resolved_url
         if target_b is not None:
             payload['target_b'] = target_b
@@ -1587,7 +1585,12 @@ def create_app(data_dir=None, run_jobs=True):
             folder = store.directory / 'tasks' / task_id
             folder.mkdir(parents=True, exist_ok=True)
             (folder / 'reference.json').write_text(json.dumps(reference, ensure_ascii=False))
-        store.execute('INSERT INTO tasks(id,payload,secrets,status,created) VALUES(?,?,?,?,?)', (task_id, json.dumps(payload), store.encrypt(secrets), 'queued', now()))
+        created = now()
+        with store.lock, store.db:
+            store.db.execute('INSERT INTO tasks(id,payload,secrets,status,created) VALUES(?,?,?,?,?)',
+                             (task_id, json.dumps(payload), store.encrypt(secrets), 'queued', created))
+            if not source:
+                targets.remember(store.db, spec, created)
         if run_jobs:
             runner.jobs.put(task_id)
         return store.task(task_id)
@@ -1801,7 +1804,7 @@ def create_app(data_dir=None, run_jobs=True):
                 media_type='text/html; charset=utf-8',
                 headers={'Content-Disposition': f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}'},
             )
-        return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
+        return Response(html, media_type='text/html', headers={'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'self'"})
 
     @app.get('/api/tasks/{task_id}/report')
     def task_report_endpoint(task_id: str, download: int = 0, latest: bool = False):
@@ -2076,7 +2079,7 @@ def create_app(data_dir=None, run_jobs=True):
         if task['status'] != 'succeeded' or task['spec']['mode'] != 'eval':
             raise HTTPException(409, '只能从已成功的评测任务导入基线')
         folder = store.directory / 'tasks' / data.task_id
-        model_name = data.model.strip() or task['spec']['model']
+        model_name = data.model.strip() or task['spec'].get('standard_model') or task['spec']['model']
         updated = now()
         source = f'{data.kind}:{data.task_id}'
         eval_entries = []

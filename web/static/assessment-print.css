@@ -1,0 +1,40 @@
+body{margin:0;background:#f4f7fb;color:#20324a;font:14px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+#qr-report{max-width:1080px;margin:24px auto;padding:24px;background:white;border-radius:12px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#qr-report>h1{margin:0;font-size:23px}
+.qr-sub{margin:2px 0;color:#39546c}
+.qr-tools{float:right;margin:0 0 8px 12px}
+.qr-tools button{padding:8px 14px;border:1px solid #cbdaf4;border-radius:7px;background:#eef5ff;color:#184ca9;cursor:pointer;font:inherit}
+.qr-block{clear:both;margin-top:18px;border-top:1px solid #d9e3ed;padding-top:15px}
+.qr-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px}
+.qr-head h2{font-size:18px;margin:0}
+.qr-head span,.qr-note,.qr-table small,.qr-fields dt{font-size:12px;color:#52677d}
+.qr-note{margin:6px 0}
+.qr-fields{display:flex;flex-wrap:wrap;gap:6px 20px;margin:8px 0}
+.qr-fields>div{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 6px;max-width:100%}
+.qr-fields dd{margin:0;font-size:13px;overflow-wrap:anywhere}
+.qr-wrap{overflow-x:auto;margin:10px 0}
+.qr-table{width:100%;border-collapse:collapse;text-align:right;font-size:13px}
+.qr-table th,.qr-table td{padding:8px 10px;border-bottom:1px solid #dce5ef;min-width:72px}
+.qr-table th{background:#f1f5f9;font-size:12px;font-weight:550}
+.qr-table tr>:first-child{text-align:left}
+.qr-table small{display:block}
+.qr-badge{display:inline-block;color:#52677d;background:#f2f5f8;font-size:12px;padding:1px 6px;border-radius:5px}
+.qr-badge.ok{color:#146a50;background:#e4f6ed}
+.qr-badge.warn{color:#8c480a;background:#fff0de}
+.qr-badge.bad{color:#a1252e;background:#fdeae9}
+.qr-scene{margin:18px 0 0;font-size:15px}
+.qr-block>details>summary,.qr-samples summary{color:#184ca9;padding:8px 0;cursor:pointer}
+.qr-samples pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#f4f7fb}
+@media(max-width:680px){#qr-report{margin:0;padding:14px}.qr-tools{float:none;margin:0 0 12px}}
+@media print{
+  @page{size:A4;margin:12mm}
+  body,#qr-report{background:white;margin:0;padding:0;font-size:10pt}
+  .qr-tools,#qr-report button{display:none!important}
+  .qr-wrap{overflow:visible}
+  .qr-table{font-size:9pt;table-layout:fixed}
+  .qr-table th,.qr-table td{min-width:0;padding:5px 3px}
+  .qr-table small{font-size:8pt}
+  #qr-report pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:none;overflow:visible;break-inside:auto}
+  .qr-head,.qr-scene,#qr-report h3,#qr-report h4,#qr-report summary{break-after:avoid}
+  .qr-table tr{break-inside:avoid}
+}

@@ -993,8 +993,8 @@ def normalize(data):
         raise ValueError('请选择当前测试套件支持的测试用例')
     normalized = dict(operation=operation, profile=profile, reference=str(options.get('reference') or '').strip())
     provider = options.get('provider-name', '').strip() or 'unknown'
-    if not re.fullmatch(r'[\w.-]+', provider):
-        raise ValueError('供应商名称仅支持文字、数字、点、连字符和下划线')
+    if not re.fullmatch(r'[\w .-]{1,200}', provider):
+        raise ValueError('供应商名称最多 200 字，仅支持文字、数字、空格、点、连字符和下划线')
     normalized['provider-name'] = provider
     channel = _normalize_channel(options.get('channel'), '渠道号')
     if channel:
@@ -1073,8 +1073,8 @@ def normalize(data):
         if not second.get('object_id') or not second_model or any(ord(c) < 32 for c in second_model):
             raise ValueError('请选择平台 B 的测试对象并填写模型名称')
         second_provider = second.get('provider_name', '').strip() or 'unknown'
-        if not re.fullmatch(r'[\w.-]+', second_provider):
-            raise ValueError('平台 B 供应商名称仅支持文字、数字、点、连字符和下划线')
+        if not re.fullmatch(r'[\w .-]{1,200}', second_provider):
+            raise ValueError('平台 B 供应商名称最多 200 字，仅支持文字、数字、空格、点、连字符和下划线')
         target_b = dict(object_id=second['object_id'], model=second_model, provider_name=second_provider)
         second_channel = _normalize_channel(second.get('channel'), '平台 B 渠道号')
         if second_channel:

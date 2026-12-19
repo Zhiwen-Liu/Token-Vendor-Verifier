@@ -25,7 +25,7 @@
   ];
   const excluded=['aime25','aime26','swe_bench_pro'];
   const buckets=['1k','9k','16k','32k','64k','128k','200k','512k','1m'];
-  const fields=['th-judge-model','th-judge-url','th-sandbox','th-model','th-protocol','th-provider-name','th-channel','th-perf-command','th-bucket','th-number','th-parallel','th-buckets','th-ladder','th-cooldown','th-success','th-warmup','th-warmup-max-tokens','th-admission-model','th-admission-ratio','th-tokenizer','th-limit','th-repeats','th-batch','th-timeout',...buckets.map(b=>'th-n-'+b)];
+  const fields=['th-judge-model','th-judge-url','th-sandbox','th-model','th-standard-model','th-protocol','th-provider-name','th-channel','th-perf-command','th-bucket','th-number','th-parallel','th-buckets','th-ladder','th-cooldown','th-success','th-warmup','th-warmup-max-tokens','th-admission-ratio','th-tokenizer','th-limit','th-repeats','th-batch','th-timeout',...buckets.map(b=>'th-n-'+b)];
   let evalscopePolicy='1.9.0';
   const state={version:7,stage:2,mode:'consistency',historyTab:'consistency',datasets:[],all:false,fields:{},connections:[],connectionsLoaded:false,connectionId:'',taskId:'',replay:null,taskTab:'results'};
   let editingId='',returnToTest=false,pendingDeleteId='';
@@ -77,6 +77,7 @@
     objects:()=>state.connections,
     objectsReady:()=>state.connectionsLoaded,
     replayTargetB:()=>state.replay?.target_b,
+    onTargetBChanged:()=>targetUI.b.restore({reset:true}),
     replay:()=>state.replay?.id||null,
     changed:()=>{update();save();invalidateChecks();environmentButtons();},
     showError,withButton,renderDropdown,setDropdown,
@@ -96,16 +97,19 @@
       if(stageNum===6&&!blTab)switchBaselineTab(currentBlTab);
     },
     onTaskCreated:async task=>{state.taskTab='results';await viewTask(task.id);await loadTasks();},
-    selectLiveTarget:({object_id,model,provider_name,channel})=>{
+    selectLiveTarget:({object_id,model,standard_model,provider_name,channel})=>{
       state.replay=null;
       if(object_id!==undefined)state.connectionId=state.connections.some(c=>c.id===object_id)?object_id:'';
       if(model!==undefined)q('#th-model').value=model||'';
       if(provider_name!==undefined)q('#th-provider-name').value=provider_name==='unknown'?'':(provider_name||'');
       if(channel!==undefined)q('#th-channel').value=channel||'';
+      if(model!==undefined)q('#th-standard-model').value=standard_model||'';
+      targetUI.a.restore();
       renderConnections();
     },
   });
   q('#th-bucket-numbers').innerHTML=buckets.map(b=>'<label class="th-field">'+b+' 档请求数<input type="number" step="1" id="th-n-'+b+'" data-native="N_'+b+'" placeholder="留空沿用框架规则"></label>').join('');
+  const targetUI=window.TVVTargets({q,state,api,targetB:interfaceUI.targetB});
   const tokenizerRules=[
     [/glm|chatglm/,'glm / chatglm','zai-org/GLM-4.6'],
     [/deepseek|deep-seek/,'deepseek / deep-seek','deepseek-ai/DeepSeek-V3'],
@@ -124,10 +128,7 @@
   q('#th-tokenizer-rules').innerHTML=tokenizerRules.map(([,name,value])=>'<p>'+esc(name)+' → '+esc(value)+'</p>').join('')+'<p>按模型名包含的关键词顺序匹配，不区分大小写；均未匹配时为 zai-org/GLM-4.6。Claude 使用近似 Tokenizer。</p>';
   const defaultRules={
     'th-api-url':'无默认地址，请按服务商提供的基础地址填写。',
-    'th-model':'无内置默认模型，需填写或使用已配置的模型名。',
     'th-protocol':'当前 EvalScope 1.9.0 的性能压测与效果评测均使用 OpenAI 兼容接口（Anthropic 原生协议仅用于接口一致性）。',
-    'th-provider-name':'未配置时默认：unknown。',
-    'th-channel':'留空不指定；填写后请求时自动在 API 密钥后追加 -渠道号，仅填写时生效。',
     'th-judge-model':'未配置时默认：deepseek-v4-pro。',
     'th-judge-url':'未配置时默认：https://api.deepseek.com/v1。',
     'th-timeout':'默认不传 timeout，由框架及所用 SDK 决定；填写正整数秒数可覆盖单次请求超时。',
@@ -143,7 +144,6 @@
     'th-success':'内置默认：0，关闭成功率早停。',
     'th-warmup':'内置默认：8 次（4 组前缀 × 2 轮，受 200 万 token 预算裁剪），不计入测量；填 0 关闭预热。',
     'th-warmup-max-tokens':'内置默认：1（预热阶段只 prefill 建缓存不 decode 长输出）；填 0 关闭。',
-    'th-admission-model':'留空沿用请求模型名。使用接入点别名时可填写标准模型名，匹配腾讯上游分桶或核对本地实测模型。',
     'th-admission-ratio':'默认 60%，可填 0.6、60 或 60%。准入需请求全部成功且四项指标达标比均达到阈值。',
     'th-tokenizer':'默认按模型名匹配；未匹配时使用 zai-org/GLM-4.6。'
   };
@@ -279,6 +279,7 @@
   const displayDate=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—';
   const comparison=window.TVVComparisons({q,api,state,displayDate,renderStages,viewTask,renderHistory,showError,
     current:()=>currentTask,tasks:()=>tasks});
+  const assessment=window.TVVAssessment({q,api,state,displayDate,esc,viewTask,showError});
   const activeTask=()=>tasks.find(t=>['queued','running'].includes(t.status));
   function duration(seconds){const n=Math.max(0,Math.floor(seconds||0));return (n>=3600?Math.floor(n/3600)+' 小时 ':'')+(n>=60?Math.floor(n%3600/60)+' 分 ':'')+(n%60)+' 秒';}
   function taskProgressMarkup(task,compact=false){
@@ -347,13 +348,13 @@
     try{localStorage.setItem('tvv-test-form',JSON.stringify({mode:state.mode,datasets:state.datasets,all:state.all,fields:state.fields,connectionId:state.connectionId,interface:interfaceUI.snapshot()}));}catch{}
   }
   function renderConnections(){
-    let items=state.connections.map(c=>({value:c.id,label:c.name,sub:c.url+(c.has_api_key?' · 已保存密钥':'')}));
-    if(state.replay)items.unshift({value:'replay',label:state.replay.object.name+'（原任务配置）',sub:state.replay.object.url});
+    let items=state.connections.map(c=>({value:c.id,label:c.name+(c.is_official?' · 模型原厂':''),sub:c.url+(c.has_api_key?' · 已保存密钥':'')}));
+    if(state.replay)items.unshift({value:'replay',label:state.replay.object.name+(state.replay.object.is_official?' · 模型原厂':'')+'（原任务配置）',sub:state.replay.object.url});
     const emptyLabel=state.connections.length?'请选择测试对象':'暂无测试对象';
     items.unshift({value:'',label:emptyLabel,sub:''});
     const current=state.replay?'replay':state.connectionId;
     renderDropdown('th-test-object',items,current);
-    q('#th-object-rows').innerHTML=state.connections.length?state.connections.map(c=>'<tr><td>'+esc(c.name)+(c.has_api_key?'<small class="th-note"> · 已保存密钥</small>':'')+'</td><td>'+esc(c.url)+(c.anthropic_url?'<small class="th-default" style="display:block">Anthropic：'+esc(c.anthropic_url)+'</small>':'')+'</td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-edit-object="'+esc(c.id)+'">编辑</button><button type="button" class="th-task-action th-task-delete" data-delete-object="'+esc(c.id)+'">删除</button></div></td></tr>').join(''):'<tr><td colspan="3">暂无测试对象，填写上方信息后保存。</td></tr>';
+    q('#th-object-rows').innerHTML=state.connections.length?state.connections.map(c=>'<tr><td>'+esc(c.name)+(c.is_official?'<span class="tvv-official">模型原厂</span>':'')+(c.has_api_key?'<small class="th-note"> · 已保存密钥</small>':'')+'</td><td>'+esc(c.url)+(c.anthropic_url?'<small class="th-default" style="display:block">Anthropic：'+esc(c.anthropic_url)+'</small>':'')+'</td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-configure-object="'+esc(c.id)+'">去测试配置</button><button type="button" class="th-task-action" data-edit-object="'+esc(c.id)+'">编辑</button><button type="button" class="th-task-action th-task-delete" data-delete-object="'+esc(c.id)+'">删除</button></div></td></tr>').join(''):'<tr><td colspan="3">暂无测试对象，填写上方信息后保存。</td></tr>';
     q('#th-connection-heading').textContent=editingId?'编辑测试对象':'新增测试对象';
     buttonText(q('#th-save-connection'),returnToTest?'保存并返回测试配置':editingId?'保存修改':'保存测试对象');
     q('#th-cancel-edit').hidden=!editingId;
@@ -411,7 +412,7 @@
     const item=e.target.closest('.th-dropdown-item');
     if(item){e.preventDefault();const val=item.dataset.dropdownValue;const wrap=item.closest('.th-dropdown');const hidden=wrap.querySelector('input[type=hidden]')||q('#'+wrap.id.replace(/-wrap$/,''));
       if(!hidden||hidden.disabled||item.disabled)return;closeDropdowns(true);
-      if(wrap.id==='th-test-object-wrap'){if(val!=='replay'){state.replay=null;state.connectionId=val;}render();save();invalidateChecks();}
+      if(wrap.id==='th-test-object-wrap'){if(val!=='replay'){state.replay=null;state.connectionId=val;targetUI.a.restore({reset:true});targetUI.b.restore({reset:true});}render();save();invalidateChecks();}
       else{setDropdown(hidden.id,val);hidden.dispatchEvent(new Event('change',{bubbles:true}));}
       return;}
   });
@@ -434,6 +435,7 @@
     qa('[data-stage-panel]').forEach(p=>p.hidden=Number(p.dataset.stagePanel)!==state.stage);
     qa('.th-stages button').forEach(b=>{const s=Number(b.dataset.stage);if(s===([4,7].includes(state.stage)?3:state.stage))b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     comparison.stageChanged();
+    assessment.stageChanged();
     q('#th-object-guidance').hidden=!!obj;
     q('#th-object-guidance').textContent=state.connections.length?'请选择测试对象。':'暂无测试对象，请先新增；也可先填写测试参数。';
     q('#th-current-object-detail').hidden=!obj;
@@ -460,25 +462,25 @@
     }
     if(!isInterface&&q('#th-protocol').value==='responses')setDropdown('th-protocol','');
     references.configure();
-    q('#th-perf-panel').hidden=!perf;q('#th-eval-panel').hidden=state.mode!=='eval';q('#th-provider-field').hidden=perf;
+    q('#th-perf-panel').hidden=!perf;q('#th-eval-panel').hidden=state.mode!=='eval';
     q('#interface-panel').hidden=!isInterface;q('#th-protocol-field').hidden=isInterface;
     qa('.th-readiness-group').forEach(el=>el.hidden=isInterface);
     q('#web-cleanup-confirm').hidden=true;
     q('#th-protocol').parentElement.querySelector('.th-default').textContent=defaultRules['th-protocol'];
-    q('#th-provider-name').parentElement.querySelector('.th-default').textContent=isInterface?'用于标记任务和报告；留空默认 unknown，不影响请求路由。':defaultRules['th-provider-name'];
     q('#web-start-note').textContent=isInterface?interfaceUI.startNoteText():'已就绪后可直接开始测试，无需再次准备。开始前复用有效检查并验证服务连通性；发现缺失项时由你选择准备，不会自动安装或下载。';
     renderConnections();renderDatasets();update();renderStages();
   }
-  async function loadObjects(){state.connections=await api('/objects');state.connectionsLoaded=true;if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';connectionSelection='';q('#web-connection-result').textContent='尚未检查';renderConnections();renderStages();update();}
+  async function loadObjects(){state.connections=await api('/objects');state.connectionsLoaded=true;if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';await targetUI.reload();connectionSelection='';q('#web-connection-result').textContent='尚未检查';renderConnections();renderStages();update();}
   function editConnection(id){
     const c=state.connections.find(c=>c.id===id);editingId=c?.id||'';
+    q('#th-is-official').checked=!!c?.is_official;
     q('#th-connection-name').value=c?.name||'';q('#th-api-url').value=c?.url||'';q('#th-anthropic-url').value=c?.anthropic_url||'';q('#web-api-key').value='';q('#web-clear-key').checked=false;
     q('#web-api-key').placeholder=c?.has_api_key?'已保存；留空保持原密钥':'可留空';renderConnections();
   }
   async function saveConnection(){
     const b=q('#th-save-connection');b.disabled=true;
     try{
-      const body={name:q('#th-connection-name').value.trim(),url:q('#th-api-url').value.trim(),anthropic_url:q('#th-anthropic-url').value.trim()};
+      const body={is_official:q('#th-is-official').checked,name:q('#th-connection-name').value.trim(),url:q('#th-api-url').value.trim(),anthropic_url:q('#th-anthropic-url').value.trim()};
       const key=q('#web-api-key').value;
       if(q('#web-clear-key').checked)body.api_key='';else if(key||!editingId)body.api_key=key;
       const obj=await api('/objects'+(editingId?'/'+editingId:''),editingId?'PATCH':'POST',body);
@@ -516,7 +518,9 @@
     });
     const search=(q('#web-history-search')?.value||'').trim().toLowerCase();
     const tabTasks=tasks.filter(t=>(t.spec.mode==='consistency'?'consistency':t.spec.mode==='perf'?'perf':'eval')===state.historyTab);
-    const filtered=search?tabTasks.filter(t=>[t.id,t.object?.name,t.target_b?.name,t.spec?.model,t.spec?.target_b?.model,t.spec?.options?.['provider-name'],t.spec?.options?.channel,t.spec?.target_b?.provider_name,t.spec?.target_b?.channel].filter(Boolean).join(' ').toLowerCase().includes(search)):tabTasks;
+    const filtered=search?tabTasks.filter(t=>[t.id,t.object?.name,t.target_b?.name,t.spec?.model,t.spec?.target_b?.model,
+      t.spec?.standard_model,t.spec?.target_b?.standard_model,t.spec?.options?.['provider-name'],t.spec?.options?.channel,
+      t.spec?.target_b?.provider_name,t.spec?.target_b?.channel].filter(Boolean).join(' ').toLowerCase().includes(search)):tabTasks;
     const countEl=q('#web-history-count');
     if(countEl)countEl.textContent=search?'显示 '+filtered.length+' / '+tabTasks.length+' 条':'共 '+tabTasks.length+' 条';
     const emptyMsg=search?'没有匹配的'+tabLabels[state.historyTab]+'任务。':'暂无'+tabLabels[state.historyTab]+'任务。';
@@ -573,7 +577,7 @@
           targetLine='<div class="th-task-pair"><span class="th-side-tag is-obj">对象</span><span>'+sideLabel(t.object.name,extraA,t.spec.options?.channel)+'</span></div>';
         }
         const taskCell='<div class="th-task-head"><strong class="th-task-model">'+esc(taskModelLabel(t))+'</strong><span class="th-task-id">#'+esc(t.id.slice(0,8))+'</span></div>'+targetLine;
-        return '<tr><td>'+taskCell+'</td><td><div class="th-dataset-tags" style="margin-top:0">'+dsTags+'</div></td><td>'+statusBadge+progress+'</td><td><small class="th-note">'+esc(displayDate(t.created))+(t.finished?'<br>'+esc(displayDate(t.finished)):'')+'</small></td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-view-task="'+t.id+'">查看</button><button type="button" class="th-task-action" data-replay-task="'+t.id+'">重放</button>'+continueBtn+retryFailedBtn+importBtn+pauseBtn+resumeBtn+stopBtn+deleteBtn+'</div></td></tr>';
+        return '<tr><td>'+taskCell+'</td><td><div class="th-dataset-tags" style="margin-top:0">'+dsTags+'</div></td><td>'+statusBadge+progress+'</td><td><small class="th-note">'+esc(displayDate(t.created))+(t.finished?'<br>'+esc(displayDate(t.finished)):'')+'</small></td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-view-task="'+t.id+'">查看结果</button><button type="button" class="th-task-action" data-replay-task="'+t.id+'">重放</button>'+continueBtn+retryFailedBtn+importBtn+pauseBtn+resumeBtn+stopBtn+deleteBtn+'</div></td></tr>';
       }).join(''):'<tr><td colspan="5">'+esc(emptyMsg)+'</td></tr>';
     comparison.history(filtered);
     if(focusedBatch)qa('[data-compare-task]').find(n=>n.dataset.compareTask===focusedBatch)?.focus({preventScroll:true});
@@ -589,10 +593,11 @@
     try{return await tasksRequest;}catch(error){tasksKnown=false;environmentButtons();throw error;}finally{tasksRequest=null;}
   }
   function taskBody(){
-    if(state.mode==='consistency')return {object_id:state.replay?.object.id||state.connectionId,model:q('#th-model').value.trim(),mode:state.mode,...interfaceUI.body()};
+    const target={object_id:state.replay?.object.id||state.connectionId,model:q('#th-model').value.trim(),standard_model:q('#th-standard-model').value.trim(),mode:state.mode};
+    if(state.mode==='consistency')return {...target,...interfaceUI.body()};
     const perfCmd=q('#th-perf-command').value||'bench';
     const evalFields=new Set(['th-judge-model','th-judge-url','th-sandbox','th-provider-name','th-channel','th-limit','th-repeats','th-batch','th-timeout']);
-    const perfCommon=new Set(['th-perf-command','th-channel','th-warmup','th-warmup-max-tokens','th-admission-model','th-admission-ratio','th-tokenizer']);
+    const perfCommon=new Set(['th-perf-command','th-provider-name','th-channel','th-warmup','th-warmup-max-tokens','th-admission-ratio','th-tokenizer']);
     const perfSingle=new Set(['th-bucket','th-number','th-parallel']);
     const perfAll=new Set(['th-buckets','th-ladder','th-cooldown','th-success',...buckets.map(b=>'th-n-'+b)]);
     const activeFields=state.mode==='eval'?evalFields:new Set([...perfCommon,...(perfCmd==='bench-all'?perfAll:perfSingle)]);
@@ -602,7 +607,8 @@
       const val=q('#'+id).value.trim();
       if(val)options[id.slice(3)]=val;
     }
-    const body={object_id:state.replay?.object.id||state.connectionId,model:q('#th-model').value.trim(),mode:state.mode,protocol:q('#th-protocol').value||'openai',datasets:state.mode==='eval'?state.datasets:[],all:state.mode==='eval'?state.all:false,options};
+    if(state.mode==='perf'&&target.standard_model)options['admission-model']=target.standard_model;
+    const body={...target,protocol:q('#th-protocol').value||'openai',datasets:state.mode==='eval'?state.datasets:[],all:state.mode==='eval'?state.all:false,options};
     Object.assign(body,references.selection());
     if(state.mode==='eval'&&q('#web-judge-key').value)body.judge_api_key=q('#web-judge-key').value;
     return body;
@@ -623,7 +629,7 @@
       if(['custom','measured'].includes(body.baseline)&&!body.baseline_model)throw new Error('请选择参考模型');
       if(body.baseline==='perf_measured'&&!body.baseline_model)throw new Error('请选择本地实测参考对象');
       if(body.baseline==='missing'||body.baseline==='')throw new Error('请选择有效的参考基线');
-      if(!body.object_id||!body.model)throw new Error('请选择测试对象并填写模型名称');
+      targetUI.validate(body);
       buttonBusy(b,true,'正在检查就绪状态…');
       const ready=body.mode==='consistency'?{environment:true,data:true}:await api('/environment/readiness','POST',environmentBody());
       if(!ready.environment||!ready.data){
@@ -665,7 +671,9 @@
         if(!confirm(err.message+'\n继续测试并允许混合来源？'))return;
         body.options['allow-mixed']='1'; task=await submit();
       }
-      state.replay=null;if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';q('#web-judge-key').value='';judgeSelection='';q('#web-judge-connection-result').textContent='尚未检查';await viewTask(task.id);await loadTasks();save();feedback('测试任务已创建，可查看运行状态');
+      state.replay=null;
+      targetUI.reload().catch(showError);
+      if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';q('#web-judge-key').value='';judgeSelection='';q('#web-judge-connection-result').textContent='尚未检查';await viewTask(task.id);await loadTasks();save();feedback('测试任务已创建，可查看运行状态');
     }finally{starting=false;buttonBusy(b,false);environmentButtons();loadTasks().catch(showError);}
   }
   function environmentBody(){
@@ -883,7 +891,10 @@
   async function replayTask(id){
     const task=await api('/tasks/'+id);state.replay=task;state.mode=task.spec.mode;state.datasets=task.spec.datasets;state.all=task.spec.all;state.connectionId=task.spec.object_id;
     for(const field of fields)q('#'+field).value=field==='th-model'?task.spec.model:field==='th-protocol'?(task.spec.protocol||''):task.spec.options[field.slice(3)]||'';
+    q('#th-standard-model').value=task.spec.standard_model||task.spec.options['admission-model']||task.spec.options['archive-standard-model']||(task.spec.options.operation==='compare'&&task.spec.options['sync-archive-standard-model'])||'';
     if(task.spec.mode==='consistency')interfaceUI.replay(task);
+    targetUI.a.restore();
+    targetUI.b.restore();
     q('#th-perf-command').value=task.spec.options['perf-command']||'bench';q('#web-judge-key').value='';state.stage=2;syncAllDropdowns();render();
     q('#web-judge-key').placeholder='留空沿用原任务裁判密钥';
     invalidateChecks();feedback('原任务配置已带入，点击“开始测试”重新运行');
@@ -891,6 +902,7 @@
   function renderTask(){
     const t=currentTask;if(!t)return;
     comparison.report(t);
+    assessment.task(t);
     const modeLabel=t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测';
     q('#web-task-title').textContent=taskModelLabel(t)+' · '+taskTargetSummary(t)+' · '+modeLabel;
     q('#web-task-meta').textContent='#'+t.id.slice(0,8)+' · '+(t.target_b?'A '+t.object.name+' / B '+t.target_b.name:'对象 '+t.object.name)+' · 创建于 '+displayDate(t.created)+(t.finished?' · 结束于 '+displayDate(t.finished):'');
@@ -915,7 +927,7 @@
     if(t.eval_results.length){
       const blRow=id=>t.baseline_rows?.find(b=>b.dataset_id===id);
       const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
-      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">数据集结果</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">新窗口预览报告</a><a class="th-link-button" href="'+reportUrl+'?download=1" download>导出 HTML 报告</a></div></div><div class="th-table-wrap"><table style="table-layout:auto"><thead><tr><th>数据集</th><th style="text-align:center">得分</th><th style="text-align:center">基线范围</th><th style="text-align:center">样本</th><th style="text-align:center">跳过</th><th style="text-align:center">状态</th></tr></thead><tbody>'+t.eval_results.map(r=>{
+      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">数据集结果</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">新窗口预览报告</a></div></div><div class="th-table-wrap"><table style="table-layout:auto"><thead><tr><th>数据集</th><th style="text-align:center">得分</th><th style="text-align:center">基线范围</th><th style="text-align:center">样本</th><th style="text-align:center">跳过</th><th style="text-align:center">状态</th></tr></thead><tbody>'+t.eval_results.map(r=>{
         const dName=(datasets.find(d=>d.id===r.dataset)||{}).name||r.dataset;
         const b=blRow(r.dataset);
         let rawScore=r.score!=null?Number(r.score):null;
@@ -927,7 +939,7 @@
           const vals=Object.values(b.scores);
           const mn=Math.min(...vals),mx=Math.max(...vals);
           if(sc!=null){
-            const modelKey=(t.spec.model||'').toLowerCase().trim();
+            const modelKey=(t.spec.standard_model||t.spec.model||'').toLowerCase().trim();
             const exact=Object.keys(b.scores).find(k=>k.toLowerCase().trim()===modelKey);
             if(exact){
               const gap=sc-b.scores[exact];
@@ -951,7 +963,7 @@
       const xlsxArt=(t.artifacts||[]).find(a=>a.path.includes('/_group_')&&a.path.endsWith('.xlsx'))||(t.artifacts||[]).find(a=>a.path.endsWith('.xlsx'));
       const xlsxUrl=xlsxArt?'/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+xlsxArt.path.split('/').map(encodeURIComponent).join('/'):'';
       const livePill=isLive?'<span class="th-task-badge" data-status="running" style="margin-left:8px">实时更新中 · 已完成 '+t.perf_results.length+' 个阶段</span>':'';
-      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>性能结果</span>'+livePill+'</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">'+(isLive?'预览当前阶段报告':'新窗口预览报告')+'</a><a class="th-link-button" href="'+reportUrl+'?download=1" download>导出 HTML 报告</a>'+(xlsxUrl?'<a class="th-link-button" href="'+xlsxUrl+'" download>原始 Excel</a>':'')+'</div></div>';
+      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>性能结果</span>'+livePill+'</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">'+(isLive?'预览当前阶段报告':'新窗口预览报告')+'</a>'+(xlsxUrl?'<a class="th-link-button" href="'+xlsxUrl+'" download>原始 Excel</a>':'')+'</div></div>';
       if(xlsxUrl||t.artifacts?.some(a=>a.path.endsWith('.html')))results+='<p class="th-note">原始 Excel 和压测附件沿用框架当时的准入表，结论可能与当前 Web 参考不同。</p>';
       const fmtCell=(v,u,dec=2)=>v===undefined||v===null||(typeof v==='number'&&v<0)?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(dec))+(u?' '+u:''):String(v);
       const overviewRows=t.perf_results.map((r,i)=>{
@@ -1050,7 +1062,7 @@
         });
         results+='</div></div>';
       });
-      results+='<p class="th-note" style="margin-top:12px">'+(isLive?'压测进行中：每完成一个档位/并发阶段会自动追加到上方总表与详情卡片，无需等待全部结束。':'完整结论和并发梯度可点击上方「导出 HTML 报告」或在「报告与日志」查看。')+'</p>';
+      results+='<p class="th-note" style="margin-top:12px">'+(isLive?'压测进行中：每完成一个档位/并发阶段会自动追加到上方总表与详情卡片，无需等待全部结束。':'完整结论和并发梯度可点击上方「导出本任务」或在「报告与日志」查看。')+'</p>';
       if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果导入本地实测基线</button></div>';
     }
     else if(t.spec.mode!=='consistency') results='<h3>测试结果</h3><p class="th-note">'+(['queued','running'].includes(t.status)?(t.spec.mode==='perf'?'当前阶段压测进行中，首个阶段完成后将立即在此展示结果，后续每完成一个阶段自动追加。':'任务尚未结束，结果生成后自动显示。'):'尚无结果摘要，请查看运行日志。')+'</p>';
@@ -1078,7 +1090,14 @@
     const resultsKey=t.id+':'+results;
     if(!keepSameFrame&&resultsKey!==lastResultsMarkup){q('#web-task-results').innerHTML=results;lastResultsMarkup=resultsKey;}
     const protocols=t.spec.mode==='consistency'?(t.spec.protocols||[t.spec.protocol]):[t.spec.protocol];
-    const view={测试对象:t.object.name,接口基础地址:t.object.url+(t.object.anthropic_url?'（Anthropic：'+t.object.anthropic_url+'）':''),最终请求地址:t.resolved_url||protocols.map(p=>requestAddress(t.object,p)).join('；'),模型名称:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),测试类型:t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测'};
+    const view={测试对象:t.object.name,接口基础地址:t.object.url+(t.object.anthropic_url?'（Anthropic：'+t.object.anthropic_url+'）':''),
+      请求模型:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),
+      测试类型:t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测'};
+    if(t.spec.mode==='consistency')view.请求地址='见各步骤的请求 URL';
+    else if(t.resolved_url)view.最终请求地址=t.resolved_url;
+    else view['请求地址（按配置推算）']=protocols.map(p=>requestAddress(t.object,p)).join('、');
+    if(t.spec.standard_model)view.标准模型=t.spec.standard_model;
+    if(t.spec.target_b?.standard_model)view['平台 B · 标准模型']=t.spec.target_b.standard_model;
     if(t.baseline_label)view.参考基线=t.baseline_label;
     if(t.provenance?.evalscope)view.EvalScope=t.provenance.evalscope;
     if(t.provenance?.rules)view.判定规则=t.provenance.rules;
@@ -1086,7 +1105,10 @@
     if(t.target_b){view['平台 B · 测试对象']=t.target_b.name;view['平台 B · 接口地址']=t.target_b.url+(t.target_b.anthropic_url?'（Anthropic：'+t.target_b.anthropic_url+'）':'');view['平台 B · 模型名称']=t.spec.target_b.model;view['平台 B · 供应商名称']=t.spec.target_b.provider_name;if(t.spec.target_b.channel)view['平台 B · 指定渠道']=t.spec.target_b.channel;}
     if(t.spec.mode==='eval')view.数据集=t.spec.datasets.map(id=>datasets.find(d=>d.id===id)?.name||id).join('、');
     const labels={'perf-command':'执行方式',bucket:'输入长度',number:'请求数',parallel:'并发数',buckets:'输入长度列表',ladder:'并发梯度',cooldown:'档间冷却（秒）',success:'成功率早停阈值（%）',warmup:'预热请求数','warmup-max-tokens':'预热 max_tokens','admission-model':'准入判定模型','admission-ratio':'分桶准入比例',tokenizer:'Tokenizer',limit:'每数据集题数上限',repeats:'重复次数',batch:'同时评测题数','provider-name':'供应商名称',channel:'指定渠道',timeout:'单请求超时（秒）','judge-model':'裁判模型','judge-url':'裁判基础地址',sandbox:'Sandbox 配置',operation:'接口测试操作',profile:'厂商测试套件',reference:'参考基准','output-tokens':'输出 Token 上限','archive-id':'写入目标存档 ID','archive-name':'新建存档名称','archive-tag':'存档标签','archive-notes':'存档备注','skip-existing':'跳过已有有效存档','sync-archive-id':'同步写入存档 ID','sync-archive-name':'同步新建存档名称','sync-archive-tag':'同步存档标签'};
-    for(const [key,value] of Object.entries(t.spec.options))view[labels[key]||(key.startsWith('n-')?key.slice(2)+' 档请求数':key)]=value;
+    for(const [key,value] of Object.entries(t.spec.options)){
+      if(key==='channel'&&!value || key==='admission-model'&&value===t.spec.standard_model)continue;
+      view[labels[key]||(key.startsWith('n-')?key.slice(2)+' 档请求数':key)]=value;
+    }
     q('#web-task-config').innerHTML='<h3>当次配置</h3><dl class="th-fields th-space">'+Object.entries(view).map(([label,value])=>'<div><dt class="th-small">'+esc(label)+'</dt><dd style="margin:5px 0 0">'+esc(value)+'</dd></div>').join('')+'</dl><p class="th-note">未填写的参数沿用框架默认值。此处记录运行时的配置，之后修改测试对象不会更改历史记录。</p><p class="th-note">框架版本：'+esc(t.framework_commit)+'</p>';
     q('#web-artifacts').innerHTML=t.artifacts.length?t.artifacts.map(a=>{const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');return '<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="'+u+'">'+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB'+(a.path.endsWith('.html')?' · <a href="'+u+'?download=1" download>下载 HTML</a>':'')+'</p>';}).join(''):'<p class="th-note">报告尚未生成。</p>';
     if(t.spec.mode==='perf'&&t.artifacts.length)q('#web-artifacts').insertAdjacentHTML('afterbegin','<p class="th-note">压测附件保留生成时的框架准入表。当前 Web 参考为「'+esc(t.baseline_label||'历史基线未知')+'」，详见测试结果。</p>');
@@ -1125,6 +1147,12 @@
       if(b.id==='web-back-to-top'){window.scrollTo({top:0,behavior:'smooth'});return;}
       if(b.id==='th-save-connection'){await withButton(b,'保存中…',saveConnection);return;}
       if(b.id==='th-new-object'){returnToTest=true;editConnection('');state.stage=1;render();return;}
+      if(b.dataset.configureObject){
+        state.replay=null;state.connectionId=b.dataset.configureObject;state.stage=2;
+        targetUI.a.restore({reset:true});targetUI.b.restore({reset:true});
+        if(state.mode==='consistency'&&interfaceUI.operation()==='offline_compare')q('[data-interface-op="direct"]').click();
+        render();save();invalidateChecks();return;
+      }
       if(b.dataset.editObject){returnToTest=false;editConnection(b.dataset.editObject);q('#th-connection-name').focus();return;}
       if(b.id==='th-cancel-edit'){editConnection('');return;}
       if(b.dataset.deleteObject){pendingDeleteId=b.dataset.deleteObject;q('#th-delete-object-text').textContent='确定删除该测试对象？已有历史任务会保留。';q('#th-delete-object-confirm').hidden=false;return;}
@@ -1158,7 +1186,8 @@
       if(b.dataset.viewTask||b.id==='web-arc-transfer'){
         const transfer=b.id==='web-arc-transfer';
         const id=transfer?q('#web-arc-task').value:b.dataset.viewTask;
-        if(transfer){q('#web-arc-history').close();state.taskTab='results';}
+        if(transfer)q('#web-arc-history').close();
+        state.taskTab='results';
         await withButton(b,'加载中…',async()=>{
           await viewTask(id);
           if(transfer&&state.taskId===id&&currentTask?.id===id)interfaceUI.openTaskSave(currentTask);
@@ -1203,6 +1232,7 @@
     try{
       const saved=JSON.parse(localStorage.getItem('tvv-test-form')||'null');
       if(saved){state.mode=['consistency','eval','perf'].includes(saved.mode)?saved.mode:'consistency';state.datasets=Array.isArray(saved.datasets)?saved.datasets:[];state.all=!!saved.all;state.connectionId=saved.connectionId||'';for(const id of fields)if(typeof saved.fields?.[id]==='string')q('#'+id).value=saved.fields[id];}
+      if(saved?.mode==='perf'&&!q('#th-standard-model').value)q('#th-standard-model').value=saved.fields?.['th-admission-model']||'';
       syncAllDropdowns();
       render();
       const meta=await api('/meta');

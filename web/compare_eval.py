@@ -171,7 +171,7 @@ def catalog(store, tasks):
         if not count and measured:
             data = _stored(tid, measured)['_data']
             count = sum(r['score'] is not None for r in data['scores'])
-        item = dict(id=tid, task_id=tid, model=spec['model'].strip(), provider=provider,
+        item = dict(id=tid, task_id=tid, model=(spec.get('standard_model') or spec['model']).strip(), provider=provider,
                     channel=opts.get('channel', ''), created=task['created'], kind=_kind(measured),
                     summary=f'{count} 个数据集', _data=data)
         if not count:

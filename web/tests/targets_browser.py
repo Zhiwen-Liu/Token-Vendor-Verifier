@@ -1,0 +1,84 @@
+"""Exercise live-target forms against a local test client, with all model calls intercepted."""
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from web.tests.test_versioned_baselines import console
+
+
+def test_model_picker_across_objects_channels_and_modes(console):
+    client, store, vendor = console
+    official = client.post('/api/objects', json={
+        'name': '直连', 'url': 'https://official.invalid/v1', 'is_official': True,
+    }).json()['id']
+    client.patch('/api/objects/' + vendor, json={
+        'name': '测试网关', 'url': 'https://gateway.invalid/v1', 'api_key': 'fixture',
+    })
+    first = client.post('/api/tasks', json={
+        'mode': 'eval', 'model': 'alias', 'object_id': vendor, 'standard_model': 'glm-5.4',
+        'options': {'channel': '12', 'provider-name': '供应商 A'}, 'datasets': ['arxivmath'],
+    })
+    assert first.status_code == 201, first.text
+    store.execute("UPDATE tasks SET status='succeeded'")
+    errors, fetched = [], []
+
+    def intercept(route):
+        req = route.request
+        url = urlsplit(req.url)
+        if url.netloc != 'testserver':
+            errors.append(url.netloc)
+            return route.abort()
+        if req.method == 'POST' and url.path.endswith('/models'):
+            fetched.append((url.path, req.post_data_json))
+            return route.fulfill(json={'models': ['other-id', 'zhipu/GLM-5.4-thinking']})
+        if req.method != 'GET' and url.path not in ('/api/interface/plan', '/api/perf-baselines/coverage'):
+            errors.append((req.method, url.path))
+            return route.abort()
+        res = client.request(req.method, url.path, params=url.query, json=req.post_data_json)
+        route.fulfill(status=res.status_code, body=res.content, content_type=res.headers['content-type'])
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
+        page = browser.new_page(service_workers='block')
+        page.set_default_timeout(5000)
+        page.route('**/*', intercept)
+        page.on('pageerror', lambda exc: errors.append(str(exc)))
+        page.goto('http://testserver/')
+        assert errors == []
+        page.click('[data-stage="1"]')
+        expect(page.locator('#th-object-rows')).to_contain_text('模型原厂')
+        page.click('[data-configure-object="' + vendor + '"]')
+        expect(page.locator('#th-provider-name')).to_have_value('测试网关')
+        page.fill('#th-channel', '12')
+        expect(page.locator('#th-provider-name')).to_have_value('供应商 A')
+        page.click('#request-a .tvv-recent button')
+        expect(page.locator('#th-model')).to_have_value('alias')
+        expect(page.locator('#th-standard-model')).to_have_value('glm-5.4')
+        assert not fetched
+        page.click('#request-a .tvv-discover')
+        expect(page.locator('#choices-a')).to_be_visible()
+        expect(page.locator('#th-model')).to_have_value('alias')
+        assert fetched == [(f'/api/objects/{vendor}/models', {'channel': '12'})]
+        page.fill('#choices-a input', 'other')
+        page.click('#choices-a .tvv-choice-rows button')
+        expect(page.locator('#th-standard-model')).to_have_value('')
+        page.fill('#th-standard-model', '独立映射')
+        page.click('[data-interface-op="direct"]')
+        page.click('#interface-target-b-btn')
+        page.click(f'#interface-target-b-menu [data-dropdown-value="{official}"]')
+        expect(page.locator('#interface-provider-b')).to_have_value('直连')
+        expect(page.locator('#interface-target-b-card #interface-sync-b-tag')).to_have_value('official')
+        page.fill('#interface-model-b', 'zhipu/GLM-5.4-thinking')
+        expect(page.locator('#interface-standard-b')).to_have_value('glm-5.4')
+        for mode in ('eval', 'perf', 'consistency'):
+            page.click(f'[data-mode="{mode}"]')
+            expect(page.locator('#th-standard-model')).to_have_value('独立映射')
+            expect(page.locator('#th-provider-name')).to_be_visible()
+        page.fill('#th-channel', '')
+        expect(page.locator('#th-model')).to_have_value('')
+        expect(page.locator('#th-provider-name')).to_have_value('测试网关')
+        expect(page.locator('#request-a .tvv-recent')).to_be_hidden()
+        page.set_viewport_size(dict(width=390, height=850))
+        assert page.locator('#th-target-panel').evaluate('e => e.scrollWidth <= e.clientWidth + 1')
+        assert errors == []
+        browser.close()

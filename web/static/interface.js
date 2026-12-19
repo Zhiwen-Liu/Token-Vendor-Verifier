@@ -2,7 +2,7 @@
 window.TVVInterface = function({
   root, api, esc, legacyProtocol, objects, objectsReady, replayTargetB, replay,
   changed, showError, withButton, renderDropdown, setDropdown,
-  feedback, displayDate, tasks: getTasks, currentTask: getCurrentTask, navigateToStage, onTaskCreated, selectLiveTarget,
+  feedback, displayDate, tasks: getTasks, currentTask: getCurrentTask, navigateToStage, onTaskCreated, selectLiveTarget, onTargetBChanged,
 }) {
   const q = s => root.querySelector(s);
   const qa = s => [...root.querySelectorAll(s)];
@@ -117,6 +117,7 @@ window.TVVInterface = function({
     return {
       object_id: targetId,
       model: q('#interface-model-b').value.trim(),
+      standard_model: q('#interface-standard-b').value.trim(),
       provider_name: q('#interface-provider-b').value.trim(),
       ...(ch ? {channel: ch} : {}),
     };
@@ -128,7 +129,7 @@ window.TVVInterface = function({
 
   function addArchiveIdentity(opts, prefix, field) {
     const kind = q('#' + field + '-tag').value;
-    const model = q('#' + field + '-standard-model').value.trim();
+    const model = q(op === 'direct' ? '#interface-standard-b' : '#th-standard-model').value.trim();
     if (kind) {
       opts[prefix + '-source-kind'] = kind;
       opts[prefix + '-tag'] = legacyArchiveTag(kind);
@@ -187,7 +188,6 @@ window.TVVInterface = function({
       sync_b_target: syncArchiveVal,
       sync_b_name: q('#interface-sync-b-name')?.value || '',
       sync_b_tag: q('#interface-sync-b-tag').value,
-      sync_b_standard_model: q('#interface-sync-b-standard-model').value,
     };
   }
 
@@ -335,13 +335,12 @@ window.TVVInterface = function({
     const isNewRec = recordArchiveVal === '__new__';
     q('#interface-record-name-field').hidden = !isNewRec;
     q('#interface-record-tag-field').hidden = !isNewRec;
-    q('#interface-record-standard-model-field').hidden = !isNewRec;
     q('#interface-record-notes-field').hidden = !isNewRec;
     q('#interface-record-skip-wrap').hidden = isNewRec;
     const recArc = isNewRec ? null : findArchive(recordArchiveVal);
     q('#interface-record-archive-note').textContent = recArc
       ? '目标存档已有 ' + recArc.valid_count + '/' + recArc.total_catalog + ' 项有效记录。可在下方用例列表调整实测范围。'
-      : '请填写存档名称并选择来源。留空标准模型时，存档按实际请求模型归组。';
+      : '请填写存档名称并选择来源，存档按本次测试的标准模型归组。';
 
     const fromPlan = recArc && planOrigin?.id === recArc.id && op === 'record';
     q('#interface-plan-source').hidden = !fromPlan;
@@ -357,17 +356,16 @@ window.TVVInterface = function({
     q('#interface-sync-mode-field').hidden = isNewSync;
     q('#interface-sync-b-name-field').hidden = !isNewSync;
     q('#interface-sync-b-tag-field').hidden = !isNewSync;
-    q('#interface-sync-b-standard-model-field').hidden = !isNewSync;
   }
 
   function syncTargets() {
     const pinned = replayTargetB(), rows = pinned ? [pinned] : objects();
     if (pinned) targetId = pinned.id;
     else if (objectsReady() && !rows.some(o => o.id === targetId)) targetId = '';
-    const key = JSON.stringify([pinned?.id, rows.map(o => [o.id, o.name, o.url, o.has_api_key])]);
+    const key = JSON.stringify([pinned?.id, rows.map(o => [o.id, o.name, o.url, o.has_api_key, o.is_official])]);
     if (key !== targetKey) {
       targetKey = key;
-      renderDropdown('interface-target-b', [{value: '', label: rows.length ? '请选择测试对象' : '暂无测试对象'}, ...rows.map(o => ({value: o.id, label: o.name + (pinned ? '（原任务配置）' : ''), sub: o.url + (o.has_api_key ? ' · 已保存密钥' : '')}))], targetId);
+      renderDropdown('interface-target-b', [{value: '', label: rows.length ? '请选择测试对象' : '暂无测试对象'}, ...rows.map(o => ({value: o.id, label: o.name + (o.is_official ? ' · 模型原厂' : '') + (pinned ? '（原任务配置）' : ''), sub: o.url + (o.has_api_key ? ' · 已保存密钥' : '')}))], targetId);
     }
     q('#interface-target-b').disabled = !!pinned;
     setDropdown('interface-target-b', targetId);
@@ -389,7 +387,21 @@ window.TVVInterface = function({
     q('#interface-target-a-card').hidden = op === 'offline_compare';
     q('#interface-target-b-card').hidden = op !== 'direct';
     q('#interface-record-target-card').hidden = op !== 'record';
-    q('#interface-sync-b-box').hidden = !['compare','direct'].includes(op);
+    const syncBox = q('#interface-sync-b-box');
+    syncBox.hidden = !['compare','direct'].includes(op);
+    const liveCard = q(op === 'direct' ? '#interface-target-b-card' : '#interface-target-a-card');
+    if (syncBox.parentElement !== liveCard) liveCard.append(syncBox);
+    if (objectsReady() && !replay() && op !== 'offline_compare') {
+      const field = q(op === 'record' ? '#interface-record-tag' : '#interface-sync-b-tag');
+      const id = op === 'direct' ? targetId : q('#th-test-object').value;
+      const current = objects().find(o => o.id === id);
+      const origin = current ? (current.is_official ? 'official' : 'vendor') : '';
+      const key = JSON.stringify([id, origin]);
+      if (field.dataset.object !== key) {
+        if (field.dataset.object || !field.value) field.value = origin;
+        field.dataset.object = key;
+      }
+    }
     q('#interface-replay-ref').hidden = !replay() || op !== 'compare' || replayReference?.id !== archiveAVal;
     q('#th-connection-check-row').hidden = op === 'offline_compare';
 
@@ -745,6 +757,7 @@ window.TVVInterface = function({
     q('#th-channel').value = saved.options?.channel || '';
     targetId = saved.target_b?.object_id || '';
     q('#interface-model-b').value = saved.target_b?.model || '';
+    q('#interface-standard-b').value = saved.target_b?.standard_model || (savedOp === 'direct' && saved.options?.['sync-archive-standard-model']) || '';
     q('#interface-provider-b').value = saved.target_b?.provider_name || '';
     q('#interface-channel-b').value = saved.target_b?.channel || '';
     if (saved.options?.reference) archiveAVal = saved.options.reference.replace(/^archive:/,'');
@@ -755,7 +768,6 @@ window.TVVInterface = function({
     q('#interface-record-skip').checked = true;
     if (saved.options?.['archive-name']) q('#interface-record-name').value = saved.options['archive-name'];
     q('#interface-record-tag').value = saved.options?.['archive-source-kind'] || '';
-    q('#interface-record-standard-model').value = saved.options?.['archive-standard-model'] || '';
     q('#interface-record-notes').value = saved.options?.['archive-notes'] || '';
     if (saved.options?.['skip-existing'] !== undefined) q('#interface-record-skip').checked = saved.options['skip-existing'] !== '0';
     q('#interface-latest').checked = false;
@@ -765,7 +777,6 @@ window.TVVInterface = function({
     syncArchiveVal = saved.sync_b_target || saved.options?.['sync-archive-id'] || '__new__';
     q('#interface-sync-b-name').value = saved.sync_b_name ?? saved.options?.['sync-archive-name'] ?? '';
     q('#interface-sync-b-tag').value = saved.sync_b_tag ?? saved.options?.['sync-archive-source-kind'] ?? '';
-    q('#interface-sync-b-standard-model').value = saved.sync_b_standard_model ?? saved.options?.['sync-archive-standard-model'] ?? '';
     ids = Array.isArray(saved.case_ids) ? saved.case_ids.map(id => id.includes('__') ? id : (saved.protocol || legacyProtocol() || 'openai') + '__' + id) : [];
     lastCatalogKey = ''; dropdownSig = ''; previewKey = '';
     update();
@@ -815,6 +826,7 @@ window.TVVInterface = function({
       selectLiveTarget({
         object_id: arc.mixed ? '' : arc.object_id || '',
         model: arc.model || '',
+        standard_model: arc.standard_model || '',
         provider_name: arc.provider_name || '',
         channel: arc.channel || '',
       });
@@ -887,13 +899,17 @@ window.TVVInterface = function({
   for (const panel of [q('#interface-panel'), q('#interface-target-b-card'), q('#interface-archive-a-card'), q('#interface-archive-b-card'), q('#interface-record-target-card'), q('#interface-sync-b-box')]) {
     if (!panel) continue;
     panel.addEventListener('change', e => {
+      if (panel.id === 'interface-target-b-card' && e.target.closest('#interface-sync-b-box')) return;
       const id = e.target.id;
       if (id === 'interface-filter-protocol') { expandedProtocols.clear(); renderCases(); return; }
       if (e.target.dataset.interfaceCase) {
         const cid = e.target.dataset.interfaceCase;
         ids = e.target.checked ? [...new Set([...ids, cid])] : ids.filter(v => v !== cid);
       }
-      if (id === 'interface-target-b') targetId = e.target.value;
+      if (id === 'interface-target-b') {
+        targetId = e.target.value;
+        onTargetBChanged();
+      }
       if (id === 'interface-archive-a') { archiveAVal = e.target.value; q('#interface-latest').checked = false; lastCatalogKey = ''; }
       if (id === 'interface-archive-b') { archiveBVal = e.target.value; lastCatalogKey = ''; }
       if (id === 'interface-record-archive') { planOrigin = null; recordArchiveVal = e.target.value; lastCatalogKey = ''; }
@@ -903,7 +919,8 @@ window.TVVInterface = function({
       changed();
     });
     panel.addEventListener('input', e => {
-      if (['interface-model-b', 'interface-provider-b', 'interface-channel-b', 'interface-timeout', 'interface-record-name', 'interface-record-notes', 'interface-sync-b-name', 'interface-record-standard-model', 'interface-sync-b-standard-model'].includes(e.target.id)) changed();
+      if (panel.id === 'interface-target-b-card' && e.target.closest('#interface-sync-b-box')) return;
+      if (['interface-model-b', 'interface-provider-b', 'interface-channel-b', 'interface-timeout', 'interface-record-name', 'interface-record-notes', 'interface-sync-b-name', 'interface-standard-b'].includes(e.target.id)) changed();
     });
   }
   q('#interface-search').addEventListener('input', () => { expandedProtocols.clear(); renderCases(); });
@@ -1030,7 +1047,7 @@ window.TVVInterface = function({
           planOrigin = null;
           op = 'record'; recordArchiveVal = '__new__'; lastCatalogKey = ''; dropdownSig = ''; previewKey = '';
           ids = [];
-          for (const field of ['name', 'notes', 'tag', 'standard-model']) q('#interface-record-' + field).value = '';
+          for (const field of ['name', 'notes', 'tag']) q('#interface-record-' + field).value = '';
           q('#interface-record-skip').checked = true;
           const model = manager.selectedModel();
           const group = archives.filter(a => manager.key(a) === model.toLowerCase());
@@ -1190,13 +1207,14 @@ window.TVVInterface = function({
     // A/B are comparison roles. Only explicit metadata from this side can classify its source.
     const prefix = top === 'record' ? 'archive'
       : (top === 'direct' || top === 'compare') && side === 'b' ? 'sync-archive' : '';
-    const source = saved?.source_kind || (prefix && opts[prefix + '-source-kind']);
+    const source = saved?.source_kind || (prefix && opts[prefix + '-source-kind']) ||
+      (!isRef && object?.is_official != null ? (object.is_official ? 'official' : 'vendor') : '');
     return {
       provider: provider && provider !== 'unknown' ? provider : fallback || '平台 ' + side.toUpperCase(),
       model: saved?.model || (!isRef && live?.model) || '',
       channel: saved?.channel || (!isRef && (isTargetB ? live?.channel : opts.channel)) || '',
       sourceKind: !saved?.mixed && ['official', 'vendor'].includes(source) ? source : '',
-      standardModel: saved?.standard_model || (prefix && opts[prefix + '-standard-model']) || '',
+      standardModel: saved?.standard_model || (prefix && opts[prefix + '-standard-model']) || (!isRef && live?.standard_model) || '',
     };
   }
 
@@ -1534,7 +1552,6 @@ window.TVVInterface = function({
     const saveHost = '<div id="task-save-archive-host">' + renderTaskSavePanel(task) + '</div>';
     return '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">'
       + '<a class="th-link-button" href="' + url + '" target="_blank" rel="noopener">在新窗口查看完整报告</a>'
-      + '<a class="th-link-button" href="' + url + '?download=1" download>导出 HTML</a>'
       + saveBtn + '</div>' + saveHost
       + '<iframe id="interface-report-frame" data-task-id="' + esc(task.id) + '" title="接口一致性报告" src="' + url + '" style="width:100%;height:1000px;border:0;border-radius:12px;background:#f6f8fb"></iframe>';
   }

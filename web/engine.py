@@ -219,8 +219,8 @@ def normalize_spec(data):
             raise ValueError('分桶准入比例无效，请填写 (0,1] 小数或 (0,100]% 百分数（如 0.6 或 60%）')
     if 'admission-model' in options and any(ord(c) < 32 for c in options['admission-model']):
         raise ValueError('准入判定模型名包含无效字符')
-    if 'provider-name' in options and not re.fullmatch(r'[\w.-]+', options['provider-name']):
-        raise ValueError('供应商名称仅支持文字、数字、点、连字符和下划线')
+    if 'provider-name' in options and not re.fullmatch(r'[\w .-]{1,200}', options['provider-name']):
+        raise ValueError('供应商名称最多 200 字，仅支持文字、数字、空格、点、连字符和下划线')
     if 'judge-url' in options:
         options['judge-url'] = base_url(options['judge-url'])
     datasets, excluded = registry()

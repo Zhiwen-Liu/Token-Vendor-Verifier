@@ -128,7 +128,7 @@ def _custom(store, spec, model, choice):
 
 
 def select(store, spec, choice, model, load_perf, *, newest=False):
-    target = model.strip() or spec['options'].get('admission-model') or spec['model']
+    target = model.strip() or spec['options'].get('admission-model') or spec.get('standard_model') or spec['model']
     versions, default = store.updates[spec['mode']].catalog()
     # Recalculation explicitly asks for the newest release even after a default rollback.
     latest = next(iter(versions)) if newest else default
@@ -197,3 +197,43 @@ def admission(doc, item):
     return dict(model_key=doc.get('model_key') or doc['model'], band=band,
                 band_label=BANDS.get(band, ''), kv_pct=sla_eval.kv_design_pct(item.get('bucket')),
                 **{k: values[m] for k, m in zip(KEYS, METRICS)})
+
+
+def admission_metrics(stats, base, ratio_min):
+    """Score the four frozen SLA indicators identically in task views and exports."""
+    def _eval_high(name: str, measured: float | None, baseline: float, unit: str) -> dict:
+        if measured is None or baseline <= 0:
+            return {'name': name, 'measured': None, 'baseline': baseline, 'ratio': None, 'unit': unit, 'direction': 'high', 'pass': False}
+        ratio = measured / baseline
+        return {
+            'name': name,
+            'measured': round(measured, 2),
+            'baseline': baseline,
+            'ratio': round(ratio, 4),
+            'unit': unit,
+            'direction': 'high',
+            'pass': ratio + 1e-12 >= ratio_min,
+        }
+
+    def _eval_low(name: str, measured: float | None, baseline: float, unit: str) -> dict:
+        if measured is None:
+            return {'name': name, 'measured': None, 'baseline': baseline, 'ratio': None, 'unit': unit, 'direction': 'low', 'pass': False}
+        if measured <= 0:
+            return {'name': name, 'measured': round(measured, 4), 'baseline': baseline, 'ratio': 1.0, 'unit': unit, 'direction': 'low', 'pass': True}
+        ratio = baseline / measured
+        return {
+            'name': name,
+            'measured': round(measured, 4),
+            'baseline': baseline,
+            'ratio': round(ratio, 4),
+            'unit': unit,
+            'direction': 'low',
+            'pass': ratio + 1e-12 >= ratio_min,
+        }
+
+    return [
+        _eval_high('P50 Rate (t/s)', stats.get('rate_p50'), base['tps_p50'], 't/s'),
+        _eval_high('P5 Rate (t/s)', stats.get('rate_p5'), base['tps_p5'], 't/s'),
+        _eval_low('P50 TTFT (s)', stats.get('ttft_p50'), base['ttft_p50'], 's'),
+        _eval_low('P95 TTFT (s)', stats.get('ttft_p95'), base['ttft_p95'], 's'),
+    ]

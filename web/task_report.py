@@ -183,7 +183,7 @@ def render_eval_report(task: dict, eval_results: list[dict], baseline_rows: list
     spec = task.get('spec') or {}
     obj = task.get('object') or {}
     model = spec.get('model') or 'unknown'
-    model_key = model.lower().strip()
+    model_key = (spec.get('standard_model') or model).lower().strip()
     provider = (spec.get('options') or {}).get('provider-name') or obj.get('name') or ''
     tid_short = (task.get('id') or '')[:8]
 

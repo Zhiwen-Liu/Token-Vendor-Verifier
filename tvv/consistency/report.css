@@ -42,6 +42,11 @@
  .hero,.blocker-card,.case,.finding-row,.side-result{break-inside:avoid;page-break-inside:avoid;box-shadow:none!important}
  .tier-head{break-after:avoid;page-break-after:avoid}
  .blocker-list{grid-template-columns:1fr 1fr}
- .case-list{gap:12px}
+ .case-list,.case-body{display:block}
+ .case{break-inside:auto;page-break-inside:auto;overflow:visible;margin-bottom:14px}
+ .case-header{break-after:avoid}
+ .table-scroll{overflow:visible}
+ .table-scroll table{table-layout:fixed;width:100%;min-width:0}
+ .table-scroll td,.table-scroll th{overflow-wrap:anywhere}
  pre{max-height:none;overflow:visible}
 }

@@ -145,7 +145,10 @@ def _live_target(task, report, target):
         # the original source kind or a possible standard model override.
         if kind != 'vendor' or (archive_id and not isinstance(model, str)):
             raise ValueError('原报告未保存平台 B 的完整供应商归类，请选择已归类的供应商实测存档')
-    return {**target, 'standard_model': model or target.get('standard_model')}
+    live = task['spec'].get('target_b') or task['spec']
+    if (task.get('target_b') or task.get('object') or {}).get('is_official'):
+        raise ValueError('平台 B 是原厂 API，不能作为供应商实测参与对比')
+    return {**target, 'standard_model': model or live.get('standard_model') or target.get('standard_model')}
 
 
 def _report_item(store, task, refs):

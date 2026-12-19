@@ -158,7 +158,7 @@ def catalog(store, tasks):
             continue
         row = rows[0]
         result.append(dict(id='baseline:perf:' + baselines.digest(sorted(r['id'] for r in rows)),
-                           task_id='', provider=row['object_name'], model=row['model'], channel=row['channel'],
+                           task_id='', provider=row.get('provider_name') or row['object_name'], model=row['model'], channel=row['channel'],
                            created=row['created'] or row['updated'], kind=row['kind'],
                            summary=f'{len(stages)} 个场景 · 已存基线', _stages=stages))
     for item in result:

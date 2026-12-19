@@ -6,7 +6,7 @@ if [[ ! -x .venv-web/bin/python ]]; then
     choose_python
     "$runtime" -m venv .venv-web
 fi
-if ! .venv-web/bin/python -c 'import fastapi, uvicorn, cryptography, httpx' 2>/dev/null; then
+if ! .venv-web/bin/python -c 'import fastapi, uvicorn, cryptography, httpx, xlsxwriter' 2>/dev/null; then
     .venv-web/bin/python -m pip install -r web/requirements.txt
 fi
 if [[ ! -f "${TVV_WEB_DATA:-.tvv-web}/auth.json" ]]; then

@@ -107,8 +107,11 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     if (stages && !stages.length) throw new Error('请先勾选要导入的已完成阶段');
     if (t?.spec.mode === 'perf') return perfUI.importTask(t.id, stages);
     q('#reference-import-title').textContent = '导入本地实测基线';
-    q('#reference-kind').value = 'vendor_test';
-    q('#reference-name').value = [t?.spec.model, t?.object.name].filter(Boolean).join(' · ').slice(0, 200);
+    q('#reference-kind').value = t?.object.is_official ? 'official_test' : 'vendor_test';
+    const opts = t?.spec.options || {};
+    const provider = opts['provider-name'] && opts['provider-name'] !== 'unknown' ? opts['provider-name'] : t?.object.name;
+    q('#reference-name').value = [t?.spec.standard_model || t?.spec.model, provider, opts.channel && '渠道 ' + opts.channel]
+      .filter(Boolean).join(' · ').slice(0, 200);
     dialog.returnValue = '';
     dialog.onclose = async () => {
       if (dialog.returnValue !== 'save') return;

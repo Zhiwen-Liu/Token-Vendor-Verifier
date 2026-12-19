@@ -1,0 +1,49 @@
+.wire-case{margin:14px 0;padding:16px;border:1px solid #dbe3ef;border-radius:12px;overflow-wrap:anywhere}
+.wire-case h4{font-size:15px;color:#17233b;margin:0 0 5px}
+.wire-case .wire-meta,.wire-case .wire-reason{font-size:13px;margin:5px 0;color:#425674}
+.wire-case .wire-checks summary,.wire-evidence summary{cursor:pointer}
+.wire-case .wire-checks summary{font-size:13px;color:#2859d4}
+.wire-case .wire-checks .table-scroll{overflow:auto}
+.wire-case .wire-checks table{font-size:12px;border-collapse:collapse;width:100%;text-align:left}
+.wire-case .wire-checks th,.wire-case .wire-checks td{border-bottom:1px solid #dbe3ef;padding:6px;vertical-align:top}
+.wire-case .wire-checks th{background:#f4f7fb}
+.wire-case .wire-checks .difference{color:#963e00}
+.wire-case .wire-checks small,.wire-case .wire-checks .cell-status{display:block;color:#68768b}
+.wire-evidence{font-size:13px;line-height:1.55;margin:14px 0;color:#17233b;min-width:0;overflow-wrap:anywhere}
+.wire-evidence .wire-step{margin:8px 0;border:1px solid #d6e0f1;padding:12px;border-radius:10px;background:white}
+.wire-evidence .wire-step>summary{display:block;padding:0;list-style:none}
+.wire-evidence .wire-step>summary::-webkit-details-marker{display:none}
+.wire-evidence .wire-open{color:#2154bc;font-weight:600}
+.wire-evidence .wire-open:before{content:'▸ ';display:inline-block;width:16px}
+.wire-evidence .wire-step[open] .wire-open:before{content:'▾ '}
+.wire-evidence .wire-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:8px 0 0}
+.wire-evidence .wire-pair>:only-child{grid-column:1/-1}
+.wire-evidence .wire-card{display:block;border:1px solid #d9e3f4;border-radius:8px;padding:11px 13px;background:#f3f7ff}
+.wire-evidence .wire-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px;color:#234c98}
+.wire-evidence .wire-head span,.wire-evidence .wire-facts,.wire-evidence .wire-label{display:block;font-size:12px;font-weight:400;line-height:1.6;color:#52627d}
+.wire-evidence .wire-label{margin-top:7px}
+.wire-evidence .wire-card b{display:block;margin:2px 0 6px;color:#143b7e;font:600 15px/1.5 ui-monospace,monospace;white-space:pre-wrap}
+.wire-evidence .wire-issue .wire-card:last-child{background:#fff6ec;border-color:#efd4b9}
+.wire-evidence .wire-issue .wire-card:last-child b,.wire-evidence .wire-issue .wire-card:last-child strong{color:#963e00}
+.wire-evidence .wire-diff{display:block;font-weight:500;color:#813805;background:#fff9ef;padding:6px 10px;margin-top:5px;border-radius:6px}
+.wire-evidence .wire-raw{margin:10px 0}
+.wire-evidence .wire-raw summary{font-size:13px;font-weight:600;color:#2859bd}
+.wire-evidence .wire-code{min-width:0;margin:8px 0 0}
+.wire-evidence .wire-caption,.wire-evidence .wire-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600;color:#485974;padding:3px 0}
+.wire-evidence .wire-caption>span:first-child{margin-right:auto}
+.wire-evidence .wire-tabs{margin-top:12px}
+.wire-evidence button{padding:4px 9px;border:1px solid #cbd7ea;border-radius:6px;background:white;color:#2253b5;font-size:12px;cursor:pointer}
+.wire-evidence button:hover,.wire-evidence button[aria-pressed=true]{background:#eaf1ff;border-color:#86a3da}
+.wire-evidence pre{font:12px/1.6 ui-monospace,monospace;padding:12px;margin:3px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;background:#111b2d;color:#f1f6ff;border-radius:7px}
+@media screen{
+  .wire-evidence [data-wire-active="0"] [data-wire-panel="1"],.wire-evidence [data-wire-active="1"] [data-wire-panel="0"]{display:none}
+}
+@media screen and (max-width:700px){.wire-evidence .wire-pair{grid-template-columns:minmax(0,1fr)}}
+@media print{
+  .wire-case,.wire-evidence,.wire-evidence details,.wire-evidence .wire-code{break-inside:auto;page-break-inside:auto;overflow:visible}
+  .wire-evidence .wire-tabs,.wire-evidence button,.wire-evidence [role=status],.wire-evidence .wire-open:before{display:none}
+  .wire-evidence pre,.wire-case .wire-checks .table-scroll{max-height:none;overflow:visible;break-inside:auto}
+  .wire-evidence pre{font-size:9pt;color:#17233b;background:#fff;border:1px solid #d7dfec}
+  .wire-evidence .wire-caption,.wire-evidence .wire-head,.wire-case h4{break-after:avoid}
+  .wire-case .wire-checks table{table-layout:fixed;width:100%;min-width:0}
+}

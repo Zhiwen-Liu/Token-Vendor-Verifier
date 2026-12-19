@@ -13,6 +13,42 @@ import zlib
 import httpx
 
 PATHS = {'openai': '/chat/completions', 'anthropic': '/messages', 'responses': '/responses'}
+REQUEST_FIELDS = ('Content-Type', 'Accept', 'Anthropic-Version')
+RESPONSE_FIELDS = ('Content-Type', 'X-Request-ID', 'Request-ID', 'X-Trace-ID', 'Traceparent', 'Retry-After')
+
+
+def public_url(url):
+    """Keep only the route used by this attempt, never credentials or signed parameters."""
+    try:
+        parts = urlsplit(str(url or ''))
+        if parts.scheme not in ('http', 'https') or not parts.hostname:
+            return ''
+        host = parts.hostname
+        if ':' in host:
+            host = f'[{host}]'
+        if parts.port is not None:
+            host += f':{parts.port}'
+        return urlunsplit((parts.scheme, host, parts.path, '', ''))
+    except ValueError:
+        return ''
+
+
+def public_headers(headers, *, request=False):
+    """Apply the same allowlist on capture and when reading imported/legacy records."""
+    if not hasattr(headers, 'items'):
+        return {}
+    values = {str(k).lower(): v for k, v in headers.items()}
+    result = {}
+    for name in REQUEST_FIELDS if request else RESPONSE_FIELDS:
+        value = values.get(name.lower())
+        if not isinstance(value, str) or not value or len(value) > 512:
+            continue
+        if re.search(r'[\r\n]|(?:bearer|basic)\s+|(?:api[-_]key|authorization|cookie)\s*[:=]', value, re.I):
+            continue
+        result[name] = value
+    return result
+
+
 MARKER = '青山|café|東京'
 RESULTS = {'north': 'cobalt-4e61', 'south': 'maple-993b'}
 LONG_TOOL_NAME_128 = 'tool' + 'a' * 124
@@ -747,13 +783,17 @@ async def capture(url, key, protocol, body, timeout, transport=None, *, allow_an
 
     async def _send(target_url):
         started = time.monotonic()
-        result = dict(request=body, url=target_url, status=None, complete=False,
+        result = dict(request=body, url=public_url(target_url), status=None, complete=False,
+                      request_headers=public_headers(headers, request=True), response_headers={},
                       wire_complete=False, stream=False, raw='', observed=None, error='')
         raw = bytearray()
         try:
             async with asyncio.timeout(timeout):
                 async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False, transport=transport) as client:
-                    async with client.stream('POST', result['url'], headers=headers, json=body) as response:
+                    async with client.stream('POST', target_url, headers=headers, json=body) as response:
+                        result['url'] = public_url(response.request.url)
+                        result['request_headers'] = public_headers(response.request.headers, request=True)
+                        result['response_headers'] = public_headers(response.headers)
                         result['status'] = response.status_code
                         result['stream'] = response.headers.get('content-type', '').split(';')[0].strip().lower() == 'text/event-stream'
                         async for chunk in response.aiter_bytes():
@@ -771,7 +811,7 @@ async def capture(url, key, protocol, body, timeout, transport=None, *, allow_an
         except (TimeoutError, httpx.TimeoutException):
             result['error'] = '请求超过总超时，记录不完整'
         except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
-            result['error'] = str(exc) or type(exc).__name__
+            result['error'] = str(exc).replace(target_url, result['url']) or type(exc).__name__
         if not result['raw']: result['raw'] = bytes(raw).decode('utf-8', errors='replace')
         result['elapsed_ms'] = round((time.monotonic() - started) * 1000)
         return result
@@ -783,5 +823,7 @@ async def capture(url, key, protocol, body, timeout, transport=None, *, allow_an
         if fallback:
             alt = await _send(fallback)
             if alt['status'] is not None and alt['status'] != 404:
+                alt['fallback_attempt'] = first
                 return alt
+            first['fallback_attempt'] = alt
     return first

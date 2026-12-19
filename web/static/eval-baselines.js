@@ -51,6 +51,23 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     dialog.scrollTop = 0;
   }
   el('close').onclick = () => dialog.close();
+  el('tolerances').onclick = () => withButton(el('tolerances'), '加载中…', async () => {
+    const {datasets, options} = await api('/eval-tolerances');
+    const controls = datasets.map(d => field(d.name, '<select data-tolerance="' + esc(d.id) + '">' +
+      options.map(v => '<option value="' + v + '"' + (v === d.value ? ' selected' : '') +
+        '>±' + v + ' 个百分点</option>').join('') + '</select>')).join('');
+    popup('数据集容差', note('用于按模型评估，所有模型共用。与原厂实测的绝对差值在容差内（含边界）视为持平。默认 ±2 个百分点，最高 ±4 个百分点。') +
+      '<div class="th-fields th-space">' + controls + '</div>' +
+      note('仅适用于百分制指标。调整后，历史任务的原始结论保持不变。'), '保存容差', async () => {
+        const values = {};
+        for (const select of el('body').querySelectorAll('[data-tolerance]')) {
+          if (Number(select.value) !== datasets.find(d => d.id === select.dataset.tolerance).value)
+            values[select.dataset.tolerance] = Number(select.value);
+        }
+        if (Object.keys(values).length) await api('/eval-tolerances','PUT',{values});
+        feedback('已保存数据集容差');
+      });
+  }).catch(showError);
 
   function columnsFor(current, older, changed) {
     const models = new Set(current.models);

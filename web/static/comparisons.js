@@ -46,8 +46,8 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     const target = [...host.querySelectorAll('[data-focus]')].find(n => n.dataset.focus === key && !n.disabled);
     (target || fallback)?.focus({preventScroll:true});
   }
-  const channel = row => row.channel ? '渠道 ' + row.channel : '默认渠道';
-  const identity = row => [row.provider, channel(row), displayDate(row.created)].join(' · ');
+  const channel = row => row.channel ? '渠道 ' + row.channel : '';
+  const identity = row => [row.provider, channel(row), displayDate(row.created)].filter(Boolean).join(' · ');
   const batchLabel = row => row.kind === 'archive' ? identity(row)+' · '+row.summary : identity(row);
   const aligned = (a,b) => a.model.toLowerCase() === b.model.toLowerCase() && a.group === b.group;
   const canSelect = t => t.status === 'succeeded' || (t.spec.mode === 'perf' && ['partial','early_stopped'].includes(t.status));
@@ -210,7 +210,8 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     const wrapper=el('div','','cmp-run'+(latest?'':' cmp-past')+(selected?' is-checked':''));
     const who=el('div','','cmp-vendor');
     if (latest) {
-      who.append(el('strong',row.provider),el('span',channel(row),'cmp-muted'));
+      who.append(el('strong',row.provider));
+      if (row.channel) who.append(el('span',channel(row),'cmp-muted'));
     } else who.append(el('span','↳ 较早批次','cmp-muted'));
     const test=el('label','','cmp-batch');
     if (!selected && reference) {
@@ -247,7 +248,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     const hidden=older.filter(r=>!visible(r));
     const shown=older.filter((r,i)=>i<count||visible(r));
     const line=batchRow(s,first,true,key);
-    const name=first.provider+' '+channel(first);
+    const name=[first.provider,channel(first)].filter(Boolean).join(' ');
     wrap.setAttribute('role','group');
     wrap.setAttribute('aria-label',name);
     if (hidden.length) {
@@ -400,10 +401,11 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       open.setAttribute('aria-label','查看原报告 '+identity(item));
       th.append(open);
     } else th.append(el('strong',item.provider));
-    const prefix=s.results.ref===item.id?'对照 · ':'';
+    const prefix=s.results.ref===item.id?'对照':'';
     if (item.kind==='upstream') th.append(el('span','对照','cmp-sub'));
     else {
-      th.append(el('span',prefix+channel(item),'cmp-sub'),el('span',displayDate(item.created),'cmp-sub'));
+      if (prefix || item.channel) th.append(el('span',[prefix,channel(item)].filter(Boolean).join(' · '),'cmp-sub'));
+      th.append(el('span',displayDate(item.created),'cmp-sub'));
       if (item.task_id && s.results.rows.some(r=>r.id!==item.id&&identity(r)===identity(item))) {
         th.append(el('span','#'+item.task_id.slice(0,8),'cmp-sub'));
       }

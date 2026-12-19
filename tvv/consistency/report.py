@@ -4,6 +4,8 @@ from html import escape
 import json
 from pathlib import Path
 
+from . import evidence
+
 PROTOCOLS = {'openai': 'Chat Completions', 'anthropic': 'Messages', 'responses': 'Responses'}
 LABELS = {'consistent': '已测项一致', 'different': '存在差异', 'inconclusive': '无法判定', 'not_run': '未执行',
           'pass': '通过', 'fail': '未通过', 'unknown': '无法判定'}
@@ -16,7 +18,7 @@ TYPES = {'string': '字符串', 'integer': '整数', 'number': '数值', 'boolea
          'accepted': '接受请求', 'rejected': '拒绝请求', 'json': 'JSON', 'stream': '流式'}
 
 
-def esc(value): return escape(str(value), quote=True)
+def esc(value): return escape(evidence.scrub(str(value)), quote=True)
 
 
 def value(value):
@@ -34,31 +36,12 @@ def severity_badge(sev, *, short=False):
     return '<span class="badge sev-'+sev.lower()+'">'+esc(SEVERITY_SHORT[sev] if short else SEVERITY_LABELS[sev])+'</span>'
 
 
-def _compact_preview(obj, limit=3000):
-    """Compact oversized prompt strings (e.g. 60K/115K cache prefixes) in HTML evidence previews."""
-    if isinstance(obj, str):
-        if len(obj) <= limit:
-            return obj
-        omitted = len(obj) - 900
-        return obj[:600] + f'\n... [已折叠中间 {omitted:,} 字符，完整文本保留在原始 JSON 证据中] ...\n' + obj[-300:]
-    if isinstance(obj, list):
-        return [_compact_preview(v, limit) for v in obj]
-    if isinstance(obj, dict):
-        return {k: _compact_preview(v, limit) for k, v in obj.items()}
-    return obj
-
-
-def code(data):
-    preview = data if isinstance(data, str) else _compact_preview(data)
-    raw = preview if isinstance(preview, str) else json.dumps(preview, ensure_ascii=False, indent=2)
-    note = '<p class="muted">此处展示前 64,000 字符；完整内容保留在任务证据文件中。</p>' if len(raw)>64000 else ''
-    return '<pre>'+esc(raw[:64000])+'</pre>'+note
-
-
 def read(directory, name):
-    root = Path(directory).resolve(); path = (root/name).resolve()
-    if not path.is_relative_to(root) or not path.is_file(): return {}
-    return json.loads(path.read_text())
+    path = Path(directory) / name
+    if path.name != name or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        return {}
+    value = json.loads(path.read_text(encoding='utf-8'))
+    return value if isinstance(value, dict) else {}
 
 
 def policy(id):
@@ -83,21 +66,6 @@ def checks_table(a, b, comparison, paired):
         rows.append('<tr>'+cells+'</tr>')
     headers=['检查项','用例预设（辅助） / 比较范围' if paired else '用例要求','平台 A 实际']+(['平台 B 实际','B 与 A 的比较'] if paired else [])
     return '<div class="table-scroll"><table><thead><tr>'+''.join('<th>'+h+'</th>' for h in headers)+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div>' if rows else '<p class="muted">尚无检查结果。</p>'
-
-
-def evidence(side, label):
-    steps=side.get('evidence', [])
-    if not steps: return '<section class="evidence-side"><h4>'+label+'</h4><p class="muted">没有完整证据，不能推断为通过。</p></section>'
-    parts=['<section class="evidence-side"><h4>'+label+'</h4>']
-    for index,ev in enumerate(steps):
-        observed=ev.get('observed') or {}
-        response=ev.get('raw','') if ev.get('stream') or not observed.get('native') else observed['native']
-        parts.append('<div class="step-title">步骤 '+str(index+1)+' · HTTP '+esc(ev.get('status') if ev.get('status') is not None else '无响应')+
-                     (' · '+esc(ev['elapsed_ms'])+' ms' if 'elapsed_ms' in ev else '')+'</div>')
-        parts.append('<p class="endpoint">'+esc(ev.get('url',''))+'</p><details class="raw"><summary>实际请求</summary>'+code(ev.get('request',{}))+'</details>')
-        parts.append('<details class="raw"><summary>实际响应'+(' · SSE 原文' if ev.get('stream') else '')+'</summary>'+code(response)+'</details>')
-        if ev.get('error'): parts.append('<p class="notice">'+esc(ev['error'])+'</p>')
-    return ''.join(parts)+'</section>'
 
 
 # Presentation only: describe the saved checks; never run current rules on old evidence.
@@ -476,17 +444,29 @@ def root_causes(rows):
     return sorted(groups.values(),key=lambda g:(SEVERITY_RANK.get(g['severity'],9),-len(g['numbers']),g['label']))
 
 
-def render(directory, task):
+def _saved_targets(report, task, reference):
+    if report.get('targets'):
+        return report['targets']
+    spec = report.get('spec') or {}
+    options = spec.get('options') or {}
+    live = {**(task.get('object') or {}), 'model': spec.get('model', ''),
+            'provider_name': options.get('provider-name', 'unknown'), 'channel': options.get('channel')}
+    if report.get('operation') == 'compare':
+        baseline = report.get('reference') or reference.get('identity') or {}
+        return {'a': baseline, 'b': live}
+    return {'a': live, 'b': {**(task.get('target_b') or {}), **(spec.get('target_b') or {})}}
+
+
+def load_report(directory, task, *, task_folder=None):
+    """Read saved rows only. Historical tasks can also have a task-level reference snapshot."""
     report=read(directory,'summary.json')
-    if not report: return '<!doctype html><meta charset="utf-8"><p>报告尚未生成。</p>'
-    spec=report['spec']; operation=report.get('operation'); paired=operation!='record'
-    reference=read(directory,'reference.json'); reference_rows={c['id']:c for c in reference.get('cases',[])}
-    targets=report.get('targets') or {'a':{**(report.get('reference') or task.get('object',{})),
-               'model':(report.get('reference') or {}).get('model',spec['model']),
-               'provider_name':(report.get('reference') or {}).get('provider_name',spec['options'].get('provider-name','unknown')),
-               **({'channel': (report.get('reference') or {}).get('channel')} if (report.get('reference') or {}).get('channel') else {})},
-               'b':{**task.get('object',{}),'model':spec['model'],'provider_name':spec['options'].get('provider-name','unknown'),
-               **({'channel': spec['options']['channel']} if spec['options'].get('channel') else {})}}
+    if not report: return {}, {}, []
+    spec=report.get('spec') or {}; operation=report.get('operation')
+    reference=read(directory,'reference.json')
+    if not reference and task_folder is not None and operation == 'compare':
+        reference=read(task_folder,'reference.json')
+    reference_rows={c['id']:c for c in reference.get('cases',[])}
+    targets=_saved_targets(report, task, reference)
     rows=[]
     for entry in report.get('cases',[]):
         stored=read(directory,entry['id']+'.json') or entry
@@ -499,8 +479,28 @@ def render(directory, task):
         rows.append((entry,a,b))
     existing={r[0]['id'] for r in rows}
     for id in spec.get('case_ids',[]):
-        if id not in existing: rows.append(({'id':id,'name':id,'group':'common','protocol':id.split('__')[0] if '__' in id else spec.get('protocol','openai'),
-              'comparison':{'status':'not_run','reason':'任务未执行到此用例','differences':[]}}, {}, {}))
+        if id in existing: continue
+        # A stopped task may have saved an exchange before its case reached the summary.
+        a, b = {}, {}
+        if operation in {'direct','offline_compare'}:
+            a, b = read(directory,id+'.a.json'), read(directory,id+'.b.json')
+        elif operation == 'record':
+            a = read(directory,id+'.json')
+        elif operation == 'compare':
+            a, b = reference_rows.get(id,{}), read(directory,id+'.json')
+        decision = {'status':'not_run','reason':'任务未执行到此用例','differences':[]}
+        if b.get('evidence') or (operation != 'compare' and a.get('evidence')):
+            decision.update(status='unknown' if operation == 'record' else 'inconclusive',
+                            reason='采集已开始，任务未保存完整判定')
+        rows.append(({'id':id,'name':id,'group':'common','protocol':id.split('__')[0] if '__' in id else spec.get('protocol','openai'),
+                      'comparison':decision}, a, b))
+    return report, targets, rows
+
+
+def render(directory, task):
+    report, targets, rows = load_report(directory, task)
+    if not report: return '<!doctype html><meta charset="utf-8"><p>报告尚未生成。</p>'
+    spec=report.get('spec') or {}; operation=report.get('operation'); paired=operation!='record'
     def status(row):
         c,a,b=row
         return c.get('comparison',{}).get('status',a.get('verdict','not_run'))
@@ -553,7 +553,7 @@ def render(directory, task):
         op_pill = ' · 对比存档基准'
     elif operation == 'record':
         op_pill = ' · 存档采集'
-    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time>'+esc(op_pill)+'</span></div><div class="hero-actions">'+verdict_badge+'<button type="button" id="export-html" class="export-html-btn">导出 HTML</button></div></div>')
+    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time>'+esc(op_pill)+'</span></div><div class="hero-actions">'+verdict_badge+'<button type="button" id="print-report" hidden class="export-html-btn">打印全部 / 保存为 PDF</button><button type="button" id="export-html" class="export-html-btn">导出 HTML</button></div></div>')
     parts.append('<div class="targets-compact">')
     for side,label in [('a','基准'),('b','对比')] if paired else [('a','采集对象')]:
         t=targets.get(side,{})
@@ -575,7 +575,7 @@ def render(directory, task):
                 src_tag += '<span class="target-role" style="background:#fff3df;color:#805718">采于 '+str(age_d)+' 天前</span>'
         elif operation == 'compare' and side == 'b':
             src_tag = '<span class="target-role">本次实时实测</span>'
-        parts.append('<div class="target-compact"><span class="letter '+side+'">'+side.upper()+'</span><div class="target-info"><div class="target-main"><strong>'+esc(t.get('provider_name') or 'unknown')+'</strong><span class="target-model">'+esc(t.get('model',''))+'</span>'+ch_tag+src_tag+'<span class="target-role">'+label+'</span></div><div class="target-sub">'+(esc(obj_name)+' · ' if obj_name else '')+'<span class="endpoint">'+esc(t.get('url',''))+'</span></div></div></div>')
+        parts.append('<div class="target-compact"><span class="letter '+side+'">'+side.upper()+'</span><div class="target-info"><div class="target-main"><strong>'+esc(t.get('provider_name') or 'unknown')+'</strong><span class="target-model">'+esc(t.get('model',''))+'</span>'+ch_tag+src_tag+'<span class="target-role">'+label+'</span></div><div class="target-sub">'+(esc(obj_name)+' · ' if obj_name else '')+'<span class="endpoint">'+esc(evidence.public_url(t.get('url')))+'</span></div></div></div>')
     parts.append('</div>')
     parts.append('<div class="hero-metrics"><div class="kpi-bar">')
     for label,n,kind in stats:
@@ -656,15 +656,9 @@ def render(directory, task):
         if expected and not paired: parts.append('<p class="expected"><strong>关键预期</strong> '+esc(expected)+'</p>')
         for side, case in (('A', a), ('B', b)):
             origin = case.get('source') or {}
-            details = ' · '.join(str(origin[k]) for k in ('provider_name','model','channel','url','task_id') if origin.get(k))
+            details = ' · '.join(evidence.public_url(origin[k]) if k == 'url' else str(origin[k]) for k in ('provider_name','model','channel','url','task_id') if origin.get(k))
             if details:
                 parts.append('<p class="scope">' + side + ' 原始来源 · ' + esc(details) + '</p>')
-        parts.append('</div><div class="side-results">')
-        for side,label,letter in [(a,'平台 A','a')]+([(b,'平台 B','b')] if paired else []):
-            parts.append('<section class="side-result"><div class="side-result-heading"><span class="letter '+letter+'">'+letter.upper()+'</span><strong>'+label+' 实际结果</strong>'+('' if paired else badge(side.get('verdict','unknown')))+'</div><p>'+esc(observation(side))+'</p>')
-            detail=('与相同请求的其他检查项共用本次采集结果。' if side.get('reused_from') else '已保存 '+str(len(side.get('evidence',[])))+' 次请求的响应。') if paired else side_summary(side)
-            if side.get('continuation_note'): detail+=' '+side['continuation_note']
-            parts.append('<p class="observation">'+esc(detail)+'</p></section>')
         concl_cls='case-conclusion'+(' has-issues' if bad else '')+(' sev-'+sev.lower() if sev else '')
         parts.append('</div><div class="'+concl_cls+'"><span class="section-label">'+('对比结论' if paired else '测试结论')+'</span><p>'+esc(explanation)+'</p></div>')
         if findings:
@@ -675,13 +669,19 @@ def render(directory, task):
                 if paired: parts.append('<div><span>平台 B 实际</span><p>'+esc(short(f['b'],400))+'</p></div>')
                 parts.append('</div><p class="finding-meaning">'+esc(f['meaning'])+'</p></section>')
             parts.append('</div>')
+        parts.append(evidence.render_steps(a,b,paired,status=s,findings=findings,show_differences=False))
         check_count=len(set(check['id'] for side in (a,b) for check in side.get('checks',[])))
         parts.append('<details class="all-checks"><summary>查看全部 '+str(check_count)+' 项基础规则检查与字段明细</summary>')
         if paired:
             parts.append('<p class="scope">以下“通过 / 未通过”仅表示各自是否满足用例的基础要求，作为辅助说明。B 是否一致以 A 的实际返回为准，不以这些预设要求为准。</p>')
             if expected: parts.append('<p class="scope">用例预设（辅助）：'+esc(expected)+'</p>')
             parts.append('<p class="scope">基础规则检查：平台 A '+badge(a.get('verdict','unknown'))+' · 平台 B '+badge(b.get('verdict','unknown'))+'</p>')
-        parts.append(checks_table(a,b,comparison,paired)+'</details>')
-        parts.append('<details class="evidence"><summary>查看原始请求与响应</summary><div class="evidence-grid">'+evidence(a,'平台 A')+(evidence(b,'平台 B') if paired else '')+'</div></details></div></article>')
-    parts.append('</section><p id="empty" hidden class="empty">没有匹配的用例。</p><footer>仅说明本次用例覆盖的行为；单次测试不代表全部能力或长期稳定性。报告根据已保存的检查和证据生成，查看不会调用模型，也不会修改历史结果。</footer></main><button type="button" id="back-to-top" class="back-top" hidden title="返回顶部" aria-label="返回顶部">↑</button><script>'+Path(__file__).with_name('report.js').read_text()+'</script></body></html>')
+        parts.append('<div class="side-results">')
+        for side,label,letter in [(a,'平台 A','a')]+([(b,'平台 B','b')] if paired else []):
+            parts.append('<section class="side-result"><div class="side-result-heading"><span class="letter '+letter+'">'+letter.upper()+'</span><strong>'+label+' 实际结果</strong>'+('' if paired else badge(side.get('verdict','unknown')))+'</div><p>'+esc(observation(side))+'</p>')
+            detail=('与相同请求的其他检查项共用本次采集结果。' if side.get('reused_from') else '已保存 '+str(len(side.get('evidence',[])))+' 次请求的响应。') if paired else side_summary(side)
+            if side.get('continuation_note'): detail+=' '+side['continuation_note']
+            parts.append('<p class="observation">'+esc(detail)+'</p></section>')
+        parts.append('</div>'+checks_table(a,b,comparison,paired)+'</details></div></article>')
+    parts.append('</section><p id="empty" hidden class="empty">没有匹配的用例。</p><footer>仅说明本次用例覆盖的行为；单次测试不代表全部能力或长期稳定性。报告根据已保存的检查和证据生成，查看不会调用模型，也不会修改历史结果。</footer></main><button type="button" id="back-to-top" class="back-top" hidden title="返回顶部" aria-label="返回顶部">↑</button>'+evidence.assets()+'<script>'+Path(__file__).with_name('report.js').read_text()+'</script></body></html>')
     return ''.join(parts)

@@ -70,7 +70,7 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
          || a.channel.localeCompare(b.channel,'zh-CN',{numeric:true}));
     const factory = rows.filter(r=>r.kind==='official_test' && r.ready);
     const compareId = select('compare', [['',factory.length?'不对比':'暂无同场景原厂实测'],
-      ...factory.map(r=>[r.id,r.object_name + ' · ' + (r.channel?'渠道 '+r.channel:'默认渠道')])]);
+      ...factory.map(r=>[r.id,(r.provider_name || r.object_name) + (r.channel?' · 渠道 '+r.channel:'')])]);
     el('compare').disabled = !factory.length;
     table.render({rows,official:false,compareId});
     el('hint').textContent = compareId ? '差值相对所选原厂实测。TPS 升高、TTFT 降低表示改善。' : '点击测试对象可查看来源、批次及缺项。';
@@ -171,7 +171,8 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
   }
   const identity = () => ({standard_model:el('standard').value.trim(), kind:el('kind').value});
   const origin = r => item('测试对象',r.object_name) + item('请求模型',r.request_model || '未知') +
-    item('渠道',r.channel || '默认渠道') + item('测试时间',time(r.created));
+    (r.provider_name && r.provider_name !== r.object_name ? item('供应商名称',r.provider_name) : '') +
+    (r.channel ? item('渠道',r.channel) : '') + item('测试时间',time(r.created));
 
   async function changed(result, stage, text) {
     feedback(text);
@@ -211,7 +212,7 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
           return '<label><input name="stage" type="checkbox" value="'+esc(r.scenario)+'" '+(checked?'checked':'')+'>'+
             esc(r.scenario)+' · '+(r.missing.length?'缺 '+r.missing.length+' 项，仅供查看':'四项齐全')+'</label>';
         });
-        el('selection').innerHTML = origin(info) + identityFields(info.model) +
+        el('selection').innerHTML = origin(info) + identityFields(info.model, t.object.is_official == null ? '' : t.object.is_official ? 'official_test' : 'vendor_test') +
           '<strong>已完成阶段</strong><div class="pf-picks">'+checks.join('')+'</div>'+
           note('同一标准模型、来源、对象、渠道的相同阶段会整组更新，写入前自动保存快照。未勾选的阶段保持原样。');
         el('save').disabled = false;
