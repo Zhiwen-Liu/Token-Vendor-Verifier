@@ -5,7 +5,9 @@
 #tvv-concept .qa-row label { display:flex; align-items:center; gap:9px; white-space:nowrap; max-width:100%; color:var(--th-muted) }
 #tvv-concept .qa-row select, #tvv-concept select.qa-export { width:auto; max-width:100%; padding-block:7px; font-size:13px }
 #tvv-concept select.qa-export { font-weight:600; color:var(--th-accent); border-color:var(--th-accent); cursor:pointer }
-#tvv-concept #qa-task-export { margin-left:auto }
+#tvv-concept .qa-task-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px }
+#tvv-concept .qa-task-heading h3 { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:0 }
+#tvv-concept #qa-task-export { width:120px }
 #tvv-concept #qa-model { min-width:min(220px,40vw); max-width:min(55vw,440px) }
 #tvv-concept .qa-source { margin:8px 0 14px; color:var(--th-muted); font-size:12px }
 #tvv-concept .qa-identity h3 { margin-bottom:4px }
@@ -37,7 +39,6 @@
   #tvv-concept #qa-cases td:last-child, #tvv-concept #qa-cases th:last-child { position:sticky; right:0; padding-inline:6px }
   #tvv-concept #qa-cases td:last-child { background:var(--th-panel); box-shadow:-1px 0 var(--th-line) }
   #tvv-concept #qa-cases [data-qa-case] { padding:6px }
-  #tvv-concept #qa-task-export { margin-left:0 }
   #tvv-concept .qa-row h3:first-child, #tvv-concept .qa-identity { width:100% }
   #tvv-concept .qa-row { gap:8px }
   #tvv-concept #qa-models .th-panel { padding:12px }

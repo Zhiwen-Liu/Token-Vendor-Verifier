@@ -10,16 +10,65 @@ from web.tests.test_compare_consistency import inputs, pair
 from web.tests.test_versioned_baselines import console
 
 
-def test_model_report_and_task_exports(console):
+def _download_task(page, menu, task_id, fmt):
+    expect(menu).to_be_enabled()
+    with page.expect_download() as download, page.expect_response(
+        f'http://testserver/api/tasks/{task_id}/export?format={fmt}'
+    ) as response:
+        menu.select_option(fmt)
+    assert response.value.ok
+    assert download.value.suggested_filename.endswith(f'.{fmt}')
+    assert download.value.path().stat().st_size > 0
+    expect(menu).to_have_value('')
+    expect(menu).to_be_enabled()
+
+
+def _check_heading(page, heading, *controls):
+    for width in (320, 390, 1366):
+        page.set_viewport_size(dict(width=width, height=930))
+        for control in controls:
+            expect(control).to_be_visible()
+        assert heading.evaluate('el => el.scrollWidth <= el.clientWidth'), width
+        if len(controls) > 1:
+            # Keep the archive and export actions together even when the verdict wraps.
+            assert len({control.evaluate('el => el.offsetTop') for control in controls}) == 1, width
+
+
+def _check_interface_actions(page, frame, task_id):
+    results = page.locator('#web-task-results')
+    expect(results.get_by_text('在新窗口查看完整报告')).to_have_count(0)
+    expect(results.get_by_text('存入接口存档', exact=True)).to_have_count(0)
+    expect(page.locator('#qa-task-export:visible')).to_have_count(0)
+    top = frame.locator('.hero-top')
+    save = top.locator('button#save-archive')
+    menu = top.locator('select#qa-task-export')
+    expect(save).to_have_text('存入接口存档')
+    expect(frame.locator('#export-html')).to_be_hidden()
+    expect(frame.locator('#print-report')).to_be_hidden()
+    panel = page.locator('#task-save-archive-panel')
+    save.scroll_into_view_if_needed()
+    expect(save).to_be_in_viewport()
+    save.click()
+    expect(panel).to_be_in_viewport()
+    expect(panel.locator('[data-task-arc-submit]')).to_have_attribute('data-task-arc-submit', task_id)
+    panel.locator('[data-task-arc-cancel]').click()
+    expect(panel).to_be_hidden()
+    for fmt in ('html', 'xlsx'):
+        _download_task(page, menu, task_id, fmt)
+    _check_heading(page, top, save, menu)
+
+
+def test_model_report_and_task_exports(console, tmp_path):
     client, store, _ = console
     _publish(store, _run(console, official=True), _score(.80))
     old = _run(console, provider='供应商 A', channel='12')
     _publish(store, old, _score(.76, passed_count=76))
     latest = _run(console, provider='供应商 A', channel='12')
     _publish(store, latest, _score(.83))
-    _add_means(store, _run(console, 'perf', provider='供应商 A', channel='12'))
+    perf = _run(console, 'perf', provider='供应商 A', channel='12')
+    _add_means(store, perf)
     _add_means(store, _run(console, 'perf', official=True))
-    pair(store, *inputs((client,store)))
+    interface = pair(store, *inputs((client,store)))
     errors = []
 
     def intercept(route):
@@ -72,14 +121,25 @@ def test_model_report_and_task_exports(console):
         body = download.value.path().read_text()
         assert old[:8] in body and latest[:8] not in body
         assert 'P95' in body and 'P50' in body and '低于原厂' in body
-        page.click('#qa-eval [data-inspect]')
-        expect(page.locator('#qa-return')).to_have_text('返回质量评估')
-        with page.expect_download() as download:
-            page.select_option('#qa-task-export','xlsx')
-        assert download.value.suggested_filename.endswith('.xlsx')
-        page.click('#qa-return')
-        expect(host.locator('[data-qa-batch=eval]')).to_have_value(old)
-        expect(host.locator('#qa-rank')).to_have_value('P50')
+        expect(page.locator('[data-stage-panel="4"] .cmp-toolbar select')).to_have_count(0)
+        heading = page.locator('#web-task-results .qa-task-heading')
+        menu = heading.locator('#qa-task-export')
+        for mode, task_id, fmt in [('eval', old, 'xlsx'), ('perf', perf, 'html')]:
+            page.click(f'#qa-{mode} [data-inspect]')
+            expect(page.locator('#qa-return')).to_have_text('返回质量评估')
+            expect(page.locator('#qa-task-export:visible')).to_have_count(1)
+            _check_heading(page, heading, menu)
+            _download_task(page, menu, task_id, fmt)
+            page.click('[data-task-tab="config"]')
+            expect(menu).to_be_hidden()
+            page.click('[data-task-tab="reports"]')
+            expect(menu).to_be_hidden()
+            expect(page.locator(f'#web-artifacts a[href="/api/tasks/{task_id}/report"]')).to_be_visible()
+            page.click('[data-task-tab="results"]')
+            expect(menu).to_be_visible()
+            page.click('#qa-return')
+            expect(host.locator('[data-qa-batch=eval]')).to_have_value(old)
+            expect(host.locator('#qa-rank')).to_have_value('P50')
         page.click('[data-list]')
         page.select_option('#qa-model',index=0)
         host.locator('[data-assess]').first.click()
@@ -96,6 +156,7 @@ def test_model_report_and_task_exports(console):
         expect(issue).to_be_in_viewport()
         issue.locator('a[href="#wire-overview"]').first.click()
         expect(frame.locator('#wire-overview')).to_be_in_viewport()
+        _check_interface_actions(page, frame, interface['id'])
         page.click('#qa-return')
         expect(host.locator('[data-qa-filter=different]')).to_have_attribute('aria-pressed','true')
         expect(target).to_be_focused()
@@ -104,7 +165,7 @@ def test_model_report_and_task_exports(console):
         page.click('[data-history-tab="eval"]')
         page.click('[data-view-task="'+old+'"]')
         expect(page.locator('#qa-return')).to_have_text('返回历史任务')
-        expect(page.locator('#qa-task-export')).to_be_visible()
+        expect(menu).to_be_visible()
         page.click('[data-stage="6"]')
         page.click('[data-bl-tab="eval"]')
         page.click('#ev-tolerances')
@@ -116,5 +177,13 @@ def test_model_report_and_task_exports(console):
         page.select_option('#qa-model',label='glm-5.4')
         vendor.locator('button').click()
         expect(host.locator('#qa-eval')).to_contain_text('持平原厂')
+        standalone = tmp_path / 'interface.html'
+        standalone.write_bytes(client.get(f'/api/tasks/{interface["id"]}/interface-report?download=1').content)
+        offline = browser.new_page(offline=True)
+        offline.on('pageerror', lambda exc: errors.append(str(exc)))
+        offline.goto(standalone.as_uri())
+        expect(offline.locator('#print-report')).to_be_visible()
+        expect(offline.locator('#export-html')).to_be_visible()
+        expect(offline.locator('#save-archive:visible, #qa-task-export:visible')).to_have_count(0)
         assert not errors
         browser.close()

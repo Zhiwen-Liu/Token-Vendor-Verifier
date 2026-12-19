@@ -84,7 +84,8 @@
     feedback:(m,k)=>feedback(m,k),
     displayDate:v=>displayDate(v),
     tasks:()=>tasks,
-    currentTask:()=>currentTask,
+    currentTask:()=>currentTask?.id===state.taskId?currentTask:null,
+    exportTask:(id,format)=>assessment.exportTask(id,format),
     navigateToStage:(stageNum,modeOverride,blTab)=>{
       state.stage=stageNum;
       if(modeOverride)state.mode=modeOverride;
@@ -902,7 +903,9 @@
   function renderTask(){
     const t=currentTask;if(!t)return;
     comparison.report(t);
-    assessment.task(t);
+    const isLive=['queued','running'].includes(t.status);
+    const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
+    const hasSummary=t.eval_results.length>0||t.perf_results.length>0;
     const modeLabel=t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测';
     q('#web-task-title').textContent=taskModelLabel(t)+' · '+taskTargetSummary(t)+' · '+modeLabel;
     q('#web-task-meta').textContent='#'+t.id.slice(0,8)+' · '+(t.target_b?'A '+t.object.name+' / B '+t.target_b.name:'对象 '+t.object.name)+' · 创建于 '+displayDate(t.created)+(t.finished?' · 结束于 '+displayDate(t.finished):'');
@@ -926,8 +929,7 @@
     let results=t.spec.mode==='consistency'?interfaceUI.results(t,state.reportCase):'';
     if(t.eval_results.length){
       const blRow=id=>t.baseline_rows?.find(b=>b.dataset_id===id);
-      const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
-      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">数据集结果</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">新窗口预览报告</a></div></div><div class="th-table-wrap"><table style="table-layout:auto"><thead><tr><th>数据集</th><th style="text-align:center">得分</th><th style="text-align:center">基线范围</th><th style="text-align:center">样本</th><th style="text-align:center">跳过</th><th style="text-align:center">状态</th></tr></thead><tbody>'+t.eval_results.map(r=>{
+      results='<div class="th-table-wrap"><table style="table-layout:auto"><thead><tr><th>数据集</th><th style="text-align:center">得分</th><th style="text-align:center">基线范围</th><th style="text-align:center">样本</th><th style="text-align:center">跳过</th><th style="text-align:center">状态</th></tr></thead><tbody>'+t.eval_results.map(r=>{
         const dName=(datasets.find(d=>d.id===r.dataset)||{}).name||r.dataset;
         const b=blRow(r.dataset);
         let rawScore=r.score!=null?Number(r.score):null;
@@ -956,15 +958,9 @@
       if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果导入本地实测基线</button></div>';
     }
     else if(t.perf_results.length){
-      const isLive=['queued','running'].includes(t.status);
       const reference=t.baseline_label||'历史基线未知';
       const noReference=t.perf_reference?.choice==='none';
-      const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
-      const xlsxArt=(t.artifacts||[]).find(a=>a.path.includes('/_group_')&&a.path.endsWith('.xlsx'))||(t.artifacts||[]).find(a=>a.path.endsWith('.xlsx'));
-      const xlsxUrl=xlsxArt?'/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+xlsxArt.path.split('/').map(encodeURIComponent).join('/'):'';
-      const livePill=isLive?'<span class="th-task-badge" data-status="running" style="margin-left:8px">实时更新中 · 已完成 '+t.perf_results.length+' 个阶段</span>':'';
-      results='<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px"><span>性能结果</span>'+livePill+'</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">'+(isLive?'预览当前阶段报告':'新窗口预览报告')+'</a>'+(xlsxUrl?'<a class="th-link-button" href="'+xlsxUrl+'" download>原始 Excel</a>':'')+'</div></div>';
-      if(xlsxUrl||t.artifacts?.some(a=>a.path.endsWith('.html')))results+='<p class="th-note">原始 Excel 和压测附件沿用框架当时的准入表，结论可能与当前 Web 参考不同。</p>';
+      if(t.artifacts.some(a=>/\.(xlsx|html)$/.test(a.path)))results+='<p class="th-note">「报告与日志」中的原始 Excel 和压测附件沿用框架当时的准入表，结论可能与当前 Web 参考不同。</p>';
       const fmtCell=(v,u,dec=2)=>v===undefined||v===null||(typeof v==='number'&&v<0)?'—':typeof v==='number'?(Number.isInteger(v)?v.toLocaleString():v.toFixed(dec))+(u?' '+u:''):String(v);
       const stages=t.perf_results.map(r=>({...r,...r.averages}));
       const overviewRows=stages.map((r,i)=>{
@@ -1067,7 +1063,7 @@
       results+='<p class="th-note" style="margin-top:12px">'+(isLive?'压测进行中：每完成一个档位/并发阶段会自动追加到上方总表与详情卡片，无需等待全部结束。':'完整结论和并发梯度可点击上方「导出本任务」或在「报告与日志」查看。')+'</p>';
       if(t.status==='succeeded')results+='<div style="margin-top:12px"><button type="button" class="th-link-button" data-import-task="'+t.id+'">将本次结果导入本地实测基线</button></div>';
     }
-    else if(t.spec.mode!=='consistency') results='<h3>测试结果</h3><p class="th-note">'+(['queued','running'].includes(t.status)?(t.spec.mode==='perf'?'当前阶段压测进行中，首个阶段完成后将立即在此展示结果，后续每完成一个阶段自动追加。':'任务尚未结束，结果生成后自动显示。'):'尚无结果摘要，请查看运行日志。')+'</p>';
+    else if(t.spec.mode!=='consistency') results='<p class="th-note">'+(isLive?(t.spec.mode==='perf'?'当前阶段压测进行中，首个阶段完成后将立即在此展示结果，后续每完成一个阶段自动追加。':'任务尚未结束，结果生成后自动显示。'):'尚无结果摘要，请查看运行日志。')+'</p>';
     if(t.baseline_label){
       const url='/api/tasks/'+encodeURIComponent(t.id);
       const link=(t.eval_results.length||t.perf_results.length)?'<a class="th-link-button" target="_blank" rel="noopener" href="'+url+'/report?latest=1">按最新官方基线离线重算</a>':'';
@@ -1086,6 +1082,12 @@
         return '<p><label>'+select+esc(key)+' · '+esc(labels[r.state]||r.state)+' · 计划 '+esc(r.planned)+' / 实际 '+esc(r.actual??'—')+' / 成功 '+esc(r.success??'—')+'</label></p>';
       });
       results='<section class="th-panel"><h3>压测阶段</h3>'+stages.join('')+(limited?'<button class="th-link-button" data-partial="1" data-import-task="'+t.id+'">仅导入勾选的已完成阶段</button>':'')+'</section>'+results;
+    }
+    if(t.spec.mode!=='consistency'||(!isLive&&!t.interface_results)){
+      const title={eval:'数据集结果',perf:'性能结果',consistency:'接口一致性测试报告'}[t.spec.mode];
+      const livePill=isLive&&t.perf_results.length?'<span class="th-task-badge" data-status="running">实时更新中 · 已完成 '+t.perf_results.length+' 个阶段</span>':'';
+      const preview=hasSummary?'<a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">预览当前阶段报告</a>':'';
+      results='<div class="qa-task-heading"><h3>'+title+livePill+'</h3>'+(isLive?preview:assessment.exportMenu(t.id))+'</div>'+results;
     }
     const existingFrame=q('#interface-report-frame');
     const keepSameFrame=lastResultsMarkup&&t.spec.mode==='consistency'&&!['queued','running'].includes(t.status)&&existingFrame&&existingFrame.dataset.taskId===t.id;
@@ -1112,8 +1114,16 @@
       view[labels[key]||(key.startsWith('n-')?key.slice(2)+' 档请求数':key)]=value;
     }
     q('#web-task-config').innerHTML='<h3>当次配置</h3><dl class="th-fields th-space">'+Object.entries(view).map(([label,value])=>'<div><dt class="th-small">'+esc(label)+'</dt><dd style="margin:5px 0 0">'+esc(value)+'</dd></div>').join('')+'</dl><p class="th-note">未填写的参数沿用框架默认值。此处记录运行时的配置，之后修改测试对象不会更改历史记录。</p><p class="th-note">框架版本：'+esc(t.framework_commit)+'</p>';
-    q('#web-artifacts').innerHTML=t.artifacts.length?t.artifacts.map(a=>{const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');return '<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="'+u+'">'+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB'+(a.path.endsWith('.html')?' · <a href="'+u+'?download=1" download>下载 HTML</a>':'')+'</p>';}).join(''):'<p class="th-note">报告尚未生成。</p>';
-    if(t.spec.mode==='perf'&&t.artifacts.length)q('#web-artifacts').insertAdjacentHTML('afterbegin','<p class="th-note">压测附件保留生成时的框架准入表。当前 Web 参考为「'+esc(t.baseline_label||'历史基线未知')+'」，详见测试结果。</p>');
+    const files=[];
+    if(hasSummary&&!isLive)files.push('<p class="th-note"><a href="'+reportUrl+'" target="_blank" rel="noopener">预览本次测试报告</a></p>');
+    if(t.spec.mode==='perf'&&t.artifacts.length)files.push('<p class="th-note">压测附件保留生成时的框架准入表。当前 Web 参考为「'+esc(t.baseline_label||'历史基线未知')+'」，详见测试结果。</p>');
+    for(const a of t.artifacts){
+      const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');
+      const label=t.spec.mode==='perf'&&a.path.endsWith('.xlsx')?'原始 Excel · ':'';
+      const download=a.path.endsWith('.html')?' · <a href="'+u+'?download=1" download>下载 HTML</a>':'';
+      files.push('<p class="th-note"><a target="_blank" rel="noopener noreferrer" href="'+u+'">'+label+esc(a.path)+'</a> · '+Math.ceil(a.size/1024)+' KB'+download+'</p>');
+    }
+    q('#web-artifacts').innerHTML=files.join('')||'<p class="th-note">报告尚未生成。</p>';
   }
   let lastTaskRenderStatus=null,lastResultsMarkup='',pendingTaskRefresh=false;
   async function viewTask(id,caseId=''){

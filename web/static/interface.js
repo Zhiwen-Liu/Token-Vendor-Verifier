@@ -2,7 +2,7 @@
 window.TVVInterface = function({
   root, api, esc, legacyProtocol, objects, objectsReady, replayTargetB, replay,
   changed, showError, withButton, renderDropdown, setDropdown,
-  feedback, displayDate, tasks: getTasks, currentTask: getCurrentTask, navigateToStage, onTaskCreated, selectLiveTarget, onTargetBChanged,
+  feedback, displayDate, tasks: getTasks, currentTask: getCurrentTask, exportTask, navigateToStage, onTaskCreated, selectLiveTarget, onTargetBChanged,
 }) {
   const q = s => root.querySelector(s);
   const qa = s => [...root.querySelectorAll(s)];
@@ -1448,17 +1448,6 @@ window.TVVInterface = function({
   });
 
   root.addEventListener('click', async e => {
-    const openBtn = e.target.closest('[data-task-save-archive]');
-    if (openBtn) {
-      const tid = openBtn.dataset.taskSaveArchive;
-      if (taskSaveOpenFor === tid) {
-        taskSaveOpenFor = '';
-        const host = q('#task-save-archive-host'); if (host) host.innerHTML = '';
-        return;
-      }
-      try { openTaskSave(getFullTaskById(tid)); } catch (err) { showError(err); }
-      return;
-    }
     const modeBtn = e.target.closest('[data-ts-write-mode]');
     if (modeBtn && !modeBtn.disabled) {
       tsState.writeMode = modeBtn.dataset.tsWriteMode;
@@ -1520,7 +1509,7 @@ window.TVVInterface = function({
     }
   });
 
-  window.addEventListener('message', e => {
+  window.addEventListener('message', async e => {
     const frame = q('#interface-report-frame');
     if (!frame || e.source !== frame.contentWindow) return;
     if (e.data?.type === 'tvv-report-height' && Number.isFinite(e.data.height)) frame.style.height = Math.max(600, Math.min(40000, e.data.height)) + 'px';
@@ -1529,7 +1518,27 @@ window.TVVInterface = function({
       const offset = Math.max(0, Math.min(frame.clientHeight, e.data.top));
       window.scrollTo({top:window.scrollY + frame.getBoundingClientRect().top + offset - 16});
     }
-    if (e.data?.type === 'tvv-report-download') { const a = document.createElement('a'); a.href = frame.getAttribute('src').split('#')[0] + '?download=1'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); }
+    // The sandboxed report has an opaque origin. Only its current frame may ask
+    // for actions, and the console supplies the task identity and download URL.
+    const task = getCurrentTask();
+    if (!task || task.id !== frame.dataset.taskId || ['queued','running'].includes(task.status)) return;
+    if (e.data?.type === 'tvv-report-ready') {
+      const unavailable = !supportsArchive(task) ? '旧套件 · 仅查看报告'
+        : !task.interface_results?.cases?.length ? '暂无可转存的接口证据' : '';
+      frame.contentWindow.postMessage({type:'tvv-report-controls', unavailable}, '*');
+    } else if (e.data?.type === 'tvv-report-archive' && frame.getClientRects().length) {
+      if (taskSaveOpenFor === task.id) {
+        q('#task-save-archive-panel')?.scrollIntoView({block:'start'});
+        return;
+      }
+      try { openTaskSave(task); } catch (err) { showError(err); }
+    } else if (e.data?.type === 'tvv-report-export') {
+      try {
+        if (frame.getClientRects().length) await exportTask(task.id, e.data.format);
+      } finally {
+        frame.contentWindow?.postMessage({type:'tvv-report-export-finished'}, '*');
+      }
+    }
   });
 
   function supportsArchive(task) {
@@ -1554,11 +1563,8 @@ window.TVVInterface = function({
       return '<p class="th-note">接口一致性测试正在执行中（已采集 ' + done + ' 项），完成后自动展示完整报告' + (task.interface_results ? '；也可 <a href="' + url + '" target="_blank" rel="noopener">在新窗口查看当前进度报告</a>' : '') + '。</p>';
     }
     if (!task.interface_results) return '<p class="th-note">未找到该任务的接口结果摘要，请在「报告与日志」中核对原始文件。</p>';
-    const saveBtn = !supportsArchive(task) ? '<span class="th-small">旧套件 · 仅查看报告</span>' : '<button type="button" class="th-link-button" data-task-save-archive="' + esc(task.id) + '">存入接口存档</button>';
     const saveHost = '<div id="task-save-archive-host">' + renderTaskSavePanel(task) + '</div>';
-    return '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">'
-      + '<a class="th-link-button" href="' + url + '" target="_blank" rel="noopener">在新窗口查看完整报告</a>'
-      + saveBtn + '</div>' + saveHost
+    return saveHost
       + '<iframe id="interface-report-frame" data-task-id="' + esc(task.id) + '" title="接口一致性报告" src="' + url + '" style="width:100%;height:1000px;border:0;border-radius:12px;background:#f6f8fb"></iframe>';
   }
 

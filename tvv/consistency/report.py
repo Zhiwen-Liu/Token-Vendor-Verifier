@@ -638,7 +638,13 @@ def render(directory, task):
         op_pill = ' · 对比存档基准'
     elif operation == 'record':
         op_pill = ' · 存档采集'
-    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time>'+esc(op_pill)+'</span></div><div class="hero-actions">'+verdict_badge+'<button type="button" id="print-report" hidden class="export-html-btn">打印全部 / 保存为 PDF</button><button type="button" id="export-html" class="export-html-btn">导出 HTML</button></div></div>')
+    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time>'+esc(op_pill)+'</span></div><div class="hero-actions">'+verdict_badge+
+                 '<button type="button" id="save-archive" hidden class="export-html-btn">存入接口存档</button>'
+                 '<select id="qa-task-export" hidden class="export-html-btn" aria-label="导出本任务">'
+                 '<option disabled selected value="">导出本任务</option>'
+                 '<option value="html">HTML 完整报告</option><option value="xlsx">Excel 完整数据</option></select>'
+                 '<button type="button" id="print-report" hidden class="export-html-btn">打印全部 / 保存为 PDF</button>'
+                 '<button type="button" id="export-html" class="export-html-btn">导出 HTML</button></div></div>')
     parts.append('<div class="targets-compact">')
     for side,label in [('a','基准'),('b','对比')] if paired else [('a','采集对象')]:
         t=targets.get(side,{})

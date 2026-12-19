@@ -1,6 +1,6 @@
 // Model assessments are independent of the polling task list and comparison session.
 window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError}) {
-  const host = q('#qa-models'), taskExport = q('#qa-task-export');
+  const host = q('#qa-models');
   const modes = {consistency:'接口一致性', eval:'效果测试', perf:'性能测试'};
   const mean = '平均值', ranks = ['P50','P90','P95','P99'];
   const statuses = {consistent:'一致', different:'不一致', inconclusive:'无法判定', not_run:'未执行'};
@@ -141,15 +141,20 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   const picks = () => Object.fromEntries(Object.entries(report.sections).map(([mode,s]) => [mode, s.task.id]));
   const exportUrl = format => `/api/assessments/${report.target.id}/export?` +
     new URLSearchParams({...picks(),revision:report.revision,format});
+  function exportMenu(taskId) {
+    const label = taskId ? '导出本任务' : '导出评估报告';
+    const attrs = taskId ? `id="qa-task-export" data-task-id="${h(taskId)}"` : 'id="qa-export"';
+    return `<select ${attrs} class="qa-export" aria-label="${label}">
+      <option disabled selected value="">${label}</option>
+      <option value="html">HTML 完整报告</option><option value="xlsx">Excel 完整数据</option>
+    </select>`;
+  }
   function detail() {
     const t = report.target;
     host.innerHTML = `<div class="qa-row qa-heading">${button('data-list','返回模型列表')}
       <div class="qa-identity"><h3>${h(t.model)}</h3>${title(t)}</div>
       <a class="th-link-button" href="${h(exportUrl('html'))}&amp;inline=true" target="_blank" rel="noopener">预览完整报告</a>
-      <select id="qa-export" class="qa-export" aria-label="导出评估报告">
-        <option disabled selected value="">导出评估报告</option>
-        <option value="html">HTML 完整报告</option><option value="xlsx">Excel 完整数据</option>
-      </select></div>
+      ${exportMenu()}</div>
       <div class="qa-source">报告包含所选批次的全部用例、已留存的请求与响应、逐题明细，以及各性能场景的平均值和百分位。</div>
       ${Object.keys(modes).map(section).join('')}`;
   }
@@ -181,8 +186,10 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   }
 
   async function download(url, control) {
-    control.value = '';
-    control.disabled = true;
+    if (control) {
+      control.value = '';
+      control.disabled = true;
+    }
     try {
       const response = await fetch(url);
       if (!response.ok) {
@@ -199,7 +206,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     } catch (err) {
       showError(err);
     } finally {
-      control.disabled = false;
+      if (control) control.disabled = false;
     }
   }
 
@@ -251,17 +258,19 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   }
   q('[data-history-view="models"]').onclick = () => { if (host.hidden) switchView(true); };
   q('[data-history-view="tasks"]').onclick = () => switchView(false);
-  taskExport.addEventListener('change', e => {
-    e.stopPropagation();
-    download(`/api/tasks/${encodeURIComponent(state.taskId)}/export?format=${taskExport.value}`,taskExport);
-  });
-  function task(t) {
-    taskExport.hidden = ['queued','running'].includes(t.status);
+  function exportTask(id, format, control) {
+    if (state.stage !== 4 || state.taskId !== id || !['html','xlsx'].includes(format)) return;
+    return download(`/api/tasks/${encodeURIComponent(id)}/export?format=${format}`, control);
   }
+  q('#web-task-results').addEventListener('change', e => {
+    const menu = e.target;
+    if (menu.id !== 'qa-task-export') return;
+    e.stopPropagation();
+    exportTask(menu.dataset.taskId, menu.value, menu);
+  });
   function stageChanged() {
     if (currentStage === state.stage && state.stage !== 4) return;
     if (state.stage === 4) {
-      taskExport.hidden = true;
       if (inspect !== state.taskId) switchView(false);
       q('#qa-return').textContent = inspect ? '返回质量评估' : '返回历史任务';
     } else if (state.stage === 3 && !host.hidden) {
@@ -275,5 +284,5 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     } else if (state.stage !== 3) inspect = null;
     currentStage = state.stage;
   }
-  return {task,stageChanged};
+  return {exportMenu,exportTask,stageChanged};
 };
