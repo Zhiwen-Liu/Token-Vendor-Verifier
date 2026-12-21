@@ -48,43 +48,108 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
   }
   const channel = row => row.channel ? '渠道 ' + row.channel : '';
   const identity = row => [row.provider, channel(row), displayDate(row.created)].filter(Boolean).join(' · ');
-  const batchLabel = row => row.kind === 'archive' ? identity(row)+' · '+row.summary : identity(row);
-  const aligned = (a,b) => a.model.toLowerCase() === b.model.toLowerCase() && a.group === b.group;
+  function mismatch(a,b) {
+    if (a.model.toLowerCase() !== b.model.toLowerCase()) return '标准模型不同';
+    return a.group===b.group ? '' : '套件不同';
+  }
+  const aligned = (a,b) => !mismatch(a,b);
   const canSelect = t => t.status === 'succeeded' || (t.spec.mode === 'perf' && ['partial','early_stopped'].includes(t.status));
-  const singleSide = t => t.spec.mode === 'consistency' && t.spec.options?.operation==='record';
-  const selectable = t => canSelect(t) && !singleSide(t);
+  const finished = t => t.spec.mode === 'consistency' && !['queued','running'].includes(t.status);
   const byTime = (a,b) => (Date.parse(b.created)||0) - (Date.parse(a.created)||0);
   const idList = (ids,ref) => [...new Set(ref ? [ref,...ids] : ids)];
-  const valid = (s,ids,ref) => ids.length && (s.mode === 'consistency' || idList(ids,ref).length > 1);
+  const valid = (s,ids,ref) => s.mode === 'consistency' ? ids.length >= 2 : ids.length && idList(ids,ref).length > 1;
 
-  function historyButtons() {
+  // Task polling and search both redraw history. Reuse eligibility until the finished tasks change.
+  let catalog;
+  function interfaceCatalog() {
+    const key=JSON.stringify(tasks().filter(finished).map(t=>[t.id,t.status,t.finished,t.archive_classification]));
+    if (catalog?.key===key) return catalog;
+    const entry=catalog={key};
+    entry.ready=api('/comparisons/consistency').then(({items})=>{
+      entry.index=new Map(items.map(i=>[i.task_id,i]));
+    }).catch(error=>{entry.error=error;}).then(()=>{
+      if (entry!==catalog) return;
+      if (state.stage===3 && state.historyTab==='consistency') renderHistory();
+      if (state.stage===4 && current()?.id===state.taskId) report(current());
+    });
+    return entry;
+  }
+  function historyButtons(filtered,index,scope) {
     const n = marked[state.historyTab].size;
-    q('#cmp-selected').disabled = !n;
+    const isInterface = state.historyTab==='consistency';
+    q('#cmp-by-provider').hidden = isInterface;
+    q('#cmp-guide').hidden = isInterface;
+    q('#cmp-selected').disabled = isInterface ? !index || n < 2 : !n;
     q('#cmp-selected').textContent = n ? '对比所选（' + n + '）' : '对比所选';
     q('#cmp-clear').hidden = !n;
+    const hint=q('#cmp-hint');
+    hint.hidden=!isInterface;
+    if (!isInterface) return;
+    if (catalog?.error) {
+      if (hint.querySelector('button')) return;
+      hint.replaceChildren('暂时无法读取可对比批次。', button('重新加载',()=>{
+        catalog=null;
+        renderHistory();
+      },'retry-catalog','cmp-link'));
+      return;
+    }
+    let text=index?'勾选同一标准模型、同一套件的至少 2 批供应商实测，各自与原厂对比，无需重新测试。':'正在读取可对比批次…';
+    if (scope) {
+      const hidden=n-filtered.filter(t=>marked.consistency.has(t.id)).length;
+      text=[scope.model,scope.group_label,'已选 '+n+' 批',hidden?'有 '+hidden+' 批未在当前列表显示':'',
+        n===1?'再选 1 批即可对比':'各自与原厂对比'].filter(Boolean).join(' · ');
+    }
+    if (text!==hint.textContent) hint.textContent=text;
   }
   function history(filtered) {
+    if (state.stage===4 && current()?.id===state.taskId && finished(current())) report(current());
+    if (state.stage!==3) return;
+    const isInterface=state.historyTab==='consistency';
     const saved = marked[state.historyTab];
-    const available = new Set(tasks().filter(selectable).map(t => t.id));
-    for (const id of saved) if (!available.has(id)) saved.delete(id);
-    historyButtons();
+    const index=isInterface ? interfaceCatalog().index : null;
+    let scope;
+    if (isInterface) {
+      if (index) for (const id of saved) {
+        const item=index.get(id);
+        if (!item || item.disabled || (scope && !aligned(item,scope))) saved.delete(id);
+        else scope ||= item;
+      }
+    } else {
+      const available = new Set(tasks().filter(canSelect).map(t => t.id));
+      for (const id of saved) if (!available.has(id)) saved.delete(id);
+    }
+    historyButtons(filtered,index,scope);
     const rows = q('#web-history-rows').rows;
     filtered.forEach((t,i) => {
-      if (!selectable(t)) return;
-      const box = checkbox('选择批次 ' + t.spec.model + ' ' + displayDate(t.created) + ' #' + t.id.slice(0,8),
+      const item=index?.get(t.id);
+      const head=rows[i].querySelector('.th-task-head');
+      if (item?.disabled) {
+        head.append(el('small',item.disabled,'cmp-muted'));
+        return;
+      }
+      if (isInterface ? !item : !canSelect(t)) return;
+      const reason=scope && mismatch(item,scope);
+      const box = checkbox('选择批次 ' + (item ? item.model+' '+item.provider+' '+channel(item) : t.spec.model) + ' ' + displayDate(t.created) + ' #' + t.id.slice(0,8),
         saved.has(t.id), checked => {
           if (checked) saved.add(t.id); else saved.delete(t.id);
-          historyButtons();
+          if (isInterface) renderHistory(); else historyButtons();
         }, 'history-' + t.id);
       box.dataset.compareTask = t.id;
       const label = el('label', '', 'cmp-history-check');
+      if (reason) {
+        box.disabled=true;
+        box.setAttribute('aria-description',reason);
+        label.title=reason;
+        head.append(el('small',reason,'cmp-muted'));
+      }
       label.append(box);
-      rows[i].querySelector('.th-task-head').prepend(label);
+      head.prepend(label);
     });
   }
   function report(t) {
     const viewing = session?.inspect === t.id;
-    q('#cmp-task').hidden = viewing || !selectable(t);
+    const item=!viewing && finished(t) && interfaceCatalog().index?.get(t.id);
+    q('#cmp-task').hidden = viewing || (t.spec.mode==='consistency' ? !item || !!item.disabled : !canSelect(t));
     q('#cmp-resume').hidden = !viewing;
   }
   function stageChanged() {
@@ -98,6 +163,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       session = null;
       host.replaceChildren();
     }
+    if (state.stage===3) renderHistory();
   }
   function enter() {
     state.stage = 7;
@@ -113,7 +179,6 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       state.stage = 3;
       state.historyTab = s.mode;
       renderStages();
-      renderHistory();
       window.scrollTo(0,s.scroll);
     }
   }
@@ -130,7 +195,8 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     const warning = el('p',text,'cmp-info');
     warning.setAttribute('role','alert');
     if (reload) {
-      const retry=button('重新加载并选择',()=>open(s.mode,s.origin?[s.origin]:[],s.origin,false,s),'reload','cmp-link');
+      const ids=s.mode==='consistency' ? s.draft : s.origin ? [s.origin] : [];
+      const retry=button('重新加载并选择',()=>open(s.mode,ids,s.origin,false,s),'reload','cmp-link');
       warning.append(' ',retry);
     }
     host.querySelector('.cmp-heading').after(warning);
@@ -145,6 +211,33 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     s.columnMenu = false;
     s.settings = {};
   }
+  async function openInterface(s,ids,immediate,previous) {
+    if (previous) catalog=null;
+    const source=interfaceCatalog();
+    await source.ready;
+    if (session!==s) return;
+    if (source.error) throw source.error;
+    s.available=[...source.index.values()].filter(item=>!item.disabled);
+    s.index=new Map(s.available.map(i=>[i.id,i]));
+    const first=previous?.scope || s.index.get(ids[0]);
+    const selected=first ? ids.filter(id=>s.index.has(id) && aligned(s.index.get(id),first)) : [];
+    if ((!previous && selected.length!==ids.length) || (s.origin && !selected.includes(s.origin))) {
+      const id=ids.find(id=>!selected.includes(id));
+      throw new Error('任务 #'+id.slice(0,8)+' 暂不可比。'+(source.index.get(id)?.disabled || '请重新选择同一标准模型、同一套件的供应商实测批次。'));
+    }
+    if (!first) throw new Error('没有可用的同模型、同套件实测批次。');
+    setScope(s,first,selected);
+    if (!s.pool.length) throw new Error('没有可用的同模型、同套件实测批次。');
+    if (immediate && valid(s,selected)) await run(s,selected,'');
+    else {
+      picker(s);
+      if (previous) {
+        const message=el('p','已刷新可用批次，原厂对照将自动推荐。请确认选择后再开始对比。','cmp-note');
+        message.setAttribute('role','status');
+        host.querySelector('.cmp-heading').after(message);
+      }
+    }
+  }
   async function open(mode, taskIds, origin, immediate, previous=null) {
     const s = {mode, origin, originTab:previous?.originTab??state.taskTab, scroll:previous?.scroll??window.scrollY, inspect:'', results:null};
     session = s;
@@ -152,12 +245,12 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     header(s,'选择对比批次');
     host.append(el('p','正在读取可用批次…','cmp-note'));
     try {
+      if (mode==='consistency') return await openInterface(s,taskIds,immediate,previous);
       const {items} = await api('/comparisons/'+mode);
       if (session !== s) return;
       s.available = items.filter(i=>!i.disabled);
       s.index = new Map(s.available.map(i=>[i.id,i]));
       const batches = s.available.filter(i=>i.kind!=='upstream');
-      // Intersect possible reference versions before choosing any interface report.
       const byTask = taskIds.map(id => batches.filter(i=>i.task_id===id));
       const missing = byTask.findIndex(list=>!list.length);
       if (missing>=0) {
@@ -168,10 +261,8 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       const first = taskIds.length ? byTask[0].find(i=>byTask.every(list=>list.some(r=>aligned(i,r)))) :
         batches.find(i=>previous?.scope && aligned(i,previous.scope)) || batches[0];
       if (!first) {
-        if (taskIds.length) throw new Error(mode==='consistency' ?
-          '所选任务的原厂存档版本、模型或规则不同，请选择同一组任务。' : '请选择同一标准模型下的测试批次。');
-        throw new Error(mode==='consistency' ? '暂无可比批次。需要同一标准模型下有效的原厂 API 存档和供应商实测存档或已核实的对比报告。' :
-          '暂无可用批次，请先完成'+labels[mode]+'测试或导入本地实测基线。');
+        if (taskIds.length) throw new Error('请选择同一标准模型下的测试批次。');
+        throw new Error('暂无可用批次，请先完成'+labels[mode]+'测试或导入本地实测基线。');
       }
       const selected = byTask.map(list=>list.find(i=>aligned(i,first)).id);
       setScope(s,first,selected);
@@ -180,7 +271,8 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     } catch (error) {
       if (session !== s) return;
       header(s,'选择对比批次');
-      notice(s,error.message);
+      s.draft=taskIds;
+      notice(s,error.message,mode==='consistency' && !!catalog?.error);
     }
   }
 
@@ -217,7 +309,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     if (!selected && reference) {
       test.append(el('span','对照','cmp-mark'));
     } else {
-      const input=checkbox('选择 '+batchLabel(row),selected,on=>{
+      const input=checkbox('选择 '+identity(row)+(s.mode==='consistency'?' #'+row.task_id.slice(0,8):''),selected,on=>{
         if (on) s.draft.push(row.id);
         else {
           s.draft=s.draft.filter(id=>id!==row.id);
@@ -230,11 +322,11 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       test.append(input);
     }
     test.append(el('span',displayDate(row.created),'cmp-time'));
-    const badge=pinned?'当前报告':reference&&selected?'对照':latest&&!reference?'最新':selected?'已选':'';
+    const badge=pinned?'当前报告':reference&&selected?'对照':latest&&!reference&&s.mode!=='consistency'?'最新':selected?'已选':'';
     if (badge) test.append(el('span',badge,'cmp-mark'));
-    if (row.task_id) test.append(el('small','#'+row.task_id.slice(0,8),'cmp-muted'));
+    if (row.task_id && s.mode!=='consistency') test.append(el('small','#'+row.task_id.slice(0,8),'cmp-muted'));
     const summary=el('div',row.summary,'cmp-muted cmp-coverage');
-    const type={official_test:'原厂实测基线',vendor_test:'供应商实测基线',archive:'接口存档'}[row.kind];
+    const type={official_test:'原厂实测基线',vendor_test:'供应商实测基线'}[row.kind];
     if (type) summary.append(el('span',type,'cmp-sub'));
     wrapper.append(who,test,summary);
     return wrapper;
@@ -271,11 +363,38 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     }
     return wrap;
   }
-  function picker(s,key) {
-    const focus=key||document.activeElement?.dataset.focus;
-    const editing=!!s.results;
-    header(s,editing?'调整对比批次':'选择对比批次',editing);
-    const controls=el('div','','cmp-toolbar cmp-filters');
+  function interfaceBatches(s,controls,area) {
+    const search=el('input');
+    search.id='cmp-batch-search';
+    search.type='search';
+    search.placeholder='搜索供应商、渠道、时间或任务 ID';
+    search.setAttribute('aria-label','搜索历史批次');
+    search.value=s.batchQuery || '';
+    controls.append(el('strong',s.scope.model),el('span',s.scope.group_label,'cmp-muted'),search);
+    if (!s.origin && s.draft.length) controls.append(button('清空选择',()=>{s.draft=[];picker(s);},'clear','cmp-link'));
+    const heading=el('div','','cmp-run cmp-headings');
+    for (const text of ['供应商 / 渠道','历史批次','测试内容','任务 ID']) heading.append(el('span',text));
+    area.append(heading);
+    const list=el('div','','cmp-channel cmp-interface-batches');
+    const runs=s.pool.map(row=>{
+      const line=batchRow(s,row,true);
+      line.append(el('small','#'+row.task_id.slice(0,8),'cmp-muted cmp-fold'));
+      list.append(line);
+      return {line,text:[identity(row),row.task_id,row.summary].join(' ').toLowerCase()};
+    });
+    const empty=el('p','没有匹配的历史批次。','cmp-note');
+    function filter() {
+      s.batchQuery=search.value;
+      const term=s.batchQuery.trim().toLowerCase();
+      for (const {line,text} of runs) line.hidden=!text.includes(term);
+      empty.hidden=runs.some(({line})=>!line.hidden);
+    }
+    search.oninput=filter;
+    filter();
+    list.append(empty);
+    area.append(list);
+  }
+  function metricBatches(s,controls,area,editing) {
     const models=new Map();
     for (const row of s.available) {
       if (row.kind!=='upstream'&&!models.has(row.model.toLowerCase())) models.set(row.model.toLowerCase(),row);
@@ -288,18 +407,9 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       }));
     } else controls.append(el('strong',s.scope.model));
     controls.append(el('span',labels[s.mode]+'对比','cmp-muted'));
-    if (s.mode==='consistency') {
-      const groups=new Map(s.available.filter(i=>i.model.toLowerCase()===model).map(i=>[i.group,i]));
-      if (groups.size>1&&!locked) {
-        controls.append(select('原厂存档',[...groups.entries()].map(([k,v])=>[k,v.group_label]),s.scope.group,next=>{
-          setScope(s,groups.get(next),[]); picker(s);
-        }));
-      } else controls.append(el('span','原厂存档 · '+s.scope.group_label,'cmp-muted'));
-    }
     if (!s.origin && s.draft.length && !editing) {
       controls.append(button('清空选择',()=>{s.draft=[];if(s.draftRef&&!['official_test','vendor_test','upstream'].includes(s.index.get(s.draftRef).kind))s.draftRef='';picker(s);},'clear','cmp-link'));
     }
-    const area=el('section','','cmp-paper');
     const heading=el('div','','cmp-run cmp-headings');
     for (const text of ['供应商 / 渠道','测试批次','测试内容','历史批次']) heading.append(el('span',text));
     area.append(heading);
@@ -312,32 +422,50 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     }
     for (const rows of [...grouped.values()].sort((a,b)=>a[0].provider.localeCompare(b[0].provider,'zh-CN')||
           a[0].channel.localeCompare(b[0].channel,'zh-CN',{numeric:true}))) area.append(batchGroup(s,rows));
+  }
+  function picker(s,key) {
+    const focus=key||document.activeElement?.dataset.focus;
+    const scroll=host.querySelector('.cmp-interface-batches')?.scrollTop || 0;
+    const editing=!!s.results;
+    header(s,editing?'调整对比批次':'选择对比批次',editing);
+    const controls=el('div','','cmp-toolbar cmp-filters');
+    const area=el('section','','cmp-paper');
+    if (s.mode==='consistency') interfaceBatches(s,controls,area);
+    else metricBatches(s,controls,area,editing);
     const foot=el('div','','cmp-toolbar cmp-picker-foot');
     if (s.mode==='eval') foot.append(referenceControl(s,s.draft,s.draftRef,true));
+    if (s.mode==='consistency') foot.append(el('span', s.pool.length<2?'暂无其他同模型、同套件的供应商实测批次':
+      s.draftRef?'沿用手动指定的原厂对照':'自动推荐原厂对照','cmp-muted'));
     const ok=valid(s,s.draft,s.draftRef);
-    const extra=s.draftRef&&!s.draft.includes(s.draftRef);
+    const extra=s.mode==='eval'&&s.draftRef&&!s.draft.includes(s.draftRef);
     const status=el('span',ok?'已选 '+s.draft.length+' 批'+(extra?' + 1 份对照':''):
-      !s.draft.length?'尚未选择批次':s.mode==='perf'?'至少选择两个批次':'再选一批或更换对照','cmp-muted');
+      !s.draft.length?'尚未选择批次':s.mode==='eval'?'再选一批或更换对照':'至少选择两个批次','cmp-muted');
     status.setAttribute('role','status');
     const submit=button(editing?'更新对比':'开始对比',()=>run(s,s.draft,s.draftRef),'start','th-save-button');
     submit.disabled=!ok;
     foot.append(status,submit);
     area.append(foot);
     host.append(controls,area);
+    if (scroll) area.querySelector('.cmp-interface-batches').scrollTop=scroll;
     restoreFocus(focus,submit);
   }
   async function run(s,chosen,ref) {
     if (!valid(s,chosen,ref)) return;
-    const ids=idList(chosen,ref);
+    const isInterface=s.mode==='consistency';
+    const ids=isInterface ? [...chosen] : idList(chosen,ref);
     const revisions=Object.fromEntries(ids.map(id=>[id,s.index.get(id).revision]));
     const prior=s.results;
+    if (isInterface && ref) revisions[ref]=prior.comparison.references.find(r=>r.id===ref).revision;
+    s.draft=chosen.slice();
     header(s,'读取对比结果…');
     try {
       const response=await api('/comparisons/'+s.mode,'POST',{ids,revisions,reference:ref});
       if (session!==s) return;
-      s.results={ids:[...chosen],ref,rows:response.rows};
+      if (isInterface && prior && (ids.length!==prior.ids.length || ids.some((id,i)=>id!==prior.ids[i]))) s.settings={};
+      s.results={ids:[...chosen],ref,rows:response.rows,comparison:response};
       s.columnMenu=false;
       showResults(s);
+      if (isInterface && !s.origin) marked.consistency=new Set(ids);
       host.scrollIntoView({block:'start'});
     } catch (e) {
       if (session!==s) return;
@@ -383,21 +511,22 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     }
     return wrap;
   }
+  async function openReport(s,item) {
+    s.inspect=item.task_id;
+    s.resultScroll=window.scrollY;
+    state.taskTab='results';
+    try {
+      await viewTask(item.task_id);
+      if (s===session) q('#cmp-resume').scrollIntoView({block:'start'});
+    } catch (e) {
+      if (s===session) {s.inspect='';enter();notice(s,e.message);}
+    }
+  }
   function nameCell(s,item) {
     const th=el('th','','cmp-name');
     th.scope='row';
     if (item.task_id) {
-      const open=button(item.provider+' ›',async()=>{
-        s.inspect=item.task_id;
-        s.resultScroll=window.scrollY;
-        state.taskTab='results';
-        try {
-          await viewTask(item.task_id);
-          if (s===session) q('#cmp-resume').scrollIntoView({block:'start'});
-        } catch (e) {
-          if (s===session) {s.inspect='';enter();notice(s,e.message);}
-        }
-      },'report-'+item.id,'cmp-link');
+      const open=button(item.provider+' ›',()=>openReport(s,item),'report-'+item.id,'cmp-link');
       open.setAttribute('aria-label','查看原报告 '+identity(item));
       th.append(open);
     } else th.append(el('strong',item.provider));
@@ -409,7 +538,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       if (item.task_id && s.results.rows.some(r=>r.id!==item.id&&identity(r)===identity(item))) {
         th.append(el('span','#'+item.task_id.slice(0,8),'cmp-sub'));
       }
-      if (!item.task_id) th.append(el('span',item.kind==='archive'?item.summary:'本地实测基线','cmp-sub'));
+      if (!item.task_id) th.append(el('span','本地实测基线','cmp-sub'));
     }
     return th;
   }
@@ -422,6 +551,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     root.replaceChildren();
     renderers[s.mode]({
       root,rows,reference:rows.find(r=>r.id===ref)||null,state:s.settings,
+      comparison:s.results.comparison,manual:!!ref,changeReference:id=>run(s,ids,id),openReport:item=>openReport(s,item),displayDate,
       refresh:()=>refresh(s),el,nameCell:item=>nameCell(s,item),columns:(...args)=>columns(s,...args)
     });
     if (s.mode==='eval') root.querySelector('.cmp-toolbar').prepend(referenceControl(s,ids,ref,false));
@@ -431,16 +561,16 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
   }
   function showResults(s) {
     const {ids,ref,rows}=s.results;
-    const head=header(s,s.scope.model+' · '+(s.mode==='consistency'?'接口差异矩阵':labels[s.mode]+'对比'));
-    head.append(button('调整批次',()=>{
+    const isInterface=s.mode==='consistency';
+    const head=header(s,s.scope.model+' · '+(isInterface?'接口对比':labels[s.mode]+'对比'));
+    head.append(button(isInterface?'调整批次（'+ids.length+'）':'调整批次',()=>{
       s.draft=ids.slice();
       s.draftRef=ref;
+      s.batchQuery='';
       picker(s,'back');
     },'adjust'));
-    const summary=s.mode==='consistency'?'原厂存档 · '+s.scope.group_label:
-      '已选 '+ids.length+' 批'+(rows.length>ids.length?' + 1 份对照':'');
-    head.lastChild.before(el('span',summary,'cmp-muted'));
-    const content=el('section','','cmp-content cmp-paper');
+    if (!isInterface) head.lastChild.before(el('span','已选 '+ids.length+' 批'+(rows.length>ids.length?' + 1 份对照':''),'cmp-muted'));
+    const content=el('section','',isInterface?'cmp-content cmp-interface-content':'cmp-content cmp-paper');
     host.append(content);
     refresh(s);
   }

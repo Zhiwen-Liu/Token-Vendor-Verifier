@@ -431,12 +431,13 @@
           <h3 id="th-history-heading">任务列表 <small id="web-history-count" class="th-small"></small></h3>
           <div class="cmp-toolbar">
             <button type="button" class="th-link-button" id="cmp-clear" hidden>清空选择</button>
-            <button type="button" class="cmp-button" id="cmp-by-provider">按供应商选择</button>
+            <button type="button" class="cmp-button" id="cmp-by-provider" hidden>按供应商选择</button>
             <button type="button" class="th-save-button" id="cmp-selected" disabled>对比所选</button>
           </div>
         </div>
+        <p class="th-note" id="cmp-hint" role="status" hidden></p>
         <div class="th-table-wrap"><table class="th-history-table"><thead><tr><th scope="col">任务</th><th scope="col">测试内容</th><th scope="col">状态</th><th scope="col">时间</th><th scope="col">操作</th></tr></thead><tbody id="web-history-rows"><tr><td colspan="5">暂无测试任务。</td></tr></tbody></table></div>
-        <p class="th-note">点击「查看结果」可导出本任务。勾选同一模型的多次测试可对比批次，无需发起测试。</p>
+        <p class="th-note">点击「查看结果」可导出本任务。<span id="cmp-guide">勾选同一模型的多次测试可对比批次，无需发起测试。</span></p>
       </section>
       </div>
       <div id="qa-models" hidden aria-live="polite"></div>

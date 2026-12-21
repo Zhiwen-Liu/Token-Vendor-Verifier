@@ -29,6 +29,8 @@ def _catalog(store, mode):
             raise ValueError('批次标识有冲突，请核对来源')
         # Do not send internal paths, raw reports, task specs or authentication details.
         public = {k: item.get(k) or '' for k in PUBLIC}
+        if mode == 'consistency':
+            public.update(operation=item.get('operation', ''), retest=bool(item.get('retest')))
         public['revision'] = baselines.digest([public, item.get('_revision')])
         index[key] = (item, public)
     return index
@@ -38,9 +40,11 @@ def _compare(store, mode, body):
     ids = body.ids
     if len(set(ids)) != len(ids):
         raise ValueError('同一批次只能选择一次')
-    if mode != 'consistency' and len(ids) < 2:
+    if len(ids) < 2:
+        if mode == 'consistency':
+            raise ValueError('请至少选择两个供应商实测批次')
         raise ValueError('请至少选择两个不同批次，或选择一个批次和一份对照')
-    if body.reference and (mode != 'eval' or body.reference not in ids):
+    if body.reference and mode != 'consistency' and (mode != 'eval' or body.reference not in ids):
         raise ValueError('对照必须来自本次效果对比')
 
     index = _catalog(store, mode)
@@ -54,13 +58,15 @@ def _compare(store, mode, body):
         if public['kind'] == 'upstream' and key != body.reference:
             raise ValueError('腾讯上游参考仅可用于效果对照')
         if not public['model'] or (mode == 'consistency' and not public['group']):
-            raise ValueError('批次缺少标准模型或原厂存档信息')
+            raise ValueError('批次缺少标准模型或厂商套件信息')
         items.append((item, public))
     if len({(p['model'].casefold(), p['group']) for _, p in items}) != 1:
-        raise ValueError('请使用同一标准模型，接口批次还须使用同一版原厂存档及兼容规则')
+        raise ValueError('请选择同一标准模型和厂商套件的实测批次' if mode == 'consistency' else '请使用同一标准模型')
 
     source = SOURCES[mode]
     try:
+        if mode == 'consistency':
+            return compare_consistency.matrix(store, items, index, body.reference, body.revisions)
         return {'rows': [dict(p, data=source.load(store, item)) for item, p in items]}
     except OSError as exc:
         raise HTTPException(409, '批次文件不可用，请重新选择') from exc

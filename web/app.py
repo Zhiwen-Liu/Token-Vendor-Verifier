@@ -1474,10 +1474,9 @@ def create_app(data_dir=None, run_jobs=True):
                 interface_archives.check_target_classification(
                     arc, opts.get(prefix + '-standard-model'), opts.get(prefix + '-source-kind'))
                 archive_updated = arc['updated']
-                if op in ('compare', 'direct'):
-                    # A later edit of the destination must not change what B represented.
-                    archive_classification = dict(id=target_id, standard_model=arc.get('standard_model') or '',
-                                                  source_kind=arc['source_kind'])
+                # Keep the measurement's identity even if its destination is later reclassified.
+                archive_classification = dict(id=target_id, standard_model=arc.get('standard_model') or '',
+                                              source_kind=arc['source_kind'])
                 origin = spec.get('target_b') or dict(model=spec['model'], provider_name=opts.get('provider-name'))
                 binding = {**(target_b or obj), **origin, 'channel': (origin if target_b else opts).get('channel', '')}
                 conflicts = interface_archives.source_differences(arc, binding)

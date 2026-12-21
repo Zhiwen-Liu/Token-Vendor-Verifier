@@ -6,6 +6,7 @@ import sys
 from tvv.consistency import VERSION
 from tvv.consistency.catalog import ARCHIVE_TAGS, DEFAULTS, DEFAULT_PROFILE, PROFILES, PROTOCOLS, catalog, matches_task_signature, plan
 from . import interface_archives
+from .interface_history import measurement_identity
 
 
 def metadata():
@@ -108,7 +109,9 @@ def reference_snapshot(store, spec, source=None):
             raise ValueError('请选择已完成的原厂参考采集任务')
         saved = summary(store, reference_id)
         if saved is None: raise ValueError('参考记录已不存在，请重新采集')
+        meta = measurement_identity(task)
         saved = {**saved, 'identity': dict(task_id=reference_id, model=task['spec']['model'],
+                  source_kind=meta['source_kind'], standard_model=meta['standard_model'],
                   object_name=task['object']['name'], provider_name=task['spec']['options'].get('provider-name', 'unknown'),
                   url=task['object']['url'], created=task['created'],
                   **({'channel': task['spec']['options']['channel']} if task['spec']['options'].get('channel') else {}))}

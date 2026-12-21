@@ -6,44 +6,8 @@ from tvv.consistency import VERSION
 from tvv.consistency.catalog import normalize
 from tvv.consistency.checks import compare
 from tvv.consistency.report import LABELS, SEVERITY_SHORT
+from .interface_history import _read, _report, frozen_reference
 from . import baselines, compare_consistency, interface_archives as archives
-
-
-def _index(rows):
-    by_id = {}
-    if not isinstance(rows, list):
-        raise ValueError('缺少接口用例清单')
-    for row in rows:
-        cid = row.get('id') if isinstance(row, dict) else None
-        if not isinstance(cid, str) or not archives._CASE_ID_RE.fullmatch(cid) or cid in by_id:
-            raise ValueError('接口报告中的用例 ID 无效或重复')
-        by_id[cid] = row
-    return by_id
-
-
-def _read(path):
-    if path.is_symlink():
-        raise ValueError('接口证据路径无效')
-    return archives._read_json(path) or {}
-
-
-def _report(store, task):
-    spec = task['spec']
-    if spec['mode'] != 'consistency' or not archives._ID_RE.fullmatch(task['id']):
-        raise ValueError('请选择原接口对比任务')
-    folder = store.directory / 'tasks' / task['id']
-    results = archives._task_results_dir(folder)
-    if (folder.parent.is_symlink() or folder.is_symlink()
-            or results.resolve() != folder.resolve() / results.relative_to(folder)):
-        raise ValueError('接口报告路径无效')
-    summary = _read(results / 'summary.json')
-    rows = _index(summary.get('cases', []))
-    ids = spec.get('case_ids') or []
-    if (not isinstance(ids, list) or not ids
-            or any(not isinstance(cid, str) or not archives._CASE_ID_RE.fullmatch(cid) for cid in ids)
-            or len(set(ids)) != len(ids) or rows.keys() - set(ids)):
-        raise ValueError('接口报告与原任务用例不一致')
-    return folder, results, summary, rows
 
 
 def _outcome(cid, row, item, results, direct):
@@ -117,19 +81,7 @@ def _reference(task, folder, results, summary, direct):
             identity['standard_model'] = spec['standard_model']
         return dict(schema='tvv-interface/v1', rules_version=VERSION, identity=identity,
                     spec={'options': {'profile': opts['profile']}}), {}
-    path = results / 'reference.json'
-    snapshot = _read(path if path.exists() or path.is_symlink() else folder / 'reference.json')
-    identity = snapshot.get('identity')
-    if (not isinstance(identity, dict) or not identity or identity != summary.get('reference')
-            or (task.get('reference_identity') and identity != task['reference_identity'])
-            or not isinstance(snapshot.get('spec'), dict)
-            or not isinstance(snapshot['spec'].get('options'), dict)
-            or snapshot['spec']['options'].get('profile') != opts['profile']):
-        raise ValueError('原任务参考快照缺失或与当时的对照不一致，无法复测')
-    ref = 'archive:' + str(identity['archive_id']) if identity.get('archive_id') else identity.get('task_id')
-    if ref != opts['reference']:
-        raise ValueError('原任务参考快照与所选来源不一致，无法复测')
-    return snapshot, _index(snapshot.get('cases'))
+    return frozen_reference(task, folder, results, summary)
 
 
 def _checked_reference(profile, item, row, results, direct, frozen, identity):

@@ -1,7 +1,8 @@
 """Read-only interface matrix. No task creation, archive repair or model calls."""
-from dataclasses import dataclass
-from pathlib import Path
+from datetime import timedelta, timezone
 import re
+
+from fastapi import HTTPException
 
 from tvv.consistency import VERSION
 from tvv.consistency.catalog import PROFILES, PROTOCOLS
@@ -9,6 +10,7 @@ from tvv.consistency.checks import compare
 
 from . import interface_archives as archives
 from .baselines import digest
+from .interface_history import _read, _report, frozen_reference, measurement_identity
 
 
 def _model(row):
@@ -20,39 +22,6 @@ def _provider(row):
     if not name or name == 'unknown':
         name = row.get('object_name') or row.get('name') or '未知供应商'
     return name
-
-
-@dataclass
-class _Snapshot:
-    row: dict
-    path: Path
-    index: dict
-    valid: set
-    key: str
-    label: str
-    created: str
-    superseded: str
-
-
-def _fingerprint(row, path, index):
-    # Two versions can have identical index entries but different wire data.
-    # Archive writes replace files atomically, including version checkouts.
-    stamps = []
-    if (path / 'cases').is_symlink():
-        raise ValueError('存档路径无效')
-    for cid in sorted(index):
-        if not archives._CASE_ID_RE.fullmatch(cid):
-            raise ValueError('用例标识无效')
-        file = path / 'cases' / f'{cid}.json'
-        if file.is_symlink():
-            raise ValueError('用例路径无效')
-        if not file.is_file():
-            stamps.append(None)
-            continue
-        stat = file.stat()
-        stamps.append((stat.st_ino, stat.st_size, stat.st_mtime_ns))
-    return digest([VERSION, row['id'], row['profile'], _model(row), row['source_kind'],
-                   [row[k] for k in archives.versions.BINDINGS], path.name, index, stamps])[:32]
 
 
 def _versions(store, row):
@@ -75,200 +44,6 @@ def _versions(store, row):
         yield path, {**row, **binding}, '历史版 ' + path.name[:6], meta['created']
 
 
-def _snapshots(store):
-    records = store.rows("SELECT * FROM interface_archives WHERE source_kind IN ('vendor','official') "
-                         "ORDER BY updated DESC")
-    result = []
-    for record in records:
-        if not archives._ID_RE.fullmatch(record['id']) or record['profile'] not in PROFILES:
-            continue
-        items = archives._catalog_by_id(record['profile'])
-        for path, row, version, superseded in _versions(store, record):
-            # Require a saved index here, even if a partial one could be reconstructed.
-            if (path / 'index.json').is_symlink():
-                continue
-            index = (archives._read_json(path / 'index.json') or {}).get('cases')
-            if not _model(row) or not isinstance(index, dict):
-                continue
-            try:
-                if any(archives.source_differences(row, entry.get('source') or {}) for entry in index.values()):
-                    continue
-                valid = {cid for cid, entry in index.items() if cid in items and archives._entry_is_complete(entry)
-                         and archives._entry_sig_matches(entry, row['profile'], items[cid])}
-                if not valid:
-                    continue
-                key = _fingerprint(row, path, index)
-                created = max(index[cid].get('captured_at') or '' for cid in valid) or row['updated']
-            except (OSError, ValueError, TypeError, AttributeError):
-                continue
-            if not archives._parse_iso(created):
-                continue
-            label = f"{row['name']} · {version} · {created[:10]}"
-            result.append(_Snapshot(row, path, index, valid, key, label, created, superseded))
-    return sorted(result, key=lambda s: (not s.superseded, s.superseded, s.created), reverse=True)
-
-
-def _base(reference):
-    return dict(model=_model(reference.row), group=reference.key, group_label=reference.label,
-                _reference=reference)
-
-
-def _archive_item(ref, vendor):
-    if (vendor.row['profile'] != ref.row['profile'] or _model(ref.row).casefold() != _model(vendor.row).casefold()
-            or not ref.valid.intersection(vendor.valid)):
-        return None
-    return dict(**_base(ref), id=f'archive:{vendor.key}:{ref.key}', task_id='', kind='archive',
-                created=vendor.created, provider=_provider(vendor.row), channel=vendor.row['channel'],
-                summary=f'{vendor.label} · {len(vendor.valid)} 个有效用例', _vendor=vendor)
-
-
-def _live_target(task, report, target):
-    """Resolve B from frozen data only. An archive ID can be reclassified later."""
-    opts = task['spec']['options']
-    recorded = report['spec']['options']
-    if any(opts.get(k) != recorded.get(k) for k in opts.keys() | recorded.keys() if k.startswith('sync-archive-')):
-        raise ValueError('平台 B 的存档配置与原报告不一致')
-    archive_id = opts.get('sync-archive-id')
-    kind = opts.get('sync-archive-source-kind')
-    model = opts.get('sync-archive-standard-model')
-    if 'archive_classification' in task:
-        frozen = task['archive_classification']
-        if (not archive_id or frozen.get('id') != archive_id
-                or (kind is not None and kind != frozen.get('source_kind'))
-                or (model is not None and model != frozen.get('standard_model'))):
-            raise ValueError('平台 B 的同步目标与存档归类快照不一致')
-        kind, model = frozen.get('source_kind'), frozen.get('standard_model')
-    if kind == 'official' or opts.get('sync-archive-tag') == 'official':
-        raise ValueError('平台 B 是原厂 API，不能作为供应商实测参与对比')
-    if archive_id or opts.get('sync-archive-name'):
-        # Old tasks may only have an ID and a timestamp. Neither identifies
-        # the original source kind or a possible standard model override.
-        if kind != 'vendor' or (archive_id and not isinstance(model, str)):
-            raise ValueError('原报告未保存平台 B 的完整供应商归类，请选择已归类的供应商实测存档')
-    live = task['spec'].get('target_b') or task['spec']
-    if (task.get('target_b') or task.get('object') or {}).get('is_official'):
-        raise ValueError('平台 B 是原厂 API，不能作为供应商实测参与对比')
-    return {**target, 'standard_model': model or live.get('standard_model') or target.get('standard_model')}
-
-
-def _report_item(store, task, refs):
-    spec, tid = task['spec'], task['id']
-    opts = spec['options']
-    op, profile = opts['operation'], opts['profile']
-    if op == 'record':
-        raise ValueError('单侧采集没有一致性结论，请在按供应商选择中使用已归类的存档')
-    if task['status'] != 'succeeded':
-        raise ValueError('仅已完成的接口对比报告可用')
-    if op not in ('direct', 'compare', 'offline_compare') or not archives._ID_RE.fullmatch(tid):
-        raise ValueError('历史任务类型不支持对比')
-    folder = store.directory / 'tasks' / tid
-    results = archives._task_results_dir(folder)
-    if (folder.is_symlink() or not results.resolve().is_relative_to(folder.resolve())
-            or (results / 'summary.json').is_symlink() or (results / 'reference.json').is_symlink()
-            or (folder / 'reference.json').is_symlink()):
-        raise ValueError('接口报告路径无效')
-    report = archives._read_json(results / 'summary.json') or {}
-    if (not report.get('cases') or report.get('operation') != op or report.get('status') != 'completed'
-            or report['spec']['options']['profile'] != profile):
-        raise ValueError('没有可用的接口对比报告')
-    version = report.get('rules_version')
-    if version != spec.get('rules_version') or version not in (VERSION, '7'):
-        raise ValueError('历史报告的判定规则与当前版本不同')
-    cases = {c['id']: c for c in report['cases']}
-    if len(cases) != len(report['cases']):
-        raise ValueError('报告中有重复用例')
-    if op == 'compare':
-        a = report.get('reference') or {}
-        b = dict(model=spec['model'], provider_name=opts['provider-name'], channel=opts.get('channel'),
-                 name=task['object']['name'])
-    else:
-        a, b = report['targets']['a'], report['targets']['b']
-    if op in ('compare', 'direct'):
-        b = _live_target(task, report, b)
-    if (a.get('mixed') or b.get('mixed') or a.get('source_kind') == 'vendor'
-            or b.get('source_kind') == 'official'):
-        raise ValueError('需要同一原厂对照与来源明确的供应商实测')
-    archive_id = a.get('archive_id')
-    origin = tid if op == 'direct' else a.get('task_id')
-    # A single changed request must not disqualify the rest of a v7 batch.
-    # Only compatible IDs participate in selecting a frozen reference, then
-    # exact timestamps and original evidence are still mandatory for each.
-    compatible = set(cases)
-    if version != VERSION:
-        definitions = archives._catalog_by_id(profile)
-        compatible = {cid for cid, c in cases.items() if cid in definitions and
-                      archives._entry_sig_matches(c if op == 'compare' else c.get('platform_b') or {},
-                                                  profile, definitions[cid])}
-        if not compatible:
-            raise ValueError('用例请求条件已变化，请补采后再对比')
-    candidates = [r for r in refs if r.row['profile'] == profile and compatible <= r.valid
-                  and (r.row['id'] == archive_id if archive_id else origin and all(
-                      (r.index[cid].get('source') or {}).get('task_id') == origin for cid in compatible))]
-    if not candidates:
-        raise ValueError('未找到同一原厂存档版本，无法横向对比')
-    # Live comparisons pin their A side in reference.json. Offline reports and
-    # direct runs put compact A observations in the summary. Matching by archive
-    # name or model alone would silently move a report to a newer reference.
-    if op == 'compare':
-        _, frozen = archives._task_reference(folder, results)
-    else:
-        frozen = {cid: c.get('platform_a') or {} for cid, c in cases.items()}
-    refs = [r for r in candidates if all(
-        frozen.get(cid, {}).get('captured_at') and frozen[cid]['captured_at'] == r.index[cid].get('captured_at')
-        for cid in compatible)]
-    if not refs:
-        raise ValueError('原厂证据不匹配或快照缺失')
-    # If unrelated cases changed, prefer the historical version that was
-    # current at execution. The wire data is compared again when opening.
-    before = [r for r in refs if r.superseded and r.superseded >= task['created']]
-    ref = min(before, key=lambda r: r.superseded) if before else refs[0]
-    model = _model(ref.row).casefold()
-    if (_model(b).casefold() != model or (_model(a).casefold() != model and archive_id)):
-        raise ValueError('供应商与原厂的标准模型不同')
-    label = '历史报告' if version == VERSION else f'按当前规则离线复核 {len(compatible)} 项'
-    return dict(**_base(ref), id=f'{tid}:{ref.key}', task_id=tid, kind='task',
-                created=task['created'], provider=_provider(b), channel=b.get('channel') or '',
-                summary=f'{label} · {len(cases)} 个用例', _task=task, _revision=digest(report),
-                _compatible=compatible)
-
-
-@archives._locked
-def catalog(store, tasks):
-    snapshots = _snapshots(store)
-    refs = [r for r in snapshots if r.row['source_kind'] == 'official']
-    vendors = [r for r in snapshots if r.row['source_kind'] == 'vendor']
-    items = [item for ref in refs for vendor in vendors if (item := _archive_item(ref, vendor))]
-    for task in tasks:
-        try:
-            items.append(_report_item(store, task, refs))
-        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
-            reason = str(exc) if isinstance(exc, ValueError) else '报告信息不完整'
-            items.append(dict(id=task['id'], task_id=task['id'], kind='task', model=task['spec'].get('model', ''),
-                              provider='', channel='', summary='', group='', group_label='',
-                              created=task.get('created', ''), disabled=reason))
-    return items
-
-
-def _read_cases(store, snapshot):
-    # Recheck version and identity under the archive lock. A stale selection
-    # must fail closed, even if its archive has since been renamed/reclassified.
-    row = archives._get_row(store, snapshot.row['id'])
-    if snapshot.path.is_symlink() or (snapshot.path / 'index.json').is_symlink():
-        raise ValueError('存档路径无效')
-    index = (archives._read_json(snapshot.path / 'index.json') or {}).get('cases')
-    if (row['updated'] != snapshot.row['updated'] or not isinstance(index, dict)
-            or _fingerprint(snapshot.row, snapshot.path, index) != snapshot.key):
-        raise ValueError('存档已变化，请重新选择对比批次')
-    result = {}
-    for cid in index:
-        raw = archives._read_json(archives._case_path(snapshot.path, cid)) or {}
-        if (not isinstance(raw.get('source', {}), dict)
-                or archives.source_differences(snapshot.row, raw.get('source') or {})):
-            raise ValueError('存档混合了不同来源，无法对比')
-        result[cid] = raw
-    return result
-
-
 def _detail(comparison):
     # Explicit public projection. Wire data, endpoints, headers and observed
     # user content belong in the original report, not in the comparison API.
@@ -286,93 +61,375 @@ def _detail(comparison):
                 observations=notes, is_default=comparison.get('is_default') is True)
 
 
-def _wire_records(case):
-    """A re-parsed snapshot can have newer derived observations than its source."""
-    evidence = case.get('evidence')
-    if not isinstance(evidence, list) or not all(isinstance(ev, dict) for ev in evidence):
-        return []
-    return [{k: v for k, v in ev.items() if k != 'observed'} for ev in evidence]
+_INVALID = (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError, OverflowError)
 
 
-def _historical(store, item, reference, definitions):
-    task = item['_task']
-    folder = store.directory / 'tasks' / task['id']
-    results = archives._task_results_dir(folder)
-    report = archives._read_json(results / 'summary.json') or {}
-    if digest(report) != item['_revision']:
-        raise ValueError('原报告已变化，请重新选择对比批次')
-    live = report['operation'] == 'compare'
-    frozen = archives._task_reference(folder, results)[1] if live else {}
+def _stamp(path):
+    if path.is_symlink():
+        raise ValueError('历史证据文件路径无效')
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _measurement(store, task, catalogs):
+    spec = task['spec']
+    opts = spec['options']
+    op, profile = opts['operation'], opts['profile']
+    if op == 'offline_compare':
+        raise ValueError('离线对比没有新增实测，请选择原始供应商任务')
+    if op not in ('direct', 'record', 'compare') or task['status'] != 'succeeded':
+        raise ValueError('仅支持已完成的接口实测任务')
+    folder, results, report, cases = _report(store, task)
+    recorded = report.get('spec') or {}
+    saved = recorded.get('options') or {}
+    if profile not in PROFILES:
+        raise ValueError('旧版套件已停用，原报告仍可查看。请用当前套件重新采集后对比')
+    if (not cases or report.get('status') != 'completed' or report.get('operation') != op
+            or saved.get('profile') != profile or saved.get('operation') != op):
+        raise ValueError('没有可用的接口实测报告')
+    version = report.get('rules_version')
+    if version != spec.get('rules_version') or version not in (VERSION, '7'):
+        raise ValueError('历史报告的判定规则与当前版本不兼容')
+    if any(opts.get(k) != saved.get(k) for k in opts.keys() | saved.keys()
+           if k.startswith(('sync-archive-', 'archive-'))):
+        raise ValueError('存档配置与原报告不一致')
+    if (any(recorded.get(k) != spec.get(k) for k in ('object_id', 'model', 'standard_model', 'target_b'))
+            or any(opts.get(k) != saved.get(k) for k in ('provider-name', 'channel'))):
+        raise ValueError('实测对象与原报告不一致')
+    if op == 'direct':
+        for side, obj, live in [('a', task['object'], spec), ('b', task['target_b'], spec['target_b'])]:
+            target = report['targets'][side]
+            if target['id'] != obj['id'] or target['model'] != live['model']:
+                raise ValueError('实测对象与原报告不一致')
+    target = measurement_identity(task)
+    if profile not in catalogs:
+        catalogs[profile] = archives._catalog_by_id(profile)
+    definitions = catalogs[profile]
+    suffix = '.b.json' if op == 'direct' else '.json'
+    stamps = {cid: _stamp(results / (cid + suffix)) for cid in cases}
+    entries = {cid: (row.get('platform_b') or {}) if op == 'direct' else row for cid, row in cases.items()}
+    compatible = {cid for cid, entry in entries.items() if cid in definitions and stamps[cid]
+                  and archives._entry_sig_matches(entry, profile, definitions[cid])}
+    disabled = ''
+    if target['source_kind'] == 'official':
+        disabled = '原厂 API 仅用于对照，请选择供应商实测批次'
+    elif target['source_kind'] != 'vendor':
+        disabled = '原报告未保存完整的供应商归类，请选择其他实测任务'
+    elif not compatible:
+        disabled = '实测证据缺失或请求条件已变化，请补采后再对比'
+    elif not any(entries[c].get('evidence_complete', entries[c].get('reference_usable')) for c in compatible):
+        disabled = '没有完整的供应商响应证据，请补采后再对比'
+    label = '供应商复测' if task.get('retest_of') else {
+        'record': '单侧采集', 'compare': '对比存档', 'direct': '双侧直比'}[op]
+    return dict(model=_model(target), provider=_provider(target), channel=target['channel'],
+                group=profile, group_label=PROFILES[profile]['name'], disabled=disabled,
+                summary=f'{label} · {len(cases)} 个用例', _task=task, _target=target,
+                _folder=folder, _results=results, _reference=report.get('reference'),
+                _revision=digest([VERSION, report, stamps]), _stamps=stamps,
+                _captures={cid: row.get('captured_at') for cid, row in entries.items()},
+                _left={cid: (row.get('platform_a') or {}).get('captured_at') for cid, row in cases.items()}
+                if op == 'direct' else {}, _compatible=compatible)
+
+
+def catalog(store, tasks):
+    # One row per historical measurement. Do not read response bodies on every
+    # visit to history, or expand each task into one row per matching archive.
+    catalogs, items = {}, []
+    for task in tasks:
+        spec = task['spec']
+        item = dict(id=task['id'], task_id=task['id'], kind='task', created=task.get('created', ''),
+                    model=spec.get('model', ''), operation=spec.get('options', {}).get('operation', ''),
+                    retest=bool(task.get('retest_of')))
+        try:
+            item.update(_measurement(store, task, catalogs))
+        except _INVALID as exc:
+            item['disabled'] = str(exc) if isinstance(exc, ValueError) else '报告信息不完整'
+        items.append(item)
+    return items
+
+
+def _checked(profile, definition, raw, model, captured):
+    """Re-parse the actual exchange. Retain only what the behavioral judge needs."""
+    if not archives._parse_iso(captured) or raw.get('captured_at') != captured:
+        raise ValueError('证据采集时间不一致')
+    case = archives.checked_case(profile, definition, raw)
+    if case['evidence'][0]['request']['model'] != model:
+        raise ValueError('证据模型与任务不一致')
+    return {k: case[k] for k in ('case_signature', 'checks', 'facts', 'is_default', 'evidence_complete')}
+
+
+def _supplier(item, definitions):
+    folder = item['_results']
+    suffix = '.b.json' if item['operation'] == 'direct' else '.json'
     cells = {}
-    for case in report['cases']:
-        cid = case['id']
-        if cid not in item['_compatible']:
-            cells[cid] = dict(status='inconclusive', reason='请求条件已变化，需补采')
+    for cid in item['_task']['spec']['case_ids']:
+        if cid not in item['_captures']:
+            cells[cid] = dict(status='not_run', reason='本批次已选该用例，但未执行')
             continue
-        expected = reference[cid]
-        source = results / f'{cid}.a.json'
-        if not live and source.is_symlink():
-            raise ValueError('历史证据文件路径无效')
-        left = frozen.get(cid, {}) if live else archives._read_json(source) or {}
-        original = _wire_records(expected)
-        if (not original or _wire_records(left) != original
-                or left.get('captured_at') != expected.get('captured_at')):
-            raise ValueError('历史报告与选定原厂版本的证据不一致，请重新选择')
-        right = case if live else case.get('platform_b') or {}
-        profile = item['_reference'].row['profile']
-        if not all(archives._entry_sig_matches(row, profile, definitions[cid]) for row in (expected, left, right)):
-            cells[cid] = dict(status='inconclusive', reason='请求规则不一致，无法验证')
-        elif report.get('rules_version') != VERSION:
-            # Never mix persisted, answer-based v7 verdicts with v8 results.
-            # Rebuild both sides in memory and leave the original task intact.
-            path = results / (cid + ('.json' if live else '.b.json'))
-            if path.is_symlink():
-                raise ValueError('历史证据文件路径无效')
-            candidate = archives._read_json(path) or {}
-            try:
-                if not right.get('captured_at') or candidate.get('captured_at') != right['captured_at']:
-                    raise ValueError('供应商证据不匹配')
-                a, b = [archives.checked_case(profile, definitions[cid], {'id': cid, **row})
-                        for row in (left, candidate)]
-                cells[cid] = _detail(compare(b, a))
-            except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
-                cells[cid] = dict(status='inconclusive', reason='原始证据不完整或不可复核，需补采')
-        else:
-            cells[cid] = _detail(case.get('comparison') or {})
-    for cid in task['spec'].get('case_ids', []):
-        cells.setdefault(cid, dict(status='not_run', reason='已选择该用例，但任务未执行到此处'))
-    # A report may have been created from a subset of the reference archive.
-    # Keep reference-only rows visible even if every selected report skipped them.
-    for cid in item['_reference'].valid:
-        cells.setdefault(cid, dict(status='unmeasured', reason='该批次未选择此用例'))
+        path = folder / (cid + suffix)
+        if _stamp(path) != item['_stamps'][cid]:
+            raise HTTPException(409, '实测证据已变化，请重新选择')
+        try:
+            if cid not in item['_compatible']:
+                raise ValueError
+            raw = _read(path)
+            if item['operation'] == 'direct':
+                raw = {'id': cid, **raw}
+            cells[cid] = _checked(item['group'], definitions[cid], raw, item['_target']['model'],
+                                  item['_captures'][cid])
+        except _INVALID:
+            cells[cid] = dict(status='inconclusive', reason='供应商证据缺失、不完整或请求条件已变化，请补采')
     return cells
 
 
-@archives._locked
-def load(store, item):
-    if item.get('disabled'):
-        raise ValueError(item['disabled'])
-    snapshot = item['_reference']
-    profile = snapshot.row['profile']
-    definitions = archives._catalog_by_id(profile)
-    reference = _read_cases(store, snapshot)
-    if item['kind'] == 'task':
-        cells = _historical(store, item, reference, definitions)
+def _task_source(item, index):
+    """An A-side title, or being chosen as A in the past, proves no provenance."""
+    task, op = item['_task'], item['operation']
+    spec, results = task['spec'], item['_results']
+    if op == 'compare':
+        snapshot, cases = frozen_reference(task, item['_folder'], results, {'reference': item['_reference']})
+        revision = digest(snapshot)
+        if task.get('reference_digest') and task['reference_digest'] != revision:
+            return
+        identity = snapshot['identity']
+        if identity.get('mixed') or snapshot.get('rules_version') not in ('7', VERSION):
+            return
+        if any(archives.source_differences(identity, case.get('source') or {}) for case in cases.values()):
+            return
+        if not identity.get('source_kind'):
+            # Only a retained, explicitly classified acquisition can attest a legacy snapshot.
+            origin = index.get(identity.get('task_id'))
+            if not origin or origin[0]['operation'] != 'record' or origin[0]['group'] != item['group']:
+                return
+            target = origin[0]['_target']
+            if target['model'] != identity['model'] or target['source_kind'] != 'official':
+                return
+            identity = target
+        if identity.get('source_kind') != 'official':
+            return
+        return identity, '原厂快照', cases, lambda cid: cases[cid], revision
+    if op == 'direct':
+        if not task['object'].get('is_official'):
+            return
+        identity = spec
+        suffix, entries = '.a.json', item['_left']
     else:
-        candidate = _read_cases(store, item['_vendor'])
-        cells = {}
-        for cid in definitions.keys() & (reference.keys() | candidate.keys()):
-            if cid not in reference:
-                cells[cid] = dict(status='inconclusive', reason='原厂存档未覆盖该用例')
-            elif cid not in candidate:
-                cells[cid] = dict(status='unmeasured', reason='供应商存档未测该用例')
+        identity = item['_target']
+        if identity['source_kind'] != 'official':
+            return
+        suffix, entries = '.json', item['_captures']
+    revision = digest([entries, {cid: _stamp(results / (cid + suffix)) for cid in entries}])
+    def read(cid):
+        raw = _read(results / (cid + suffix))
+        return {'id': cid, **raw} if op == 'direct' else raw
+
+    return identity, '原厂实测', {cid: {'captured_at': ts} for cid, ts in entries.items()}, read, revision
+
+
+def _reference(key, kind, label, target, entries, read, profile, definitions, wanted, revision):
+    checked, fingerprints, times = {}, {}, []
+    for cid in wanted.intersection(entries, definitions):
+        try:
+            raw = read(cid)
+            if kind == 'archive' and archives.source_differences(target, raw.get('source') or {}):
+                return
+            captured = entries[cid]['captured_at']
+            case = _checked(profile, definitions[cid], raw, target['model'], captured)
+            # An archive, its source task and many later retests can all point
+            # to exactly the same wire exchanges. Show that capture only once.
+            exchanges = [{k: v for k, v in ev.items() if k != 'observed'} for ev in raw['evidence']]
+            fingerprints[cid] = digest([captured, exchanges])
+            times.append(archives._parse_iso(captured))
+            checked[cid] = case
+        except _INVALID:
+            continue
+    if not checked:
+        return
+    latest = max(times)
+    date = latest.astimezone(timezone(timedelta(hours=8))).strftime('%Y/%m/%d %H:%M')
+    public = dict(id=key, kind=kind, label=f'{label} · {date}', created=latest.isoformat(),
+                  revision=digest([VERSION, key, label, _model(target), revision]))
+    return public, checked, frozenset(fingerprints.items())
+
+
+def _references(store, index, profile, model, definitions, wanted):
+    records = store.rows("SELECT * FROM interface_archives WHERE source_kind='official' AND profile=? "
+                         "ORDER BY updated DESC", (profile,))
+    for record in records:
+        if not archives._ID_RE.fullmatch(record['id']):
+            continue
+        for path, target, version, superseded in _versions(store, record):
+            if _model(target).casefold() != model:
+                continue
+            try:
+                with archives._ARCHIVE_LOCK:
+                    if not store.rows('SELECT 1 FROM interface_archives WHERE id=? AND updated=?',
+                                      (record['id'], record['updated'])):
+                        break
+                    if (path / 'cases').is_symlink() or path.is_symlink():
+                        continue
+                    entries = _read(path / 'index.json').get('cases')
+                    if not isinstance(entries, dict) or not wanted.intersection(entries):
+                        continue
+                    if any(archives.source_differences(target, e.get('source') or {}) for e in entries.values()):
+                        continue
+                    entries = {cid: e for cid, e in entries.items() if cid in definitions
+                               and archives._entry_is_complete(e)
+                               and archives._entry_sig_matches(e, profile, definitions[cid])}
+                    key = 'archive:' + target['id'] + ':' + (path.name if superseded else 'current')
+                    revision = digest([entries, {cid: _stamp(path / 'cases' / (cid + '.json')) for cid in entries}])
+                    result = _reference(key, 'archive', target['name'] + ' · ' + version, target, entries,
+                                        lambda cid: _read(path / 'cases' / (cid + '.json')),
+                                        profile, definitions, wanted, revision)
+                if result:
+                    yield *result, False
+            except _INVALID:
+                continue
+    # Prefer the original task over a comparison that reused its evidence.
+    def preference(pair):
+        item, _ = pair
+        return item['operation'] == 'compare', -len(item.get('_captures', {}))
+
+    for item, _ in sorted(index.values(), key=preference):
+        if item.get('group') != profile:
+            continue
+        if item['operation'] == 'compare' and not wanted.intersection(item['_captures']):
+            continue
+        try:
+            source = _task_source(item, index)
+            if not source:
+                continue
+            target, name, entries, read, revision = source
+            if _model(target).casefold() != model or not wanted.intersection(entries):
+                continue
+            tid = item['task_id']
+            result = _reference('task:' + tid, 'task', name + ' · #' + tid[:8], target, entries, read,
+                                profile, definitions, wanted, revision)
+            if result:
+                yield *result, item['operation'] == 'compare'
+        except _INVALID:
+            continue
+
+
+def _value(key, value):
+    # Only expose categories computed by the checker and known protocol values.
+    # In particular, error fields, schema paths and tools may include user text.
+    if value is None:
+        return '未记录'
+    if type(value) is bool:
+        return '是' if value else '否'
+    if type(value) in (float, int) and key not in ('error.type', 'error.code', 'role', 'finish'):
+        return str(value)
+    if key == 'handling':
+        return '接受' if value == 'accepted' else '拒绝'
+    if key == 'error' and isinstance(value, dict):
+        param = value.get('field')
+        field = param if param and param == value.get('target') else '其他字段' if param else '字段未知'
+        return field + ' · ' + (value.get('reason') or '原因未知')
+    if isinstance(value, dict):
+        if key == 'prefix_cache_probe':
+            rate = value['weighted_hit_ratio']
+            ratio = f'{rate:.1%}' if rate is not None else '读数不全'
+            return f"热请求命中 {value['warm_hits']}/{value['warm_total']} · {ratio}"
+        if key.startswith('usage.') and 'non_negative' in value:
+            return '非负整数' if value['non_negative'] else '缺失' if value['type'] == 'missing' else '格式异常'
+        if key == 'json':
+            return 'JSON 对象' if value['is_object'] else '非对象' if value['parsed'] else '解析失败'
+        if key == 'schema':
+            return '符合约束' if value['valid'] else '不符合约束'
+        if key == 'request_id':
+            return '匹配' if value['matched'] else '未匹配'
+        if value.get('kind') in ('tolerance_value', 'tolerance_delta', 'tolerance_slope',
+                                 'input_token_repeat', 'clear_thinking_effect'):
+            return ' · '.join(f'{k} {v}' for k, v in value.items() if type(v) in (float, int)) or '缺少读数'
+    if isinstance(value, str):
+        if key in ('response_form', 'reasoning_signal', 'max_tokens_cap', 'stop_match', 'format', 'stream_timing'):
+            return value
+        if value in ('assistant', 'tool_calls', 'stop', 'length', 'tool_use', 'end_turn', 'max_tokens',
+                     'stop_sequence', 'completed', 'incomplete', 'string', 'missing', 'integer', 'boolean',
+                     'number', 'object', 'array', 'null', '正常结束'):
+            return value
+    return '已记录，详见原任务'
+
+
+def _fields(result):
+    priority = ('max_tokens_cap', 'output_tokens', 'stop_match', 'prefix_cache_probe', 'error', 'reasoning_signal',
+                'json', 'schema', 'handling', 'http', 'role', 'finish', 'response_form', 'format')
+    def order(field):
+        key = field['id'].partition('.')[2]
+        level = {'A': 0, 'B': 1}.get(field['severity'], 2 if field['status'] == 'inconclusive' else 3)
+        return level, priority.index(key) if key in priority else len(priority)
+    fields = []
+    for field in sorted(result['behaviors'], key=order):
+        key = field['id'].partition('.')[2]
+        if len(fields) >= 10 and field['status'] != 'different':
+            break
+        fields.append({k: _value(key, v) if k in ('reference', 'candidate') else v
+                       for k, v in field.items() if k != 'mode'})
+    return fields
+
+
+def _judge(suppliers, reference):
+    count, batches = 0, []
+    for cells in suppliers:
+        decisions = {}
+        for cid, candidate in cells.items():
+            if 'status' in candidate:
+                decisions[cid] = candidate
+            elif cid not in reference:
+                decisions[cid] = dict(status='inconclusive', reason='所选原厂对照缺少该项的有效证据')
             else:
-                try:
-                    a, b = [archives.checked_case(profile, definitions[cid], side[cid])
-                            for side in (reference, candidate)]
-                    cells[cid] = _detail(compare(b, a))
-                except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
-                    cells[cid] = dict(status='inconclusive', reason='证据缺失、不完整或用例规则已变化')
-    cases = [dict(id=cid, name=d['name'].removeprefix('[' + PROTOCOLS[d['protocol']] + '] '),
-                  protocol=d['protocol'], **cells[cid]) for cid, d in definitions.items() if cid in cells]
-    return dict(profile=profile, cases=cases)
+                result = compare(candidate, reference[cid])
+                count += result['status'] in ('consistent', 'different')
+                decisions[cid] = result
+        batches.append(decisions)
+    return count, batches
+
+
+def _cases(definitions, wanted, decisions):
+    for cid, definition in definitions.items():
+        if cid not in wanted:
+            continue
+        protocol = definition['protocol']
+        name = definition['name'].removeprefix('[' + PROTOCOLS[protocol] + '] ')
+        decision = decisions.get(cid)
+        if not decision:
+            cell = dict(status='unmeasured', reason='该批次未选择此用例')
+        elif 'behaviors' in decision:
+            cell = dict(**_detail(decision), fields=_fields(decision))
+        else:
+            cell = decision
+        yield dict(id=cid, name=name, protocol=protocol, **cell)
+
+
+def matrix(store, items, index, manual, revisions):
+    profile = items[0][1]['group']
+    model = items[0][1]['model'].casefold()
+    definitions = archives._catalog_by_id(profile)
+    suppliers = [_supplier(item, definitions) for item, _ in items]
+    wanted = set().union(*suppliers)
+    references, seen = [], set()
+    selected, best = None, None
+    for ref, cases, fingerprint, snapshot in _references(store, index, profile, model, definitions, wanted):
+        if fingerprint in seen or (snapshot and any(fingerprint <= previous for previous in seen)):
+            continue
+        seen.add(fingerprint)
+        ref['coverage'], batches = _judge(suppliers, cases)
+        references.append(ref)
+        score = ref['coverage'], archives._parse_iso(ref['created'])
+        if best is None or score > best:
+            best, recommended = score, ref['id']
+            if not manual:
+                selected = batches
+        if manual == ref['id'] and revisions.get(manual) == ref['revision']:
+            selected = batches
+    if manual and selected is None:
+        raise HTTPException(409, '所选原厂对照已变化或不再适用，请重新选择')
+    if not references:
+        raise ValueError('没有覆盖所选用例的有效原厂对照，请先为同一标准模型和厂商套件采集原厂证据')
+    references.sort(key=lambda r: (r['coverage'], archives._parse_iso(r['created'])), reverse=True)
+    rows = [dict(public, data=dict(profile=profile, cases=list(_cases(definitions, wanted, decisions))))
+            for (_, public), decisions in zip(items, selected)]
+    return dict(rows=rows, references=references, recommended=recommended, reference=manual or recommended)

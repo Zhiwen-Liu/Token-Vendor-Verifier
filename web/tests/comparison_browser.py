@@ -1,4 +1,5 @@
 """Run the comparison UI against a fixture-only TestClient; never contact a provider."""
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -6,10 +7,14 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from tvv.consistency.runner import execute
 from web import interface_archives
+from web.tests.retest_browser import _complete_interface
 from web.tests.test_compare_consistency import inputs, pair
 from web.tests.test_compare_eval import _publish
+from web.tests.test_interface import transport
 from web.tests.test_perf_measurements import _stage
+from web.tests.test_retest_interface import _pair as direct_pair
 from web.tests.test_review_regressions import BASIC, STREAM, record
 from web.tests.test_versioned_baselines import console, submit
 
@@ -55,18 +60,174 @@ def seed(console):
             {'Percentiles':'95%', 'TPOT (ms)':12}, {'Percentiles':'99%', 'TPOT (ms)':14}]))
         if not idx:
             _stage(store,tid,8)
-    ref, vendor = inputs(console[:2])
-    pair(store,ref,vendor)
-    full, _ = record(console[:2], 'gamma', cases=(BASIC, STREAM))
-    other = interface_archives.import_from_task(
-        store, full['id'], name='全量供应商', source_kind='vendor', standard_model='alpha')['archive']
-    pair(store,ref,other)
     return batches
+
+
+def _vendor_record(console, model):
+    client, store, obj = console
+    response = client.post('/api/tasks', json=dict(
+        mode='consistency', object_id=obj, model=model, case_ids=[BASIC],
+        options={'operation': 'record', 'profile': 'zhipu', 'provider-name': '供应商乙',
+                 'archive-name': '供应商乙 ' + model, 'archive-source-kind': 'vendor'}))
+    assert response.status_code == 201, response.text
+    task = response.json()
+    dest = store.directory / 'tasks' / task['id'] / 'artifacts/consistency'
+    mock = transport(mutate=lambda d: d['choices'][0]['message'].pop('role'))
+    asyncio.run(execute(task['spec'], task['object']['url'], '', dest, transport=mock))
+    store.execute("UPDATE tasks SET status='succeeded' WHERE id=?", (task['id'],))
+    interface_archives.sync_from_task_if_configured(store, store.task(task['id']))
+    return task['id']
+
+
+def _seed_interface(console):
+    client, store, _ = console
+    ref, vendor = inputs(console[:2])
+    offline = pair(store, ref, vendor)
+    direct = direct_pair(console[:2])
+    endpoint = f"/api/tasks/{direct['id']}/retest"
+    preview = client.get(endpoint).json()
+    response = client.post(endpoint, json=dict(ids=[BASIC], revision=preview['revision']))
+    assert response.status_code == 201, response.text
+    child = response.json()
+    _complete_interface(store, child)
+    official, _ = record(console[:2], 'alpha', '流式原厂', (STREAM,))
+    return dict(direct=direct['id'], child=child['id'], official=official['id'], offline=offline['id'],
+                vendor=_vendor_record(console, 'alpha'), other=_vendor_record(console, 'gamma'))
+
+
+def _check_interface(page, layout, *, direct, child, official, offline, vendor, other):
+    loc = page.locator
+    host = loc('#web-comparison')
+    history = loc('#web-history-rows')
+    selected = loc('#cmp-selected')
+    def pick(tid):
+        return history.locator(f'[data-compare-task="{tid}"]')
+
+    page.click('[data-history-tab="consistency"]')
+    expect(pick(direct)).to_be_enabled()
+    expect(loc('#cmp-by-provider')).to_be_hidden()
+    for tid in (official, offline):
+        expect(history.locator(f'[data-view-task="{tid}"]')).to_be_visible()
+        expect(pick(tid)).to_have_count(0)
+    expect(pick(other)).to_be_enabled()
+    pick(direct).check()
+    expect(pick(other)).to_be_disabled()
+    expect(selected).to_be_disabled()
+    loc('#web-history-search').fill(vendor)
+    expect(pick(direct)).to_have_count(0)
+    expect(loc('#cmp-hint')).to_contain_text('1 批未在当前列表显示')
+    pick(vendor).check()
+    expect(selected).to_be_enabled()
+    loc('#web-history-search').clear()
+    expect(pick(direct)).to_be_checked()
+    page.click(f'[data-rt-toggle="{direct}"]')
+    pick(child).check()
+    selected.click()
+
+    summary = host.get_by_role('table', name='对比总览')
+    def batch(tid):
+        return summary.locator(f'tr[data-batch-id="{tid}"]')
+
+    table = host.get_by_role('table', name='接口差异矩阵')
+    basic = table.locator(f'tr[data-case-id="{BASIC}"]')
+    stream = table.locator(f'tr[data-case-id="{STREAM}"]')
+    scope = host.get_by_label('展示范围')
+    reference = host.get_by_label('原厂对照', exact=True)
+    expect(summary.locator('tbody tr')).to_have_count(3)
+    expect(batch(direct).locator('td')).to_have_text(['2 / 2', '1', '0', '1', '0'])
+    expect(batch(child).locator('td')).to_have_text(['1 / 1', '1', '0', '0', '0'])
+    expect(batch(child)).to_contain_text('复测')
+    expect(batch(vendor).locator('td')).to_have_text(['1 / 1', '0', '1', '0', '0'])
+    expect(reference.locator('option:checked')).to_contain_text('可比合计 4 项')
+    expect(scope).to_have_value('diff')
+    expect(table.locator('thead th')).to_have_count(4)
+    expect(stream).to_have_count(0)
+    for level in ('A', 'B', 'consistent'):
+        expect(basic.locator(f'button[data-verdict="{level}"]')).to_have_count(1)
+    layout('consistency-overview')
+
+    # A summary count filters one run, keeping the other columns aligned.
+    batch(vendor).locator('[data-summary="A"]').click()
+    expect(scope).to_have_value('A')
+    expect(basic.locator('td')).to_have_count(3)
+    batch(direct).locator('[data-summary="B"]').click()
+    expect(host.locator('[data-focus="api-remove"]')).to_contain_text('一般差异')
+    basic.locator('button[data-verdict="B"]').click()
+    detail = table.locator('.cmp-info')
+    expect(detail).to_contain_text('本用例的字段差异')
+    expect(detail.locator('details[open]')).to_have_count(0)
+    detail.locator('summary', has_text='核对字段证据').click()
+    expect(detail.locator('details[open]')).to_contain_text('prompt_tokens')
+    layout('consistency')
+    detail.get_by_role('button', name='查看原任务').click()
+    expect(loc('#interface-report-frame')).to_have_attribute('data-task-id', direct)
+    page.click('#cmp-resume')
+    expect(detail.locator('details[open]')).to_be_visible()
+    host.locator('[data-focus="api-remove"]').click()
+    scope.select_option('all')
+    expect(stream.get_by_text('未测', exact=True)).to_have_count(2)
+    expect(stream.locator('button[data-verdict="consistent"]')).to_have_count(1)
+    host.get_by_label('接口协议筛选').select_option('openai')
+    search = host.get_by_label('搜索用例或字段')
+    search.fill('响应角色')
+    expect(basic).to_contain_text('Chat Completions')
+    expect(stream).to_have_count(0)
+    search.clear()
+    scope.select_option('diff')
+
+    # A narrower official snapshot leaves BASIC unverifiable, never a pass.
+    narrow = reference.locator('option', has_text='流式原厂').first.get_attribute('value')
+    reference.select_option(narrow)
+    expect(batch(direct).locator('td')).to_have_text(['1 / 2', '1', '0', '0', '1'])
+    expect(batch(child).locator('td')).to_have_text(['0 / 1', '0', '0', '0', '1'])
+    expect(table).to_have_count(0)
+    host.get_by_role('button', name='查看全部用例').click()
+    expect(basic.locator('button[data-verdict="inconclusive"]')).to_have_count(3)
+    batch(child).locator('[data-summary="inconclusive"]').click()
+    expect(scope).to_have_value('inconclusive')
+    expect(stream).to_have_count(0)
+    host.locator('[data-focus="api-remove"]').click()
+    host.locator('[data-focus="adjust"]').click()
+    expect(host.locator('[data-batch^="archive:"]')).to_have_count(0)
+    expect(host.locator(f'[data-batch="{other}"]')).to_have_count(0)
+    host.locator('#cmp-batch-search').fill(vendor)
+    expect(host.locator(f'[data-batch="{child}"]')).to_be_hidden()
+    host.locator(f'[data-batch="{vendor}"]').uncheck()
+    host.locator('[data-focus="start"]').click()
+    expect(summary.locator('tbody tr')).to_have_count(2)
+    expect(reference).to_have_value(narrow)
+    host.get_by_role('button', name='恢复自动推荐').click()
+    expect(reference.locator('option:checked')).to_contain_text('可比合计 3 项')
+    expect(batch(direct).locator('[data-summary="B"]')).to_have_text('1')
+    expect(batch(child).locator('td')).to_have_text(['1 / 1', '1', '0', '0', '0'])
+    host.get_by_text('返回历史', exact=False).click()
+    expect(pick(vendor)).not_to_be_checked()
+    expect(pick(direct)).to_be_checked()
+    page.click('#cmp-clear')
+    expect(pick(other)).to_be_enabled()
+    expect(selected).to_be_disabled()
+
+    # Starting from an individual report pins just that run.
+    history.locator(f'[data-view-task="{direct}"]').click()
+    page.click('#cmp-task')
+    pinned = host.locator(f'[data-batch="{direct}"]')
+    expect(pinned).to_be_checked()
+    expect(pinned).to_be_disabled()
+    expect(host.locator('[data-focus="start"]')).to_be_disabled()
+    host.locator(f'[data-batch="{vendor}"]').check()
+    host.locator('[data-focus="start"]').click()
+    expect(summary.locator('tbody tr')).to_have_count(2)
+    host.get_by_text('返回原报告', exact=False).click()
+    expect(loc('#interface-report-frame')).to_have_attribute('data-task-id', direct)
+    page.click('[data-stage="3"]')
+    page.click('[data-history-tab="perf"]')
+    expect(loc('#cmp-by-provider')).to_be_visible()
 
 
 def test_comparison_workspace(console):
     client, store, _ = console
     original, earliest, old, other, second, latest = seed(console)
+    interface = _seed_interface(console)
     before = store.db.total_changes
     errors = []
     conflicts = []
@@ -212,37 +373,7 @@ def test_comparison_workspace(console):
         expect(table).to_contain_text('ITL')
         host.get_by_text('返回历史',exact=False).click()
 
-        page.click('[data-history-tab="consistency"]')
-        for row in loc('#web-history-rows [data-compare-task]').all():
-            row.check()
-        page.click('#cmp-selected')
-        expect(table.locator('thead th')).to_have_count(3)
-        expect(table).to_contain_text('未测')
-        table.locator('[data-verdict="B"]').first.click()
-        expect(table.locator('.cmp-info')).to_be_visible()
-        layout('consistency')
-        host.get_by_label('仅看差异').uncheck()
-        expect(table.locator('th[scope=row]')).to_have_count(2)
-        host.get_by_label('接口协议筛选').select_option('openai')
-        expect(table).to_contain_text('Chat Completions')
-        host.get_by_text('返回历史',exact=False).click()
-        page.click('#cmp-clear')
-        loc('#web-history-rows [data-compare-task]').first.check()
-        page.click('#cmp-selected')
-        expect(host).to_contain_text('均与原厂一致')
-        host.get_by_label('仅看差异').uncheck()
-        expect(table.locator('th[scope=row]')).to_have_count(2)
-        host.get_by_text('返回历史',exact=False).click()
-        page.click('#cmp-clear')
-        page.click('#cmp-by-provider')
-        vendor = host.get_by_role('group',name='beta',exact=True)
-        expect(host).not_to_contain_text('默认渠道')
-        vendor.locator('.cmp-fold').click()
-        vendor.locator('[data-batch^="archive:"]').check()
-        host.get_by_text('开始对比').click()
-        expect(table.locator('thead')).to_contain_text('供应商 · 当前版')
-        table.locator('[data-verdict="B"]').first.click()
-        expect(host.locator('.cmp-info')).to_contain_text('供应商 · 当前版')
+        _check_interface(page, layout, **interface)
         assert page.evaluate("localStorage.getItem('tvv-test-form')") is None
         browser.close()
     assert not errors

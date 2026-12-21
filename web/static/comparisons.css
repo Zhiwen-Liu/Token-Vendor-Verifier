@@ -20,6 +20,11 @@
 #tvv-concept .cmp-heading h2 {font-size:20px;flex:1 1 210px}
 #tvv-concept .cmp-history-check {display:inline-flex;align-items:center;justify-content:center;min-width:24px;min-height:24px}
 #tvv-concept .th-history-table tr:has([data-compare-task]:checked) {background:var(--th-tint)}
+#tvv-concept #cmp-hint {margin:0 0 12px;overflow-wrap:anywhere}
+#tvv-concept .th-task-head .cmp-muted {overflow-wrap:anywhere;line-height:1.5}
+#tvv-concept .th-history-table .cmp-history-check:has(input:disabled) {cursor:not-allowed}
+#tvv-concept #cmp-batch-search {min-width:0;flex:1 1 250px;max-width:345px;margin-left:auto}
+#tvv-concept .cmp-interface-batches {max-height:55vh;overflow-y:auto}
 #tvv-concept :is(.cmp-button,.cmp-toolbar select,.cmp-cols button,.cmp-segments button) {
   border:1px solid var(--th-line);
   background:var(--th-panel);
