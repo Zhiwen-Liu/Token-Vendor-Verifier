@@ -639,6 +639,7 @@ def render(directory, task):
     elif operation == 'record':
         op_pill = ' · 存档采集'
     parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time>'+esc(op_pill)+'</span></div><div class="hero-actions">'+verdict_badge+
+                 '<button type="button" id="retest-task" hidden class="export-html-btn">发起复测</button>'
                  '<button type="button" id="save-archive" hidden class="export-html-btn">存入接口存档</button>'
                  '<select id="qa-task-export" hidden class="export-html-btn" aria-label="导出本任务">'
                  '<option disabled selected value="">导出本任务</option>'

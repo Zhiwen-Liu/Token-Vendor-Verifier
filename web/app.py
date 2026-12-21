@@ -36,7 +36,7 @@ from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
 from . import archive_versions, baseline_restore, baselines, perf_measurements, __version__
 from .upstream import OfficialUpdates
-from . import targets
+from . import retest, targets
 
 
 PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)',
@@ -1499,10 +1499,15 @@ def create_app(data_dir=None, run_jobs=True):
         with operation_gate:
             return enqueue_checked(data, source, retry_of=retry_of)
 
-    def enqueue_checked(data, source=None, retry_of=None):
+    def require_idle():
         active = store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")
         if active:
             raise HTTPException(409, '已有测试任务正在进行（' + active[0]['id'][:8] + '），请等待结束后再开始测试')
+
+    def enqueue_checked(data, source=None, retry_of=None):
+        require_idle()
+        if source and store.task(source).get('retest_of'):
+            raise ValueError('复测仅保留所选范围，请从原始任务重放或复测')
         spec = normalize_task(data)
         obj, secrets = resolve_object(spec['object_id'], source)
         targets.bind(store, spec, data, store.task(source)['spec'] if source else None)
@@ -1569,19 +1574,28 @@ def create_app(data_dir=None, run_jobs=True):
             if baseline is None:
                 baseline = baselines.select(store, spec, data.baseline or ('latest' if data.latest_reference else ''),
                                             data.baseline_model, _load_perf_results)
+        extra = {}
+        if archive_updated:
+            extra['archive_updated'] = archive_updated
+        if archive_classification:
+            extra['archive_classification'] = archive_classification
+        if skipped_from_archive:
+            extra['skipped_from_archive'] = skipped_from_archive
+        return submit_locked(spec, obj, secrets, extra, source=source, retry_of=retry_of, target_b=target_b,
+                             reference=reference, baseline=baseline)
+
+    def submit_locked(spec, obj, secrets, extra, *, source=None, retry_of=None, target_b=None,
+                      reference=None, baseline=None, frozen_retest=None):
+        """Only called under operation_gate after the single-task check."""
         resolved_url = validate_start(spec, obj, secrets, target_b)
         task_id = uuid.uuid4().hex
         provenance = baselines.provenance(spec)
-        payload = {'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
+        payload = {**extra, 'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
                    'retry_of': retry_of, 'framework_commit': provenance['commit'], 'provenance': provenance}
+        if frozen_retest is not None:
+            retest.snapshot(store.directory / 'tasks' / task_id, frozen_retest)
         if baseline is not None:
             baselines.save_snapshot(store.directory / 'tasks' / task_id, payload, baseline)
-        if archive_updated:
-            payload['archive_updated'] = archive_updated
-        if archive_classification:
-            payload['archive_classification'] = archive_classification
-        if skipped_from_archive:
-            payload['skipped_from_archive'] = skipped_from_archive
         if reference is not None and reference.get('identity'):
             payload['reference_identity'] = reference['identity']
         if resolved_url and spec['mode'] in ('perf', 'eval'):
@@ -1596,7 +1610,7 @@ def create_app(data_dir=None, run_jobs=True):
         with store.lock, store.db:
             store.db.execute('INSERT INTO tasks(id,payload,secrets,status,created) VALUES(?,?,?,?,?)',
                              (task_id, json.dumps(payload), store.encrypt(secrets), 'queued', created))
-            if not source:
+            if not source and frozen_retest is None:
                 targets.remember(store.db, spec, created)
         if run_jobs:
             runner.jobs.put(task_id)
@@ -1609,6 +1623,26 @@ def create_app(data_dir=None, run_jobs=True):
     @app.post('/api/tasks/{task_id}/replay', status_code=201)
     def replay(task_id: str, data: TaskInput):
         return enqueue(data, task_id)
+
+    @app.get('/api/tasks/{task_id}/retest')
+    def retest_plan(task_id: str):
+        return retest.plan(store, store.task(task_id))[0]
+
+    @app.post('/api/tasks/{task_id}/retest/environment')
+    def retest_environment(task_id: str, data: retest.Selection):
+        from .environment import runtime_spec
+        run, _, _ = retest.prepare(store, store.task(task_id), data)
+        if run['spec']['mode'] == 'consistency':
+            raise ValueError('接口复测无需检查评测数据')
+        return runtime_spec(run['spec'])
+
+    @app.post('/api/tasks/{task_id}/retest', status_code=201)
+    def start_retest(task_id: str, data: retest.Selection):
+        with operation_gate:
+            require_idle()
+            run, extra, frozen = retest.prepare(store, store.task(task_id), data)
+            return submit_locked(run['spec'], run['object'], run['secrets'], extra,
+                                 baseline=run.get('baseline'), reference=run.get('reference'), frozen_retest=frozen)
 
     retryable_cache: dict[str, tuple] = {}
     retryable_cache_lock = threading.Lock()
@@ -1708,7 +1742,7 @@ def create_app(data_dir=None, run_jobs=True):
                 task['progress'] = task_progress(task, folder)
             task['paused'] = runner.paused and runner.current_task_id == task['id']
             task['can_continue'] = task['status'] == 'interrupted' and task.get('spec', {}).get('mode') == 'eval' and (folder / 'work').exists()
-            task['can_retry_failed'] = retryable_failed(task, folder)
+            task['can_retry_failed'] = not task.get('retest_of') and retryable_failed(task, folder)
             result.append(task)
         return result
 
@@ -1749,7 +1783,12 @@ def create_app(data_dir=None, run_jobs=True):
         task['progress'] = task_progress(task, folder)
         task['paused'] = runner.paused and runner.current_task_id == task_id
         task['can_continue'] = task['status'] == 'interrupted' and task.get('spec', {}).get('mode') == 'eval' and (folder / 'work').exists()
-        task['can_retry_failed'] = retryable_failed(task, folder)
+        task['can_retry_failed'] = not task.get('retest_of') and retryable_failed(task, folder)
+        if task.get('retest_of') and task['status'] not in ('queued', 'running'):
+            try:
+                task['retest_comparison'] = retest.comparison(store, task)
+            except (OSError, ValueError, KeyError, TypeError):
+                task['retest_error'] = '无法核对原任务快照或复测结果，请检查留存文件。'
         root = folder / 'artifacts'
         task['artifacts'] = [{'path': str(p.relative_to(root)), 'size': p.stat().st_size} for p in sorted(root.rglob('*')) if p.is_file()]
         summaries = []
@@ -1892,6 +1931,8 @@ def create_app(data_dir=None, run_jobs=True):
             task = store.task(task_id)
             if task['status'] in ('queued', 'running'):
                 raise HTTPException(409, '任务仍在运行，结束后可删除')
+            if any(t.get('retest_of') == task_id for t in store.all_tasks()):
+                raise HTTPException(409, '该任务有关联的复测报告，请先单独删除复测任务')
             folder = task_folder(task_id)
             if folder.exists():
                 shutil.rmtree(folder, ignore_errors=False)

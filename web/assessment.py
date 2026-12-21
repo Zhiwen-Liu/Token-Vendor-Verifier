@@ -163,6 +163,13 @@ def _mismatch(score, data, ref, other):
     return ''
 
 
+def _judge_score(row):
+    delta = round(row['score'] - row['reference'], 2)
+    tolerance = row['tolerance']
+    status = '异常偏高' if delta > tolerance else '低于原厂' if delta < -tolerance else '持平原厂'
+    row.update(delta=delta, status=status, reason='')
+
+
 def _evaluate(record, originals, tolerances, archived):
     # A newer incompatible run must not obscure an older comparable run.
     candidates = defaultdict(list)
@@ -197,9 +204,7 @@ def _evaluate(record, originals, tolerances, archived):
                 if problem:
                     row.update(status='不可比', reason=problem)
                     continue
-                delta = round(row['score'] - ref['score'], 2)
-                status = '异常偏高' if delta > tolerance else '低于原厂' if delta < -tolerance else '持平原厂'
-                row.update(delta=delta, status=status, reason='')
+                _judge_score(row)
                 break
 
 
@@ -281,9 +286,17 @@ def _historical_objects(tasks):
     return {k: next(iter(ids)) for k, ids in seen.items() if len(ids) == 1}
 
 
-def _collect(store):
+def _collect(store, tasks=None):
     imported, measured, scores = _imports(store)
-    tasks = store.all_tasks()
+    if tasks is None:
+        tasks = store.all_tasks()
+    # A supplier retest is never a new primary batch or an original reference,
+    # even if someone subsequently imported it under an official label.
+    for task in tasks:
+        if task.get('retest_of'):
+            measured.pop(task['id'], None)
+            scores.pop(task['id'], None)
+    tasks = [task for task in tasks if not task.get('retest_of')]
     historical = _historical_objects(tasks)
     records = {}
     targets = {}
@@ -326,6 +339,10 @@ def _expand(store, record, measured):
     elif record.batch['mode'] == 'perf':
         tid = record.batch['id']
         record.data = assessment_perf.load(_task_dir(store, record.task), record.data['sources'], measured.get(tid, []))
+    if record.task.get('retest_of') and record.batch['mode'] in ('eval', 'perf'):
+        field = 'scores' if record.batch['mode'] == 'eval' else 'stages'
+        ids = set(record.task.get('retest_ids') or [])
+        record.data[field] = [row for row in record.data[field] if _row_key(row) in ids]
 
 
 def _public(record):
@@ -365,9 +382,160 @@ def _originals(records, selected, measured, scores):
         yield source
 
 
+def _assess(store, selected, records, measured, scores, tolerances):
+    mode = selected.batch['mode']
+    if mode == 'eval':
+        originals = _originals(records, selected, measured, scores)
+        _evaluate(selected, originals, tolerances, _saved_scores(scores, records, selected.batch['model']))
+    elif mode == 'perf':
+        originals = list(_originals(records, selected, measured, scores))
+        for original in originals:
+            _expand(store, original, measured)
+        archived = {(r['bucket'], r['parallel']) for tid, rows in measured.items() if tid not in records
+                    for r in rows if r['kind'] == 'official_test' and r['ready']
+                    and r['model'].casefold() == selected.batch['model'].casefold()}
+        assessment_perf.assess(selected, originals, archived)
+
+
+def _score_scope(row):
+    # Keep the judge endpoint and per-subset counts out of the public snapshot.
+    return baselines.digest([row.get(k) for k in (
+        'samples', 'metric', 'scope', 'unit', 'judge_key', 'limit', 'repeats')])
+
+
+def retest_source(store, task, tolerances):
+    """Capture original measurements and their matched references before starting a retest."""
+    if task.get('retest_of'):
+        raise ValueError('请从原始任务发起复测')
+    records, _, measured, scores = _collect(store)
+    selected = records.get(task['id'])
+    if not selected:
+        # Partial runs with no valid scores need a plan too, without promoting
+        # them into the model picker as independent usable batches.
+        selected = _read(store, task, _imports(store)[0], all_results=True)
+        if not selected:
+            raise ValueError('原任务没有可用的复测结果')
+    _expand(store, selected, measured)
+    _assess(store, selected, records, measured, scores, tolerances)
+    if selected.batch['mode'] == 'eval':
+        selected.data['scope_hashes'] = {r['id']: _score_scope(r) for r in selected.data['scores']}
+    elif selected.batch['mode'] == 'perf':
+        selected.data['scope_hash'] = baselines.digest(assessment_perf._signature(task))
+    return _public(selected)
+
+
+def _row_key(row):
+    return row['id'] if 'id' in row else f"{row['bucket']}:{row['parallel']}"
+
+
+def _retest_data(store, task, parent):
+    """Use the same batch checks for task comparison and model aggregation."""
+    child = _read(store, task, {}, all_results=True)
+    _expand(store, child, {})
+    field = 'scores' if parent['mode'] == 'eval' else 'stages'
+    identity = ('protocol', 'object_id', 'request_model', 'provider', 'channel', 'url')
+    supplier = (not child.batch['is_official'] and child.batch['model'].casefold() == parent['model'].casefold()
+                and all(child.batch[k] == parent[k] for k in identity))
+    complete = task['status'] in ('succeeded', 'partial', 'early_stopped')
+    if field == 'scores' and task['status'] == 'failed':
+        # EvalScope exits nonzero when *any* selected dataset failed. Keep
+        # other complete datasets, but reject a failed job with stale artifacts.
+        complete = any(row['score'] is None for row in child.data[field])
+    if not complete or not supplier:
+        child.data[field] = []
+    return child
+
+
+def retest_result(store, child, source):
+    """Compare only the requested child rows with the frozen task assessment."""
+    if (not child.get('retest_of') or child['retest_of'] != source['task']['id']
+            or child['spec']['mode'] != source['task']['mode']):
+        raise ValueError('复测任务和原任务快照不匹配')
+    mode = child['spec']['mode']
+    if mode == 'consistency':
+        return raw(store, child)
+    current = _retest_data(store, child, source['task'])
+    section = 'scores' if mode == 'eval' else 'stages'
+    rows = current.data[section]
+    frozen = source['data']
+    if mode == 'perf':
+        same_scope = frozen.get('scope_hash') == baselines.digest(assessment_perf._signature(child))
+        assessment_perf.apply_retest_references(rows, frozen['stages'], same_scope=same_scope)
+    else:
+        original = {r['id']: r for r in frozen['scores']}
+        for row in rows:
+            old = original.get(row['id'], {})
+            for key in ('reference', 'reference_id', 'reference_name', 'reference_created', 'tolerance'):
+                row[key] = old.get(key)
+            row.update(delta=None, reason='')
+            if row['score'] is None:
+                row.update(status='未测得', reason=row.get('problem', '无有效分数'))
+            elif row.get('skipped') != 0:
+                row.update(status='不可比', reason='存在跳题' if row.get('skipped') else '跳题记录未知')
+            elif old.get('delta') is None:
+                row.update(status='不可比' if old.get('status') == '不可比' else '缺少基线',
+                           reason=old.get('reason') or '原任务未留存可用对照')
+            elif (frozen.get('scope_hashes', {}).get(row['id']) != _score_scope(row)
+                  or any(current.data[k] != frozen[k] for k in ('rules', 'evalscope'))):
+                row.update(status='不可比', reason='复测口径与原任务不一致')
+            else:
+                _judge_score(row)
+    return _public(current)
+
+
+def _retest_rows(store, task, parent, field):
+    """Only use reported rows from the locked supplier and test configuration."""
+    if task['spec']['mode'] != parent.batch['mode']:
+        return {}
+    child = _retest_data(store, task, parent.batch)
+    rows = {_row_key(row): row for row in child.data[field]}
+    if field == 'scores':
+        if any(child.data[k] != parent.data[k] for k in ('rules', 'evalscope')):
+            return {}
+        return {ds: row for ds, row in rows.items()
+                if ds in task['spec']['datasets'] and row['score'] is not None
+                and row.get('samples') and row.get('skipped') == 0}
+    if assessment_perf._signature(task) != assessment_perf._signature(parent.task):
+        return {}
+    return {key: row for key, row in rows.items() if row['eligible']}
+
+
+def _merge_retests(store, parent, tasks):
+    """Newest valid measurement per item. Never change the stored parent or splice metrics."""
+    field = 'scores' if parent.batch['mode'] == 'eval' else 'stages'
+    rows = {_row_key(r): r for r in parent.data[field]}
+    # Store.all_tasks orders by newest creation first. A later failed attempt
+    # leaves its marker even if we fall back to an earlier valid measurement.
+    for task in tasks:
+        if task.get('retest_of') != parent.task['id'] or task['status'] in ('queued', 'running'):
+            continue
+        wanted = [key for key in task.get('retest_ids', []) if key in rows and 'source_task_id' not in rows[key]]
+        if not wanted:
+            continue
+        try:
+            candidates = _retest_rows(store, task, parent, field)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            candidates = {}
+        for key in wanted:
+            original, fresh = rows[key], candidates.get(key)
+            if fresh and field == 'scores' and original['score'] is not None and not original.get('skipped'):
+                if _score_scope(original) != _score_scope(fresh):
+                    fresh = None
+            if fresh and field == 'stages':
+                expected = original['planned'] or (original['total'] if original['eligible'] else None)
+                if expected is not None and fresh['total'] != expected:
+                    fresh = None
+            if fresh:
+                original.update(fresh, source_task_id=task['id'], source_created=task['created'])
+                original.pop('problem', None)
+            elif 'failed_retest_id' not in original:
+                original.update(failed_retest_id=task['id'], failed_retest_created=task['created'])
+
+
 def report(store, target_id, picks, tolerances):
     """Resolve selections server-side. Reject a stale ID instead of substituting latest."""
-    records, targets, measured, scores = _collect(store)
+    tasks = store.all_tasks()
+    records, targets, measured, scores = _collect(store, tasks)
     target = targets.get(target_id)
     if not target or set(picks) - set(MODES):
         raise ValueError('测试对象或批次不存在，请刷新测试历史')
@@ -379,16 +547,8 @@ def report(store, target_id, picks, tolerances):
             continue
         selected = records[picks.get(mode, batches[0]['id'])]
         _expand(store, selected, measured)
-        if mode == 'eval':
-            originals = _originals(records, selected, measured, scores)
-            _evaluate(selected, originals, tolerances, _saved_scores(scores, records, selected.batch['model']))
-        elif mode == 'perf':
-            originals = list(_originals(records, selected, measured, scores))
-            for original in originals:
-                _expand(store, original, measured)
-            archived = {(r['bucket'], r['parallel']) for tid, rows in measured.items() if tid not in records
-                        for r in rows if r['kind'] == 'official_test' and r['ready']
-                        and r['model'].casefold() == selected.batch['model'].casefold()}
-            assessment_perf.assess(selected, originals, archived)
+        if mode in ('eval', 'perf') and not selected.batch['is_official']:
+            _merge_retests(store, selected, tasks)
+        _assess(store, selected, records, measured, scores, tolerances)
         sections[mode] = _public(selected)
     return dict(target=target, sections=sections)

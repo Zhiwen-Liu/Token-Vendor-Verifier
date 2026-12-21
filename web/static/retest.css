@@ -1,0 +1,57 @@
+#tvv-concept .rt-row,#tvv-concept .rt-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+#tvv-concept .rt-row{justify-content:space-between}
+#tvv-concept #rt-dialog{width:min(664px,calc(100% - 24px));max-width:none;max-height:min(90dvh,900px);background:var(--th-panel);color:var(--th-text);border:1px solid var(--th-line);border-radius:16px;box-shadow:0 16px 60px #10204432;padding:0;margin:auto;overflow-wrap:anywhere}
+#rt-dialog::backdrop{background:#16233766}
+#rt-dialog[open],#rt-content{display:flex;flex-direction:column;min-height:0}
+#rt-content{padding:16px 22px 20px;overflow:auto}
+#rt-content:has(.rt-body){padding:0}
+#tvv-concept #rt-dialog .rt-title{border-bottom:1px solid var(--th-line);padding:14px 22px}
+#tvv-concept #rt-title{font-size:19px}
+#tvv-concept .rt-title button,#tvv-concept [data-rt-pick],#tvv-concept .rt-toggle{background:transparent;color:var(--th-accent);border:none;font-weight:550;padding:4px}
+#tvv-concept .rt-title button{font-size:22px;line-height:1;color:var(--th-muted)}
+#tvv-concept [data-rt-pick]:hover,#tvv-concept .rt-toggle:hover{text-decoration:underline}
+.rt-body{overflow:auto;overscroll-behavior:contain;padding:16px 22px}
+.rt-identity{font-size:16px;margin-bottom:6px}
+.rt-body small,.rt-comparison small{display:block;color:var(--th-muted);font-size:12px;line-height:1.6;margin-top:3px}
+.rt-picker{margin:16px 0 8px}
+.rt-options{max-height:38dvh;overflow:auto;border:1px solid var(--th-line);border-radius:10px}
+#tvv-concept label.rt-choice{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,auto);align-items:center;padding:12px;gap:10px;font-size:14px;color:var(--th-text);cursor:pointer}
+.rt-choice+.rt-choice{border-top:1px solid var(--th-line)}
+.rt-choice:hover{background:var(--th-bg)}
+.rt-choice:has(:checked){background:var(--th-tint)}
+#tvv-concept .rt-choice:has(:disabled){cursor:default;color:var(--th-muted)}
+#tvv-concept .rt-choice input{width:17px;height:17px;accent-color:var(--th-accent);margin:0}
+#tvv-concept .rt-warn{color:light-dark(#a24b0d,#ffc07c)}
+#tvv-concept .rt-good{color:light-dark(#087455,#6fdbb1)}
+#rt-dialog summary,.rt-records summary,.rt-comparison summary{cursor:pointer;color:var(--th-accent);font-weight:550}
+#rt-dialog summary{margin-top:14px}
+#rt-dialog summary span,.rt-records summary span{margin-left:10px;font-weight:400}
+#rt-dialog dl{margin:10px 0 0;background:var(--th-bg);border-radius:8px;padding:8px 12px}
+#rt-dialog dl>div{display:grid;grid-template-columns:minmax(92px,29%) 1fr;gap:8px;padding:4px 0}
+#rt-dialog dt{color:var(--th-muted)}
+#rt-dialog dd{margin:0}
+.rt-foot{padding:12px 22px;border-top:1px solid var(--th-line);background:var(--th-panel)}
+#tvv-concept #rt-start{background:#2959cc;color:#fff;border-color:#2959cc}
+#tvv-concept #rt-dialog button:disabled{cursor:default;opacity:.55}
+#rt-count,.rt-child{font-size:13px;color:var(--th-accent)}
+#tvv-concept #rt-error{max-height:15dvh;overflow:auto;margin-bottom:10px}
+#tvv-concept .rt-toggle,.rt-child{display:block;font-size:12px;padding:5px 0 0}
+.rt-records,.rt-comparison{margin:8px 0 16px;padding:12px 16px;border-radius:10px;border:1px solid var(--th-line);overflow-wrap:anywhere}
+.rt-records .rt-row,.rt-result{border-top:1px solid var(--th-line);margin-top:10px;padding-top:10px}
+.rt-grid{display:grid;grid-template-columns:1.2fr 1fr 1fr .75fr;gap:10px}
+.rt-eval{grid-template-columns:1.6fr repeat(3,1fr) 1.1fr 1.15fr}
+.rt-head{color:var(--th-muted);font-size:13px;margin-top:14px}
+#tvv-concept .rt-comparison p{margin:6px 0}
+#tvv-concept .rt-comparison details{margin-top:6px}
+#tvv-concept #rt-rank{width:auto}
+@media(max-width:620px){
+  #tvv-concept #rt-dialog .rt-title,.rt-body,.rt-foot{padding:12px}
+  #tvv-concept .rt-picker .rt-actions{gap:4px}
+  #tvv-concept label.rt-choice{padding:10px 8px;gap:7px;font-size:13px}
+  .rt-picker{margin-top:10px}
+  #tvv-concept .rt-foot button{padding:8px 10px;font-size:13px}
+  .rt-grid{grid-template-columns:1fr;gap:5px}
+  .rt-head{display:none}
+  .rt-result [data-caption]::before{content:attr(data-caption);display:inline-block;width:78px;font-weight:400;color:var(--th-muted)}
+  .rt-records,.rt-comparison{padding:10px}
+}

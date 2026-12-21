@@ -1,7 +1,7 @@
 /* Interface consistency testing: 4 execution modes (compare archive / offline compare / record archive / live direct) + Archive Manager. */
 window.TVVInterface = function({
   root, api, esc, legacyProtocol, objects, objectsReady, replayTargetB, replay,
-  changed, showError, withButton, renderDropdown, setDropdown,
+  changed, showError, withButton, renderDropdown, setDropdown, getRetest,
   feedback, displayDate, tasks: getTasks, currentTask: getCurrentTask, exportTask, navigateToStage, onTaskCreated, selectLiveTarget, onTargetBChanged,
 }) {
   const q = s => root.querySelector(s);
@@ -1525,7 +1525,9 @@ window.TVVInterface = function({
     if (e.data?.type === 'tvv-report-ready') {
       const unavailable = !supportsArchive(task) ? '旧套件 · 仅查看报告'
         : !task.interface_results?.cases?.length ? '暂无可转存的接口证据' : '';
-      frame.contentWindow.postMessage({type:'tvv-report-controls', unavailable}, '*');
+      frame.contentWindow.postMessage({type:'tvv-report-controls', unavailable, canRetest:!!getRetest().can(task)}, '*');
+    } else if (e.data?.type === 'tvv-report-retest' && frame.getClientRects().length && getRetest().can(task)) {
+      getRetest().open(task.id,frame);
     } else if (e.data?.type === 'tvv-report-archive' && frame.getClientRects().length) {
       if (taskSaveOpenFor === task.id) {
         q('#task-save-archive-panel')?.scrollIntoView({block:'start'});

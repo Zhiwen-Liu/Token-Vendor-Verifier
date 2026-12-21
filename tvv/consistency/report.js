@@ -9,16 +9,19 @@
  const htmlButton=document.getElementById('export-html');
  if(window.parent!==window){
    const save=document.getElementById('save-archive'),menu=document.getElementById('qa-task-export');
+   const retest=document.getElementById('retest-task');
    htmlButton.hidden=true;
    window.addEventListener('message',e=>{
      if(e.source!==window.parent)return;
      if(e.data?.type==='tvv-report-controls'){
        save.hidden=menu.hidden=false;
+       retest.hidden=!e.data.canRetest;
        save.disabled=!!e.data.unavailable;
        if(save.disabled)save.textContent=e.data.unavailable;
      }else if(e.data?.type==='tvv-report-export-finished')menu.disabled=false;
    });
    save.addEventListener('click',()=>window.parent.postMessage({type:'tvv-report-archive'},'*'));
+   retest.addEventListener('click',()=>window.parent.postMessage({type:'tvv-report-retest'},'*'));
    menu.addEventListener('change',()=>{
      const format=menu.value;
      menu.value='';

@@ -338,6 +338,12 @@ def prepare_run(task, workspace, secrets):
             if video_dir.is_dir():
                 cmd.extend(['--dataset_hub', 'huggingface', '--msr_vtt_video_dir', str(video_dir)])
     else:
+        if task.get('retest_of'):
+            from . import retest_perf
+            selected = task.get('retest_scenes')
+            opts = retest_perf.restrict(spec, selected)['options']
+            if opts.get('perf-command') == 'bench-all':
+                retest_perf.configure_driver(workspace, selected, env)
         for key, name in PERF_ENV.items():
             if key in opts:
                 env[name] = opts[key]

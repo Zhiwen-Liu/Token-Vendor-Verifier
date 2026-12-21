@@ -30,6 +30,10 @@ def _tolerances(store):
     return json.loads(saved[0]['value']) if saved else {}
 
 
+def retest_source(store, task):
+    return assessment.retest_source(store, task, _tolerances(store))
+
+
 def _editable():
     # CIDEr and other non-percentage metrics cannot use percentage point tolerances.
     return {ds: _DATASET_LABELS.get(ds, ds) for ds in engine.registry()[0] if ds != 'msr_vtt'}
@@ -40,16 +44,18 @@ def _evidence_files(store, sections):
     for mode, item in sections.items():
         if mode == 'perf':
             continue  # Its full published metrics are already in the assessment.
-        folder = assessment._task_dir(store, item['task'])
-        if mode == 'consistency':
-            files = [folder / 'reference.json', *_task_results_dir(folder).glob('*.json')]
-        else:
-            files = (folder / 'artifacts').rglob('per_sample_details.csv')
-        for path in sorted(files):
-            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(folder.resolve()):
-                continue
-            stat = path.stat()
-            yield mode, str(path.relative_to(folder)), stat.st_size, stat.st_mtime_ns
+        folders = (assessment_exports._sample_folders(store, item).values() if mode == 'eval'
+                   else [assessment._task_dir(store, item['task'])])
+        for folder in folders:
+            if mode == 'consistency':
+                files = [folder / 'reference.json', *_task_results_dir(folder).glob('*.json')]
+            else:
+                files = (folder / 'artifacts').rglob('per_sample_details.csv')
+            for path in sorted(files):
+                if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(folder.resolve()):
+                    continue
+                stat = path.stat()
+                yield mode, folder.name, str(path.relative_to(folder)), stat.st_size, stat.st_mtime_ns
 
 
 def _report(store, target, consistency, evaluation, perf):

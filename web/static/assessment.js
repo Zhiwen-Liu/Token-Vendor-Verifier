@@ -1,11 +1,11 @@
 // Model assessments are independent of the polling task list and comparison session.
-window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError}) {
+window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError,retest,tasks}) {
   const host = q('#qa-models');
   const modes = {consistency:'接口一致性', eval:'效果测试', perf:'性能测试'};
   const mean = '平均值', ranks = ['P50','P90','P95','P99'];
   const statuses = {consistent:'一致', different:'不一致', inconclusive:'无法判定', not_run:'未执行'};
   let catalog, model, report, inspect, currentStage, sequence = 0, stage = 0, rank = mean;
-  let caseFilter, inspectButton;
+  let caseFilter, inspectButton, refreshOnReturn;
 
   const h = v => esc(v ?? '—');
   const small = v => v ? `<small>${h(v)}</small>` : '';
@@ -86,11 +86,16 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       ${table(['用例','结论','差异或原因','操作'],rows)}`;
   }
 
+  function provenance(row) {
+    const link = (id,created,text) => id ? '<small>'+button('data-inspect="'+h(id)+'"',text+' #'+id.slice(0,8))+' · '+h(displayDate(created))+'</small>' : '';
+    return link(row.source_task_id,row.source_created,'采用复测') +
+      link(row.failed_retest_id,row.failed_retest_created,'未采用 · 保留上次结果');
+  }
   function evaluation(data) {
     const rows = data.scores.map(s => [
       `<strong>${h(s.name)}</strong>` + small(s.metric), score(s.reference,s.unit) +
         small(s.reference_id && `${s.reference_name} · #${s.reference_id.slice(0,8)}`),
-      `<strong>${score(s.score,s.unit)}</strong>`, `${h(s.passed)} / ${h(s.samples)}` + small(s.skipped ? `跳过 ${s.skipped}` : ''),
+      `<strong>${score(s.score,s.unit)}</strong>` + provenance(s), `${h(s.passed)} / ${h(s.samples)}` + small(s.skipped ? `跳过 ${s.skipped}` : ''),
       num(s.delta,true,true), s.tolerance == null ? '—' : `±${h(s.tolerance)}`,
       badge(s.status) + small(s.reason || s.problem)
     ]);
@@ -117,6 +122,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
         option(i,`${s.bucket.toUpperCase()} · 并发 ${s.parallel}`,stage)).join('')}</select></label>
       <label>统计口径<select id="qa-rank">${available.map(r => option(r,r,rank)).join('')}</select></label>
       <span class="th-small">成功请求 ${h(row.success_count)} / ${h(row.total)}</span></div>
+      ${provenance(row)}
       ${table(['指标','口径','原厂边界','实测','差值','判定'],rows)}
       <p class="th-note">同条件原厂实测中，延迟取上限，速率、吞吐和成功率取下限。吞吐和成功率始终显示阶段值。</p>
       ${notes.length ? `<p class="th-note">${h(notes.join(' · '))}</p>` : ''}
@@ -127,14 +133,17 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     const item = report.sections[mode], heading = `<h3>${modes[mode]}</h3>`;
     if (!item) return `<section class="th-panel">${heading}<p class="th-note">暂无有效批次</p></section>`;
     const {task,data} = item;
+    const original = tasks().find(t => t.id === task.id);
     const options = report.target.batches[mode].map(b => option(b.id,batchLabel(b),task.id));
     const meta = [task.request_model, task.protocol, task.url && (task.url_source === 'derived' ? '按配置推算 ' : '') + task.url];
     return `<section class="th-panel" id="qa-${mode}">
       <div class="qa-row">${heading}
         <select data-qa-batch="${mode}" aria-label="${modes[mode]}批次">${options.join('')}</select>
-        ${button(`data-inspect="${h(task.id)}"`,mode === 'consistency' ? '查看原始请求与响应' : '查看原始结果')}</div>
+        ${button(`data-inspect="${h(task.id)}"`,mode === 'consistency' ? '查看原始请求与响应' : '查看原始结果')}
+        ${task.is_official ? '' : retest.button(original)}</div>
       <div class="qa-source">${h(meta.filter(Boolean).join(' · '))}</div>
       ${mode === 'eval' ? evaluation(data) : mode === 'perf' ? `<div id="qa-metrics">${performance(data)}</div>` : `<div id="qa-cases">${consistency(data)}</div>`}
+      ${original ? retest.links(original) : ''}
     </section>`;
   }
 
@@ -237,8 +246,9 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       q('#qa-cases').innerHTML = consistency(report.sections.consistency.data);
       q(`[data-qa-filter="${caseFilter}"]`).focus({preventScroll:true});
     }
-    if (b.dataset.inspect || b.dataset.qaCase) {
-      inspect = b.dataset.inspect || report.sections.consistency.task.id;
+    if (b.dataset.inspect || b.dataset.qaCase || b.dataset.viewTask) {
+      inspect = b.dataset.inspect || b.dataset.viewTask || report.sections.consistency.task.id;
+      e.stopPropagation();
       inspectButton = b;
       state.taskTab = 'results';
       viewTask(inspect,b.dataset.qaCase).catch(showError);
@@ -275,14 +285,31 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       q('#qa-return').textContent = inspect ? '返回质量评估' : '返回历史任务';
     } else if (state.stage === 3 && !host.hidden) {
       if (!inspect || !report) switchView(true);
+      else if (refreshOnReturn) {
+        const mode = inspectButton?.closest('section')?.id;
+        assess(report.target.id,picks(),'retest').then(() => {
+          if (mode && state.stage === 3) q('#'+CSS.escape(mode))?.scrollIntoView({block:'nearest'});
+        });
+      }
       else if (inspectButton?.isConnected) {
         inspectButton.focus({preventScroll:true});
         inspectButton.scrollIntoView({block:'nearest'});
       }
       inspectButton = null;
+      refreshOnReturn = false;
       inspect = null;
     } else if (state.stage !== 3) inspect = null;
     currentStage = state.stage;
   }
-  return {exportMenu,exportTask,stageChanged};
+  function trackRetest(id,trigger) {
+    if (!host.hidden && report && (host.contains(trigger) || inspect)) {
+      inspect = id;
+      if (host.contains(trigger)) inspectButton = trigger;
+      refreshOnReturn = true;
+    }
+  }
+  function followRelated(id) {
+    if (inspect && report) inspect = id;
+  }
+  return {exportMenu,exportTask,stageChanged,trackRetest,followRelated};
 };

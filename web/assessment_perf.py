@@ -134,6 +134,13 @@ def _signature(task):
             version.get('dataset_tree'), version.get('evalscope'), version.get('rules'))
 
 
+def _compare(metric, boundary, reference_ids):
+    delta = round(metric['value'] - boundary, 9)
+    ok = delta <= 0 if metric['lower'] else delta >= 0
+    metric.update(count=len(reference_ids), reference_ids=list(reference_ids), reference=boundary,
+                  delta=delta, status='正常范围' if ok else '建议复测', reason='')
+
+
 def assess(record, originals, archived):
     """Each metric uses all observed same-condition original runs exactly once.
 
@@ -170,7 +177,28 @@ def assess(record, originals, archived):
                 metric.update(status='缺少基线', reason='缺少同条件下该指标的原厂实测值')
             else:
                 boundary = (max if metric['lower'] else min)(observed.values())
-                delta = round(value - boundary, 9)
-                ok = delta <= 0 if metric['lower'] else delta >= 0
-                metric.update(count=len(observed), reference_ids=list(observed), reference=boundary,
-                              delta=delta, status='正常范围' if ok else '建议复测')
+                _compare(metric, boundary, observed)
+
+
+def apply_retest_references(stages, frozen, *, same_scope):
+    """Reuse the frozen boundary of *each* metric/statistic, never today's pool."""
+    prior = {(s['bucket'], s['parallel']): s for s in frozen}
+    for stage in stages:
+        old = prior.get((stage['bucket'], stage['parallel']), {})
+        metrics = {(m['id'], m['rank']): m for m in old.get('metrics', [])}
+        for metric in stage['metrics']:
+            ref = metrics.get((metric['id'], metric['rank']), {})
+            metric.update(count=0, reference_ids=[], reference=None, delta=None, reason='')
+            if not stage['eligible']:
+                metric.update(status='不可比', reason='阶段未完整结束或没有成功请求')
+            elif metric['value'] is None:
+                metric.update(status='未测得', reason='未留存该指标')
+            elif not same_scope:
+                metric.update(status='不可比', reason='复测口径与原任务不一致')
+            elif old.get('eligible') and old['total'] != stage['total']:
+                metric.update(status='不可比', reason='复测请求数与原任务不一致')
+            elif ref.get('reference') is None:
+                metric.update(status='不可比' if ref.get('status') == '不可比' else '缺少基线',
+                              reason=ref.get('reason') or '原任务未留存可用对照')
+            else:
+                _compare(metric, ref['reference'], ref['reference_ids'])

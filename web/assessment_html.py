@@ -40,6 +40,16 @@ def _properties(fields):
     ) + '</dl>'
 
 
+def _source(row):
+    text = ''
+    if row.get('source_task_id'):
+        text += f'<small>复测 #{_e(row["source_task_id"])} · {_e(_fmt_time(row["source_created"]))}</small>'
+    if row.get('failed_retest_id'):
+        text += (f'<small>最近复测 #{_e(row["failed_retest_id"])} · '
+                 f'{_e(_fmt_time(row["failed_retest_created"]))} 无有效结果，保留上次实测</small>')
+    return text
+
+
 def _results(scores, model_report):
     columns = ['数据集', '原厂', '实测', '通过 / 样本', '跳过', '差值', '容差', '判定'] if model_report else [
         '数据集', '指标', '实测', '样本', '通过', '跳过', '状态']
@@ -66,7 +76,7 @@ def _results(scores, model_report):
             result += f'<small>{_e(note)}</small>'
         rows.append([
             _e(s['name']) + f'<small>{_e(s.get("metric"))}</small>', ref + (f'<small>{_e(source)}</small>' if source else ''),
-            f'<b>{value}</b>', f'{_e(s.get("passed"))} / {_e(s.get("samples"))}', _e(s.get('skipped')),
+            f'<b>{value}</b>' + _source(s), f'{_e(s.get("passed"))} / {_e(s.get("samples"))}', _e(s.get('skipped')),
             _num(delta, signed=True, points=True), '±'+_num(tol) if tol is not None else '—', result])
     return _table(columns, rows)
 
@@ -86,7 +96,7 @@ def _performance(stage, model_report):
     state = {'completed':'完成', 'incomplete':'未完成', 'failed':'失败', 'unknown':'未知'}
     yield (f'<h3 class="qr-scene">{_e(label)}</h3><p class="qr-note">计划请求 {_e(stage.get("planned"))}'
            f' · 成功 / 实际请求 {_e(stage.get("success_count"))} / {_e(stage.get("total"))}'
-           f' · 阶段状态 {_e(state.get(stage.get("state"), stage.get("state")))}</p>')
+           f' · 阶段状态 {_e(state.get(stage.get("state"), stage.get("state")))}{_source(stage)}</p>')
 
     def metric(m):
         if not m:
@@ -121,7 +131,7 @@ def _samples(sample_rows):
         if not any_rows:
             any_rows = True
             yield ('<details class="qr-samples"><summary>逐题明细</summary>'
-                   '<p class="qr-note">按原任务留存。框架发布时每条请求和回答最多各保留 20,000 个字符。</p>')
+                   '<p class="qr-note">按实测任务留存。框架发布时每条请求和回答最多各保留 20,000 个字符。</p>')
         yield (f'<details><summary>{_e(row["数据集"])} · #{_e(row["题号"])} · 得分 {_e(row["得分"])}</summary>'
                f'<h4>请求</h4><pre>{_e(row["请求原文"])}</pre><h4>模型回答</h4><pre>{_e(row["模型回答"])}</pre>')
         yield _properties({k: v for k, v in list(row.items())[5:] if v})
@@ -148,18 +158,31 @@ def render(sections, target, sample_rows):
            '<div class="qr-tools"><button type="button" id="qr-print">打印 / 保存为 PDF</button></div>'
            f'<h1>{title}</h1><p class="qr-sub">{" · ".join(map(_e, dict.fromkeys(filter(None, subtitle))))}</p>')
     if target:
-        dates = sorted(_fmt_time(s['task']['created'])[:10] for s in sections.values())
+        batches = {s['task']['id']: s['task']['created'] for s in sections.values()}
+        for section in sections.values():
+            for key in ('scores', 'stages'):
+                for row in section['data'].get(key, []):
+                    if row.get('source_task_id'):
+                        batches[row['source_task_id']] = row['source_created']
+        dates = sorted(_fmt_time(created)[:10] for created in batches.values())
         period = dates[0] if dates[0] == dates[-1] else f'{dates[0]} — {dates[-1]}'
-        yield f'<p class="qr-note">{_e(period)} · {len(sections)} 个批次</p>'
+        yield f'<p class="qr-note">{_e(period)} · {len(batches)} 个批次</p>'
         if len(sections) > 1:
             yield '<nav class="qr-links" aria-label="跳到报告章节">' + ''.join(
                 f'<a href="#qr-{mode}">{TITLES[mode]}</a>' for mode in sections) + '</nav>'
     for mode, item in sections.items():
         batch, data = item['task'], item['data']
         yield f'<section class="qr-block" id="qr-{mode}"><div class="qr-head"><h2>{TITLES[mode]}</h2>'
-        yield f'<span>{_e(_fmt_time(batch["created"]))} · #{_e(batch["id"][:8])}</span></div>'
+        prefix = '原任务 ' if item.get('has_retest') else ''
+        yield f'<span>{prefix}{_e(_fmt_time(batch["created"]))} · #{_e(batch["id"][:8])}</span></div>'
         omit = {'任务 ID', '测试类型', '测试时间', '标准模型', '供应商', '渠道', '测试对象'}
+        if target:
+            omit.update(('原任务 ID', '原任务时间'))
         yield _properties({k:v for k,v in item['info'].items() if k not in omit})
+        for heading, rows in item.get('comparisons', []):
+            if rows:
+                yield f'<h3>{_e(heading)}</h3>'
+                yield _table(rows[0], [[_num(v) for v in row.values()] for row in rows])
         if mode == 'consistency':
             from .interface_evidence import html_fragment
             if data.get('reference_name'):
@@ -172,7 +195,7 @@ def render(sections, target, sample_rows):
             yield _results(data['scores'], target is not None)
             if any(r.get('samples') and r.get('passed') is None for r in data['scores']):
                 yield '<p class="qr-note">未留存通过题数时显示横线，不根据四舍五入的得分反推。</p>'
-            yield from _samples(sample_rows(item['folder']))
+            yield from _samples(sample_rows(item))
         else:
             if target:
                 yield '<p class="qr-note">同条件原厂实测中，延迟取上限，速率和吞吐取下限。差值 = 实测 − 原厂边界。</p>'
