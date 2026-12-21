@@ -1,8 +1,29 @@
 """Rebuild single-side observations from recorded wire responses, without I/O."""
-import re
+import json
+import math
 
 from tvv.consistency import wire
 from tvv.consistency.checks import evaluate
+
+
+def _timing(ev, content_flags):
+    """Keep only plausible relative event times. Old summaries have none."""
+    timing = ev.get('stream_timing')
+    if not ev['stream'] or not isinstance(timing, dict):
+        return None
+    result = {}
+    for key in ('event_ms', 'content_ms'):
+        values = timing.get(key)
+        if (not isinstance(values, list) or
+                any(type(v) not in (int, float) or v < 0 or (type(v) is float and not math.isfinite(v)) for v in values)
+                or any(a > b for a, b in zip(values, values[1:]))):
+            return None
+        result[key] = values
+    events = result['event_ms']
+    if (len(events) != len(content_flags)
+            or [t for t, has_text in zip(events, content_flags) if has_text] != result['content_ms']):
+        return None
+    return result
 
 
 def rebuild(item, case):
@@ -23,12 +44,7 @@ def rebuild(item, case):
             raise ValueError('请求超时或未完成重定向')
         request = ev['request']
         if not steps:
-            nonce = None
-            if item['kind'] == 'prefix_cache_probe':
-                found = re.search(r'Session Nonce: ([\w-]+), Target Tier:', str(request))
-                if not found:
-                    raise ValueError('缺少前缀缓存请求标记')
-                nonce = found[1]
+            nonce = wire.request_nonce(item, request)
             expected = wire.request_body({'model': request.get('model')}, item, nonce=nonce)
         else:
             prev = steps[-1]
@@ -38,15 +54,26 @@ def rebuild(item, case):
                 expected = wire.continuation(protocol, prev['request'], prev['observed'], kind=item['kind'])
             except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
                 raise ValueError('无法重建后续请求') from exc
-        if not isinstance(request.get('model'), str) or not request['model'] or request != expected:
+        # Python dictionaries treat True and 1 as equal. JSON parameter types
+        # are part of the wire contract, including in negative tests.
+        if (not isinstance(request.get('model'), str) or not request['model']
+                or json.dumps(request, sort_keys=True) != json.dumps(expected, sort_keys=True)):
             raise ValueError('请求内容与当前用例规则不一致')
         try:
-            observed = wire.parse_response(protocol, raw, ev['stream'], status)
-            if ev['stream'] and not observed.get('terminal'):
+            content_flags = []
+            observed = wire.parse_response(protocol, raw, ev['stream'], status, content_flags=content_flags)
+            if ev['stream'] and not wire.stream_can_compare(observed):
                 raise ValueError('流式响应缺少终止事件')
         except (TypeError, KeyError, AttributeError, IndexError, ValueError) as exc:
             raise ValueError('无法解析原始响应') from exc
-        steps.append({**ev, 'observed': observed})
+        step = {**ev, 'observed': observed}
+        if 'stream_timing' in step:
+            timing = _timing(step, content_flags)
+            if timing is None:
+                step.pop('stream_timing')
+            else:
+                step['stream_timing'] = timing
+        steps.append(step)
     if len(steps) < item['steps'] and steps[-1]['status'] < 400 and not steps[-1]['observed'].get('error'):
         # The runner can legitimately stop when the prerequisite (e.g. a tool call)
         # was absent. A truncated successful sequence must not be treated as complete.

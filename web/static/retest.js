@@ -35,7 +35,8 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
 
   function picker(p) {
     const note = {eval:'按原任务题量重跑所选数据集，包含原先答对的样本。',perf:'保留每个场景的并发数与请求数，复测该场景的全部指标。',
-      consistency:'只请求供应商 B，沿用原任务的 A 侧响应。原始准入结论保持不变。'};
+      consistency:'只请求供应商 B，沿用原任务的 A 侧响应。' + (p.rejudged
+        ? '下方结论已按当前规则离线复核，原报告保持不变。' : '保留原任务的对比结果。')};
     const choices = p.options.map(o => `<label class="rt-choice">
       <input type="checkbox" value="${h(o.id)}" ${o.disabled_reason ? 'disabled' : o.selected ? 'checked' : ''}>
       <span><strong>${h(o.label)}</strong>${o.detail ? `<small>${h(o.detail)}</small>` : ''}
@@ -207,7 +208,9 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
     const rankMenu = mode === 'perf' ? `<label>统计口径 <select id="rt-rank">${
       ['平均值','P5','P50','P90','P95','P99'].filter(r => ranks.has(r) || r === '平均值').map(r=>`<option>${r}</option>`).join('')}</select></label>` : '';
     const summary = [...new Set(rows.map(r => r.change))].map(k => h(k)+' '+rows.filter(r=>r.change===k).length).join(' · ');
-    const scope = {consistency:'仅核对所选用例，原始任务的准入结论保持不变。',eval:'质量评估按数据集采用最近的有效成绩。',perf:'质量评估按场景采用最近的有效结果，同一场景的指标来自同一次测试。'};
+    const scope = {consistency:t.retest_comparison?.rejudged
+      ? '「原任务」列使用复测时按同一规则离线复核的结果，原报告保持不变。'
+      : '仅核对所选用例，保留原任务的对比结果。',eval:'质量评估按数据集采用最近的有效成绩。',perf:'质量评估按场景采用最近的有效结果，同一场景的指标来自同一次测试。'};
     return `<section class="rt-comparison"><div class="rt-row"><h3>供应商复测 · 原任务 ${short(t.retest_of)}</h3>
       <div class="rt-actions">${rankMenu}${view(t.retest_of,'查看原始报告')}</div></div>
       <p class="th-note">${scope[t.spec.mode]}</p>${t.retest_error ? `<p class="rt-warn">${h(t.retest_error)}</p>` : ''}

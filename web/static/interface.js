@@ -9,16 +9,16 @@ window.TVVInterface = function({
   const protocolOrder = ['openai', 'anthropic', 'responses'];
   const protocolPaths = {openai: '/chat/completions', anthropic: '/messages', responses: '/responses'};
   const groupTag = {common: '基础', special: '厂商专属', advanced: '进阶'};
-  const bucketOrder = ['基础协议', '厂商专属', '工具调用', '深度思考', '多模态 VLM', '输入计费探测', '缓存命中探测'];
+  const bucketOrder = ['基础协议', '默认行为', '厂商专属', '生成参数', '错误处理', '工具调用', '深度思考', '多模态 VLM', '输入计费探测', '缓存命中探测'];
 
   function quickBucket(c) {
+    if (c.rules?.default_behavior) return '默认行为';
     if (c.group === 'common') return '基础协议';
     if (c.group === 'special') return '厂商专属';
-    if (c.category === '多模态 VLM') return '多模态 VLM';
-    if (c.category === '缓存命中探测') return '缓存命中探测';
     if (c.category === '输入计费与加工') return '输入计费探测';
-    if (c.category === '深度思考' || c.category === '特殊标记解析') return '深度思考';
-    return '工具调用';
+    if (c.category === '特殊标记解析') return '深度思考';
+    if (['内置工具', '思考与工具'].includes(c.category)) return '工具调用';
+    return c.category || '其他';
   }
   function fmtTokens(n) {
     const v = Number(n || 0);
@@ -226,7 +226,8 @@ window.TVVInterface = function({
       return '<span class="th-arc-proto-pill">' + esc(meta.protocols[p]) + ' <strong>' + cov.valid + '/' + cov.total + '</strong></span>';
     }).join('');
     const warnParts = [];
-    if (arc.stale_count) warnParts.push('<span class="th-arc-badge is-warn">规则变更 ' + arc.stale_count + ' 项</span>');
+    if (arc.replay_count) warnParts.push('<span class="th-arc-badge is-valid">可离线复核 ' + arc.replay_count + ' 项</span>');
+    if (arc.recapture_count) warnParts.push('<span class="th-arc-badge is-warn">需重采 ' + arc.recapture_count + ' 项</span>');
     if (arc.expired_count) warnParts.push('<span class="th-arc-badge is-warn">超 ' + (meta?.expiry_days || 30) + ' 天 ' + arc.expired_count + ' 项</span>');
     const tagCls = arc.mixed ? 'is-warn' : arc.source_kind === 'official' ? 'is-official' : 'is-miss';
     return '<div style="padding:10px 12px;border-radius:8px;background:var(--th-bg);border:1px solid var(--th-line);font-size:12px">'
@@ -345,7 +346,7 @@ window.TVVInterface = function({
     const fromPlan = recArc && planOrigin?.id === recArc.id && op === 'record';
     q('#interface-plan-source').hidden = !fromPlan;
     if (fromPlan) {
-      const label = planOrigin.intent === 'fill' ? '补采未测' : '重测已有';
+      const label = planOrigin.intent === 'fill' ? '补全用例' : '重测已有';
       q('#interface-plan-summary').textContent = '从「' + recArc.name + '」带入 ' + planOrigin.count + ' 项 · ' + label;
     }
 
@@ -376,8 +377,8 @@ window.TVVInterface = function({
   function applyModeLayout() {
     qa('[data-interface-op]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.interfaceOp === op)));
     const noteMap = {
-      compare: '以左侧接口存档 A 为行为基准（不发请求），仅实时请求右侧待测平台 B，费用减半；若勾选了存档未覆盖或规则变更的用例，将在启动前拦截提示。',
-      offline_compare: '纯本地 0 Token 离线对比：选择两份接口存档或历史任务，直接基于已存证据按当前对比规则秒出一致/差异报告，不发起任何网络请求。',
+      compare: '以存档 A 中的实际行为为基准，仅实时请求待测平台 B。可复用的历史证据会自动离线复核，需补采的用例会在启动前提示。',
+      offline_compare: '选择两份接口存档或历史任务，在本地按当前规则复核已有证据。不会请求模型，也不会改写原报告。',
       record: '对一个测试对象发起实时请求。任务结束后，系统校验本次响应并将有效证据写入所选存档。已有结果可在「基线管理 → 接口存档」从历史任务导入。',
       direct: '同一组用例同时并发请求两个平台，以 A 的实际行为为基准，判断 B 是否与 A 一致；跑完后也可一键将任一侧存入接口存档。',
     };
@@ -433,7 +434,10 @@ window.TVVInterface = function({
 
   function paramsSummary(c) {
     const params = c.summary_params || {};
-    const parts = Object.entries(params).map(([k, v]) => k + '=' + JSON.stringify(v));
+    const parts = Object.entries(params).map(([k, v]) => {
+      if (c.rules?.limits && k === c.output_limit?.field) return k + '=' + c.rules.limits.join(' → ');
+      return k + '=' + JSON.stringify(v);
+    });
     if (parts.length) return '关键参数：' + parts.join(' · ');
     const x = c.output_limit;
     return !x?.sent ? '不传输出上限，使用服务端默认' : x.field + ' = ' + JSON.stringify(x.value);
@@ -441,7 +445,7 @@ window.TVVInterface = function({
 
   function visibleCases() {
     const search = q('#interface-search').value.trim().toLowerCase(), protocol = q('#interface-filter-protocol').value;
-    return selectedCatalog().filter(c => (!protocol || c.protocol === protocol) && (!search || [c.name, c.purpose, c.category, c.doc_ref, groupTag[c.group] || ''].join(' ').toLowerCase().includes(search)));
+    return selectedCatalog().filter(c => (!protocol || c.protocol === protocol) && (!search || [c.name, c.purpose, c.category, quickBucket(c), c.doc_ref, paramsSummary(c), groupTag[c.group] || ''].join(' ').toLowerCase().includes(search)));
   }
 
   function caseStatusBadges(c) {
@@ -454,9 +458,9 @@ window.TVVInterface = function({
       const st = arcA.case_statuses?.[c.id];
       if (!st) tags.push('<span class="th-arc-badge is-miss">存档缺失</span>');
       else if (st.status === 'valid') {
-        tags.push('<span class="th-arc-badge is-valid">✓ 已存档 ' + esc(shortDate(st.captured_at).slice(5)) + '</span>');
+        tags.push('<span class="th-arc-badge is-valid">✓ ' + (st.reuse === 'replay' ? '可离线复核 ' : '已存档 ') + esc(shortDate(st.captured_at).slice(5)) + '</span>');
         if (st.expired) tags.push('<span class="th-arc-badge is-warn">超30天</span>');
-      } else if (st.status === 'stale') tags.push('<span class="th-arc-badge is-warn">↻ 规则变更</span>');
+      } else if (st.status === 'stale') tags.push('<span class="th-arc-badge is-warn">↻ 请求已变更</span>');
       else tags.push('<span class="th-arc-badge is-warn">采集不完整</span>');
     } else if (op === 'record' && arcA) {
       const st = arcA.case_statuses?.[c.id];
@@ -465,7 +469,7 @@ window.TVVInterface = function({
       else if (st.status === 'valid') {
         tags.push('<span class="th-arc-badge is-valid">✓ ' + (skip ? '已有将跳过' : '已有将刷新') + '</span>');
         if (st.expired) tags.push('<span class="th-arc-badge is-warn">超30天</span>');
-      } else if (st.status === 'stale') tags.push('<span class="th-arc-badge is-warn">↻ 规则变更</span>');
+      } else if (st.status === 'stale') tags.push('<span class="th-arc-badge is-warn">↻ 请求已变更</span>');
       else tags.push('<span class="th-arc-badge is-warn">上次不完整</span>');
     } else if (op === 'offline_compare') {
       const arcB = activeOfflineArchiveB();
@@ -483,7 +487,7 @@ window.TVVInterface = function({
 
   function caseCard(c) {
     const prefix = '[' + meta.protocols[c.protocol] + '] ', name = c.name.startsWith(prefix) ? c.name.slice(prefix.length) : c.name;
-    const badge = [groupTag[c.group], c.category].filter(Boolean).join(' · ');
+    const badge = [c.rules?.default_behavior ? '默认行为' : groupTag[c.group], c.category].filter(Boolean).join(' · ');
     const doc = c.doc_ref ? '<small>依据：' + esc(c.doc_ref) + '</small>' : '';
     const perSideNote = op === 'direct' ? ('每平台 ' + c.steps + ' 次请求') : op === 'offline_compare' ? '离线 0 请求' : (c.steps + ' 次请求');
     return '<label class="th-dataset"><input type="checkbox" data-interface-case="' + esc(c.id) + '"' + (ids.includes(c.id) ? ' checked' : '') + '><span>' + esc((badge ? '[' + badge + '] ' : '') + name) + caseStatusBadges(c) + '<small>' + esc(c.purpose) + '</small>' + doc + '<small>' + esc(paramsSummary(c)) + ' · ' + perSideNote + '</small>' + (c.notes || []).map(note => '<small>' + esc(note) + '</small>').join('') + '</span></label>';
@@ -506,7 +510,7 @@ window.TVVInterface = function({
       const missing = all.filter(c => !arcA.case_statuses?.[c.id]).length;
       const needRefresh = all.filter(c => { const s = arcA.case_statuses?.[c.id]; return s && (s.status !== 'valid' || s.expired); }).length;
       btns.push('<button type="button" class="th-cat-chip" data-smart-select="missing">只选缺失项 <span class="th-cat-count">' + missing + '</span></button>');
-      btns.push('<button type="button" class="th-cat-chip" data-smart-select="refresh">只选异常/过期项 <span class="th-cat-count">' + needRefresh + '</span></button>');
+      btns.push('<button type="button" class="th-cat-chip" data-smart-select="refresh">只选需重采或过期项 <span class="th-cat-count">' + needRefresh + '</span></button>');
     }
     const lowCost = all.filter(c => !c.high_cost).length;
     const highCost = all.filter(c => c.high_cost).length;
@@ -533,10 +537,10 @@ window.TVVInterface = function({
       if (blocking.length) {
         const parts = [];
         if (missing.length) parts.push('存档缺失 ' + missing.length + ' 项');
-        if (stale.length) parts.push('规则变更 ' + stale.length + ' 项');
+        if (stale.length) parts.push('请求已变更 ' + stale.length + ' 项');
         if (incomplete.length) parts.push('采集不完整 ' + incomplete.length + ' 项');
         box.hidden = false;
-        box.innerHTML = '<strong>无法直接对比（选项 A 防浪费保护）：</strong>所选用例中有 ' + esc(parts.join('、')) + '，在存档「' + esc(arc.name) + '」中尚未有效覆盖。'
+        box.innerHTML = '<strong>对照存档「' + esc(arc.name) + '」需要补采。</strong>所选用例中有 ' + esc(parts.join('、')) + '。'
           + '<div class="th-arc-alert-actions">'
           + '<button type="button" class="th-link-button" data-option-a="trim">一键移除这 ' + blocking.length + ' 项</button>'
           + '<button type="button" class="th-link-button" data-option-a="recapture">去补采这 ' + blocking.length + ' 项到存档</button>'
@@ -631,7 +635,7 @@ window.TVVInterface = function({
       const hasBase = cases.some(c => c.group === 'common') && cases.some(c => c.group !== 'common');
       const baseAction = hasBase ? '<button type="button" class="th-link-button" data-interface-selection="common" data-interface-scope="' + protocol + '">只选基础项</button>' : '';
       const presentBuckets = new Set(cases.map(quickBucket));
-      const categories = bucketOrder.filter(b => presentBuckets.has(b));
+      const categories = [...new Set([...bucketOrder, ...presentBuckets])].filter(b => presentBuckets.has(b));
       const catBar = categories.length > 1 ? '<div class="th-interface-cat-bar" role="group" aria-label="' + esc(label) + ' 快捷选择"><span class="th-interface-cat-label">快捷选择：</span>' + categories.map(cat => '<button type="button" class="th-cat-chip" data-interface-cat-toggle="' + esc(cat) + '" data-interface-scope="' + protocol + '" data-state="none" aria-pressed="false"><span data-cat-name>' + esc(cat) + '</span><span class="th-cat-count"></span></button>').join('') + '</div>' : '';
       return '<section class="th-interface-protocol" data-interface-protocol="' + protocol + '"><div class="th-interface-protocol-head"><button type="button" class="th-interface-protocol-toggle" data-interface-toggle="' + protocol + '" aria-expanded="' + open + '" aria-controls="' + bodyId + '"><span class="th-interface-chevron" aria-hidden="true">›</span><span><strong>' + esc(label) + '</strong><small>' + esc(sub) + '</small></span><span class="th-interface-protocol-count" data-interface-protocol-count></span></button><div class="th-interface-protocol-actions">' + baseAction + '<button type="button" class="th-link-button" data-interface-selection="all" data-interface-scope="' + protocol + '">全选本协议</button></div></div><div class="th-interface-protocol-body" id="' + bodyId + '"' + (open ? '' : ' hidden') + '>' + catBar + '<div class="th-grid">' + cases.map(caseCard).join('') + '</div></div></section>';
     }).join('');
@@ -1237,9 +1241,9 @@ window.TVVInterface = function({
         sideObj = task.interface_results?.reference_cases?.[c.id] || {};
       }
       const complete = Boolean(sideObj.evidence_complete ?? sideObj.reference_usable);
-      const verdict = sideObj.verdict || 'unknown';
+      const captureStatus = sideObj.capture_status || (complete ? 'complete' : 'failed');
       const capturedAt = sideObj.captured_at || (top === 'compare' && side === 'a' ? '' : fallbackTs);
-      return {id: c.id, name: shortName, fullName: c.name || c.id, protocol: proto, category: c.category || '', complete, verdict, capturedAt};
+      return {id: c.id, name: shortName, fullName: c.name || c.id, protocol: proto, category: c.category || '', complete, captureStatus, capturedAt};
     });
   }
 
@@ -1318,7 +1322,7 @@ window.TVVInterface = function({
       ? '请按所选平台的实际来源归档。标准模型用于合并展示不同别名，保留请求模型' + (requestModel ? '「' + esc(requestModel) + '」' : '') + '。'
       : needsTarget ? '请选择与本次实测的模型、供应商和渠道一致的存档。写入后保留目标存档的标准模型和来源。'
       : tsState.mergeMode === 'only_missing'
-        ? '<strong>当前规则（仅补缺失项 · 不覆盖）：</strong>只把目标存档「' + esc(targetArc?.name || '') + '」中尚未有效覆盖（缺失 / 规则变更 / 不完整）的勾选用例补录进去，已有有效记录保持不变。'
+        ? '仅补全「' + esc(targetArc?.name || '') + '」中缺失、请求已变更或证据不完整的勾选用例。可复用的记录保持不变，写入前自动保存当前版本。'
         : tsState.mergeMode === 'safe_overwrite'
           ? '<strong>当前规则（覆盖同名用例 · 安全覆写）：</strong>用本次勾选的有效记录直接覆盖目标存档「' + esc(targetArc?.name || '') + '」中的同名用例，缺失项一并新增；异常不完整记录绝不刷脏旧存档。'
           : '<strong>当前规则（仅当本次更新时才覆盖）：</strong>逐条对比采集时间，本次记录更新才覆盖，否则跳过并保留目标存档里的较新记录。';
@@ -1327,11 +1331,9 @@ window.TVVInterface = function({
       ? shownItems.map(it => {
           const checked = it.complete && tsState.selectedIds.has(it.id);
           const act = previewCaseAction(it, targetArc);
-          const vTag = !it.complete
-            ? '<span class="th-arc-badge is-miss">证据不完整</span>'
-            : it.verdict === 'pass' ? '<span class="th-arc-badge is-valid">单侧通过</span>'
-            : it.verdict === 'fail' ? '<span class="th-arc-badge is-warn">单侧未通过</span>'
-            : '<span class="th-arc-badge is-miss">未知</span>';
+          const vTag = it.captureStatus === 'complete' ? '<span class="th-arc-badge is-valid">已采集</span>'
+            : it.captureStatus === 'partial' ? '<span class="th-arc-badge is-warn">部分采集</span>'
+            : '<span class="th-arc-badge is-miss">采集失败</span>';
           const actTag = (checked || !it.complete) ? '<span class="th-arc-badge ' + act.cls + '">' + esc(act.label) + '</span>' : '';
           return '<label class="th-ts-case-item' + (it.complete ? '' : ' is-disabled') + '">'
             + '<input type="checkbox" data-ts-case="' + esc(it.id) + '"' + (checked ? ' checked' : '') + (it.complete ? '' : ' disabled') + '>'
@@ -1373,7 +1375,7 @@ window.TVVInterface = function({
             + '<label class="th-field">目标存档<select id="ts-arc-target"><option value="">请选择目标存档</option>'
             + sameProf.map(a => '<option value="' + esc(a.id) + '"' + (a.id === tsState.targetArchiveId ? ' selected' : '') + '>' + esc(configArchiveLabel(a) + ' · ' + configArchiveDetail(a)) + '</option>').join('') + '</select></label>'
             + '<label class="th-field">同名用例处理规则<select id="ts-arc-mode">'
-            + '<option value="only_missing"' + (tsState.mergeMode === 'only_missing' ? ' selected' : '') + '>仅补缺失项（不覆盖目标已有有效用例）</option>'
+            + '<option value="only_missing"' + (tsState.mergeMode === 'only_missing' ? ' selected' : '') + '>仅补全缺失和需重采的用例</option>'
             + '<option value="safe_overwrite"' + (tsState.mergeMode === 'safe_overwrite' ? ' selected' : '') + '>覆盖同名用例（安全覆写，缺失项一并新增）</option>'
             + '<option value="keep_newer"' + (tsState.mergeMode === 'keep_newer' ? ' selected' : '') + '>仅当本次更新时才覆盖（按采集时间）</option>'
             + '</select></label>'
@@ -1386,7 +1388,8 @@ window.TVVInterface = function({
       + '<div class="th-interface-cat-bar" style="margin:8px 0 0;padding-bottom:8px">'
       + '<span class="th-interface-cat-label">快捷勾选：</span>'
       + '<button type="button" class="th-cat-chip" data-ts-quick="all">全选有效项 (' + validItems.length + ')</button>'
-      + '<button type="button" class="th-cat-chip" data-ts-quick="pass">只选单侧通过项 (' + validItems.filter(x => x.verdict === 'pass').length + ')</button>'
+      + (validItems.some(x => x.captureStatus !== 'complete') ?
+          '<button type="button" class="th-cat-chip" data-ts-quick="complete">只选已采集 (' + validItems.filter(x => x.captureStatus === 'complete').length + ')</button>' : '')
       + (targetArc ? '<button type="button" class="th-cat-chip" data-ts-quick="missing">只选目标存档缺失/需修项 (' + validItems.filter(x => { const s = targetArc.case_statuses?.[x.id]; return !s || s.status !== 'valid'; }).length + ')</button>' : '')
       + '<button type="button" class="th-cat-chip" data-ts-quick="none">清空勾选</button>'
       + '</div>'
@@ -1461,7 +1464,7 @@ window.TVVInterface = function({
       const items = extractTaskSideCaseSummaries(t, tsState.side).filter(x => x.complete);
       const act = qBtn.dataset.tsQuick;
       if (act === 'all') tsState.selectedIds = new Set(items.map(x => x.id));
-      else if (act === 'pass') tsState.selectedIds = new Set(items.filter(x => x.verdict === 'pass').map(x => x.id));
+      else if (act === 'complete') tsState.selectedIds = new Set(items.filter(x => x.captureStatus === 'complete').map(x => x.id));
       else if (act === 'missing') {
         const arc = findArchive(tsState.targetArchiveId);
         tsState.selectedIds = new Set(items.filter(x => { const s = arc?.case_statuses?.[x.id]; return !s || s.status !== 'valid'; }).map(x => x.id));

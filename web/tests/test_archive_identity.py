@@ -219,7 +219,8 @@ def test_compare_detail_uses_frozen_reference_verdict_and_time_only(console):
 
     summary = detail()
     assert summary["reference_cases"] == {
-        cid: dict(verdict=original[cid]["verdict"], captured_at=original[cid]["captured_at"], evidence_complete=True)
+        cid: dict(verdict=original[cid]["verdict"], captured_at=original[cid]["captured_at"],
+                  capture_status="complete", evidence_complete=True)
         for cid in (BASIC, STREAM)}
     assert next(row for row in summary["cases"] if row["id"] == BASIC)["verdict"] == "pass"
 
@@ -230,8 +231,8 @@ def test_compare_detail_uses_frozen_reference_verdict_and_time_only(console):
     published = output / "reference.json"
     published.write_text(json.dumps({"cases": [legacy, {"id": STREAM, "verdict": "private-reason"}]}))
     assert detail()["reference_cases"] == {
-        BASIC: dict(verdict="unknown", captured_at="", evidence_complete=True),
-        STREAM: dict(verdict="unknown", captured_at="", evidence_complete=False),
+        BASIC: dict(verdict="unknown", captured_at="", capture_status="complete", evidence_complete=True),
+        STREAM: dict(verdict="unknown", captured_at="", capture_status="failed", evidence_complete=False),
     }
     pinned.unlink()
     published.write_text("broken snapshot")

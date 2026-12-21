@@ -7,11 +7,11 @@ from pathlib import Path
 from . import evidence
 
 PROTOCOLS = {'openai': 'Chat Completions', 'anthropic': 'Messages', 'responses': 'Responses'}
-LABELS = {'consistent': '已测项一致', 'different': '存在差异', 'inconclusive': '无法判定', 'not_run': '未执行',
-          'pass': '通过', 'fail': '未通过', 'unknown': '无法判定'}
-COMPARISON_LABELS = {'consistent':'与 A 一致', 'different':'与 A 不一致', 'inconclusive':'无法判定', 'not_run':'未执行'}
-SEVERITY_LABELS = {'A': 'A 级 · 严重（影响使用）', 'B': 'B 级 · 建议对齐', 'C': 'C 级 · 可忽略'}
-SEVERITY_SHORT = {'A': 'A 级 · 严重', 'B': 'B 级 · 建议对齐', 'C': 'C 级 · 可忽略'}
+LABELS = {'consistent': '一致', 'different': '不一致', 'inconclusive': '无法验证', 'not_run': '未执行',
+          'complete': '已采集', 'partial': '部分采集', 'failed': '采集失败', 'observation': '观察项'}
+COMPARISON_LABELS = {'consistent': '与 A 一致', 'different': '与 A 不一致', 'inconclusive': '无法验证', 'not_run': '未执行'}
+SEVERITY_LABELS = {'A': '严重差异', 'B': '一般差异', 'C': '历史 C 级差异'}
+SEVERITY_SHORT = SEVERITY_LABELS
 SEVERITY_RANK = {'A': 0, 'B': 1, 'C': 2}
 TYPES = {'string': '字符串', 'integer': '整数', 'number': '数值', 'boolean': '布尔值', 'array': '数组',
          'object': '对象', 'missing': '字段缺失', 'null': 'null（空值）', 'missing/null': '缺失或 null',
@@ -44,28 +44,183 @@ def read(directory, name):
     return value if isinstance(value, dict) else {}
 
 
-def policy(id):
-    if '.usage.' in id: return '比较字段类型及数值合法性；不比较 Token 数的精确值'
-    if id.endswith(('.id', '.model')): return '比较类型；允许不同请求 ID 和部署模型别名'
-    if id.endswith('.content_type'): return '记录返回类型差异；工具调用时允许正文为空'
-    if '.error' in id: return '比较错误结构及错误码；不比较错误文案'
-    return '按本用例的固定预期及双方实际结果判定'
-
-
 def checks_table(a, b, comparison, paired):
-    left={c['id']: c for c in a.get('checks', [])}; right={c['id']: c for c in b.get('checks', [])}
-    diffs={d['id'] for d in comparison.get('differences', [])}
-    rows=[]
-    for id in dict.fromkeys([*left, *right]):
-        x,y=left.get(id),right.get(id); current=x or y
-        def cell(c):
-            return '<span class="muted">未采集 / 未到达该步骤</span>' if c is None else value(c['actual'])+'<div class="cell-status">'+badge(c['status'])+'</div>'
-        result = '与 A 不一致' if id in diffs else '未判定' if comparison.get('status') in {'inconclusive','not_run'} else '与 A 一致' if x and y else '未纳入对照范围'
-        cells='<td>'+esc(current['name'])+'<small>'+esc(id.split('.')[0].replace('step','步骤 '))+'</small></td><td>'+value(current['expected'])+'<small>'+esc(current.get('scope') or policy(id))+'</small></td><td>'+cell(x)+'</td>'
-        if paired: cells+='<td>'+cell(y)+'</td><td class="'+('difference' if id in diffs else 'muted')+'">'+result+'</td>'
-        rows.append('<tr>'+cells+'</tr>')
-    headers=['检查项','用例预设（辅助） / 比较范围' if paired else '用例要求','平台 A 实际']+(['平台 B 实际','B 与 A 的比较'] if paired else [])
-    return '<div class="table-scroll"><table><thead><tr>'+''.join('<th>'+h+'</th>' for h in headers)+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div>' if rows else '<p class="muted">尚无检查结果。</p>'
+    """Show the raw field values independently of the behavior-level decision."""
+    left = {c['id']: c for c in a.get('checks', [])}
+    right = {c['id']: c for c in b.get('checks', [])}
+    labels = ['字段', *evidence.roles(paired)]
+    rows = []
+    for key in dict.fromkeys([*left, *right]):
+        x, y = left.get(key), right.get(key)
+        current = x or y
+        cells = [esc(current.get('name') or key) + '<small>' + esc(key) + '</small>']
+        for check in [x, y] if paired else [x]:
+            cells.append(value(check.get('actual')) if check else '<span class="muted">未采集</span>')
+        rows.append('<tr>' + ''.join('<td>' + cell + '</td>' for cell in cells) + '</tr>')
+    if not rows:
+        return '<p class="muted">尚无字段记录。</p>'
+    return ('<div class="table-scroll"><table><thead><tr>' + ''.join('<th>' + h + '</th>' for h in labels)
+            + '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>')
+
+
+def observation_rows(case, a, paired):
+    origin = (case.get('comparison') or {}) if paired else a
+    return origin.get('observations') or []
+
+
+def filter_attrs(case, a, paired):
+    cmp = case.get('comparison') or {}
+    level = cmp.get('severity') if paired and cmp.get('status') == 'different' else ''
+    default = (cmp if paired else a).get('is_default')
+    return (f'data-severity="{esc(level or "")}" data-default="{int(bool(default))}" '
+            f'data-observations="{len(observation_rows(case, a, paired))}"')
+
+
+def _observed_value(data):
+    if isinstance(data, dict) and 'observed' in data:
+        return data['observed']
+    return data
+
+
+def _caption(row):
+    step = row.get('id', '').split('.')[0]
+    prefix = '第 ' + step[4:] + ' 步 · ' if step.startswith('step') and step[4:].isdigit() else ''
+    return prefix + (row.get('name') or row.get('id', ''))
+
+
+def _percent(ratio):
+    return f'{ratio:.1%}' if type(ratio) in (int, float) else '未上报'
+
+
+def _cache_text(raw):
+    hits = raw.get('hit_ratios') or []
+    warm = hits[1:]
+    ratio = raw.get('weighted_hit_ratio')
+    weighted = _percent(ratio) if ratio is not None else '无法计算'
+    summary = [f'热请求加权命中率 {weighted}',
+               f'上报 {raw.get("warm_reported", 0)}/{raw.get("warm_total", len(warm))} 次',
+               f'最低 {_percent(raw.get("min_hit_ratio"))}，最高 {_percent(raw.get("max_hit_ratio"))}']
+    invalid = raw.get('invalid_steps') or []
+    if hits:
+        percentages = ['异常' if num in invalid else _percent(item) for num, item in enumerate(hits, 1)]
+        summary.append('首次 ' + percentages[0] + '，热请求 ' + ' → '.join(percentages[1:]))
+    return ' · '.join(summary)
+
+
+def _wire_value(raw, key=''):
+    if type(raw) is bool:
+        return '是' if raw else '否'
+    if raw is None:
+        return '—'
+    if isinstance(raw, dict):
+        if 'weighted_hit_ratio' in raw:
+            return esc(_cache_text(raw))
+        if 'non_negative' in raw and 'type' in raw:
+            return ('非负整数' if raw.get('non_negative') else
+                    '未返回该字段' if raw['type'] == 'missing' else '计量值无效')
+        if 'parsed' in raw and 'is_object' in raw:
+            return '合法 JSON 对象' if raw['is_object'] else '非对象' if raw['parsed'] else '解析失败'
+        if 'valid' in raw and 'errors' in raw:
+            return '符合约束' if raw['valid'] else esc('、'.join(map(str, raw.get('errors') or [])) or '不符合约束')
+        if raw.get('kind') == 'tolerance_value':
+            return esc(raw['value']) if raw.get('value') is not None else '未上报'
+        if all(k in raw for k in ('base', 'with_feature', 'delta')):
+            return esc(f"{raw['base']} → {raw['with_feature']}，增量 {raw['delta']}")
+        if 'has_trace' in raw:
+            return '已触发' if raw['has_trace'] else '未触发'
+        if all(k in raw for k in ('field', 'reason', 'target')):
+            return esc(f"{raw['field'] or '未指明字段'} · {raw['reason'] or '原因未知'}")
+        if key == 'request_id' and 'matched' in raw:
+            return '原样回显' if raw['matched'] else '未原样回显'
+        if key in ('input_token_slope', 'input_token_stability', 'clear_thinking_effect'):
+            return esc(actual_text({'id': key, 'actual': raw}))
+    if key == 'anchors' and isinstance(raw, list):
+        return '、'.join(('头', '中', '尾')[i] + ('部命中' if v else '部缺失') for i, v in enumerate(raw[:3]))
+    if key in ('finish', 'usage_position') and isinstance(raw, str):
+        return esc(actual_text({'id': key, 'actual': raw}))
+    return value(raw)
+
+
+def _key_behaviors(behaviors):
+    # Keep transport boilerplate in the expandable table, except for discrepancies.
+    boilerplate = {'http', 'format', 'id', 'object', 'created', 'model', 'choices', 'content', 'output',
+                   'role', 'index', 'content_type', 'complete', 'steps'}
+    for row in behaviors:
+        key = field_id(row.get('id') or '')
+        if row.get('status') == 'observation':
+            continue
+        if row.get('status') != 'consistent' or (key not in boilerplate and (not key.startswith('usage.') or 'cache' in key)):
+            yield row
+
+
+def _capture_fields(a):
+    if not a.get('capture_status'):
+        return
+    facts = a.get('facts') or {}
+    for check in a.get('checks') or []:
+        key = check['id']
+        fact = facts.get(key, {})
+        yield dict(id=key, name=check['name'], reference=fact.get('observed', check.get('actual')),
+                   status='consistent', diagnosis=fact.get('uncertain'))
+
+
+def behavior_table(case, a, paired, b=None):
+    """The standalone report and model export use the exact same saved observations."""
+    comparison = case.get('comparison') or {}
+    behaviors = list(_key_behaviors((comparison.get('behaviors') or []) if paired else _capture_fields(a)))
+    parts = []
+    if behaviors:
+        title = '行为对比' if paired else '采集到的行为'
+        headings = ('检查项', '对照 A', '实测 B', '判定') if paired else ('检查项', '实际返回')
+        parts.append(f'<section class="wire-behaviors"><h4>{title}</h4><table><thead><tr>')
+        parts.extend('<th>' + h + '</th>' for h in headings)
+        parts.append('</tr></thead><tbody>')
+        for row in behaviors:
+            name = esc(_caption(row))
+            if row.get('diagnosis'):
+                name += '<small>' + esc(row['diagnosis']) + '</small>'
+            parts.append(f'<tr><th scope="row">{name}</th>')
+            key = field_id(row.get('id') or '')
+            sides = [('reference', a), ('candidate', b)] if paired else [('reference', a)]
+            for side, record in sides:
+                rendered = _wire_value(row.get(side), key)
+                if record and key.startswith('usage.'):
+                    step = row['id'].split('.')[0][4:]
+                    evidence_steps = record.get('evidence') or []
+                    if step.isdigit() and 1 <= int(step) <= len(evidence_steps):
+                        usage = (evidence_steps[int(step)-1].get('observed') or {}).get('usage')
+                        if isinstance(usage, dict) and key[6:] in usage:
+                            rendered = value(usage[key[6:]])
+                parts.append(f'<td>{rendered}</td>')
+            if paired:
+                status = row.get('status')
+                level = row.get('severity') if status == 'different' else None
+                if status == 'consistent' and row.get('mode') in ('observe', 'detail'):
+                    status = 'detail'
+                label = '仅记录' if status == 'detail' else SEVERITY_LABELS.get(level) or LABELS.get(status, '无法验证')
+                parts.append(f'<td data-kind="{esc(level or status)}">{esc(label)}</td>')
+            parts.append('</tr>')
+        parts.append('</tbody></table></section>')
+    if paired and comparison.get('evidence_gaps'):
+        explained = {row.get('diagnosis') for row in behaviors}
+        gaps = [esc(gap) for gap in comparison['evidence_gaps'] if gap not in explained]
+        if gaps:
+            parts.append('<p class="wire-reason">缺少验证依据 · ' + '、'.join(gaps) + '</p>')
+    observations = observation_rows(case, a, paired)
+    if observations:
+        parts.append(f'<section class="wire-notes"><h4>观察记录 · {len(observations)} 条</h4><ul>')
+        for note in observations:
+            parts.append('<li><strong>' + esc(_caption(note)) + '</strong>')
+            if note.get('diagnosis'):
+                parts.append('　' + esc(note['diagnosis']))
+            keys = ['reference', 'candidate'] if paired else ['observed']
+            values = [role + '　' + _wire_value(_observed_value(note[k]), field_id(note.get('id') or ''))
+                      for role, k in zip(evidence.roles(paired), keys) if k in note]
+            if values:
+                parts.append('<div>' + '　·　'.join(values) + '</div>')
+            parts.append('</li>')
+        parts.append('</ul></section>')
+    return ''.join(parts)
 
 
 # Presentation only: describe the saved checks; never run current rules on old evidence.
@@ -205,8 +360,12 @@ def actual_text(check):
     if isinstance(actual,dict) and 'matches' in actual and 'values' in actual:
         if not actual['matches']: return '未返回该字段'
         return '；'.join(json.dumps(v,ensure_ascii=False) if not isinstance(v,str) else v for v in actual['values']) or '空值'
+    if isinstance(actual,dict) and 'is_object' in actual:
+        return '合法 JSON 对象' if actual['is_object'] else '非对象' if actual.get('parsed') else '解析失败'
     if isinstance(actual,dict) and 'parsed' in actual:
         return json.dumps(actual.get('value'),ensure_ascii=False) if actual['parsed'] else '不是有效 JSON：'+str(actual.get('text',''))
+    if isinstance(actual, dict) and 'weighted_hit_ratio' in actual:
+        return _cache_text(actual)
     if field == 'text' and type(actual) is bool:
         return '有正文（旧记录仅检查非空）' if actual else '没有正文'
     if actual == '（字段缺失）' or actual == 'missing': return '未返回该字段'
@@ -223,7 +382,7 @@ def actual_text(check):
     if field.startswith('usage.') and actual in ('integer','number','missing/null','null'):
         return {'integer':'已返回整数（旧记录未保存具体数值）','number':'已返回数值（旧记录未保存具体数值）',
                 'missing/null':'未返回有效用量（缺失或 null）','null':'null（空值）'}[actual]
-    if field == 'tools' and isinstance(actual, list):
+    if field == 'tools' and isinstance(actual, list) and all(isinstance(c, dict) for c in actual):
         return '；'.join(str(c.get('name'))+'('+json.dumps(c.get('arguments'),ensure_ascii=False)+')' for c in actual) or '没有工具调用'
     if field == 'input_token_stability' and isinstance(actual, dict) and 'values' in actual:
         return f"{actual['values']}（{'稳定，波动 0' if actual.get('stable') else '波动 ' + str(actual.get('spread'))}）"
@@ -285,16 +444,15 @@ def actual_text(check):
 
 
 def finding_rows(a, b, comparison, paired):
-    left={c['id']:c for c in a.get('checks',[])}; right={c['id']:c for c in b.get('checks',[])}
-    differences={d['id']:d for d in comparison.get('differences',[])}
-    ids=list(dict.fromkeys([*left, *right, *differences])); groups={}
-    for id in ids:
-        x,y=left.get(id),right.get(id)
-        if paired:
-            if id not in differences: continue
-        elif not any(c and c.get('status')=='fail' for c in (x,y)): continue
-        group=id.split('.usage.')[0]+'.usage' if '.usage.' in id else id
-        groups.setdefault(group,[]).append(id)
+    if not paired:
+        return []
+    left = {c['id']: c for c in a.get('checks', [])}
+    right = {c['id']: c for c in b.get('checks', [])}
+    differences = {d['id']: d for d in comparison.get('differences', [])}
+    groups = {}
+    for id in differences:
+        group = id.split('.usage.')[0]+'.usage' if '.usage.' in id else id
+        groups.setdefault(group, []).append(id)
     result=[]
     for group, ids in groups.items():
         usage=group.endswith('.usage')
@@ -305,51 +463,32 @@ def finding_rows(a, b, comparison, paired):
                 # Preserve the original comparison facts when a legacy check is unavailable.
                 if c is None and id in differences:
                     fact=differences[id].get(side)
-                    if fact is not None: c={'id':id,'actual':fact.get('observed') if isinstance(fact,dict) else fact}
+                    if fact is not None: c={'id':id,'actual':fact.get('observed') if isinstance(fact,dict) and 'observed' in fact else fact}
                 val=actual_text(c)
                 values.append((TOKEN_NAMES.get(field_id(id)[6:],field_id(id)[6:])+'：' if usage else '')+val)
             return '；'.join(values)
-        failed_a=any(left.get(id,{}).get('status')=='fail' for id in ids)
-        failed_b=any(right.get(id,{}).get('status')=='fail' for id in ids)
-        measured_diff=any(id in differences for id in ids)
-        diag = next((differences[id].get('diagnosis') for id in ids if id in differences and differences[id].get('diagnosis')), None)
-        meaning = diag if (paired and diag) else ('B 的实际返回与 A 基准不同。' if paired else '未达到本项预期。')
-        if usage: meaning+=' 用量检查关注字段是否有效，不要求两侧 Token 数相等。'
+        diag = next((differences[id]['diagnosis'] for id in ids if differences[id].get('diagnosis')), None)
+        meaning = diag or 'B 的实际返回与 A 基准不同。'
+        if usage and not diag: meaning+=' 用量检查关注字段是否有效，不要求两侧 Token 数相等。'
         first=left.get(ids[0]) or right.get(ids[0]) or differences[ids[0]]
         label='Token 用量统计' if usage else check_name(first)
         step=group.split('.')[0]
         if step.startswith('step') and step[4:].isdigit(): label='第 '+step[4:]+' 步 · '+label
         a_text,b_text=side_text(left,'reference'),side_text(right,'candidate')
-        who='两侧' if failed_a and failed_b else 'A' if failed_a else 'B'
-        location='第 '+step[4:]+' 步：' if step.startswith('step') and step[4:].isdigit() else ''
-        if paired and diag:
-            summary=label+'：'+diag+'。'
-        elif paired:
-            summary=label+'：A 为'+short(a_text,100)+'，B 为'+short(b_text,100)+'。'
-        elif usage and (failed_a or failed_b):
-            summary=location+who+'的 Token 用量字段缺失或无效。'
-        elif field_id(group)=='result' and (failed_a or failed_b):
-            failed=[x.get(group) for x in (left,right) if x.get(group,{}).get('status')=='fail']
-            summary=location+who+('在工具结果回传后返回了空正文。' if all(x.get('actual')=='' for x in failed) else '未正确返回工具回传结果。')
-        elif field_id(group)=='usage_position' and (failed_a or failed_b):
-            summary=location+who+'的流式用量出现位置不符合预期。'
-        else:
-            summary=label+'：A 为'+short(a_text,80)+('，B 为'+short(b_text,80) if paired else '')+'。'
+        summary = label + '：' + (diag or ('A 为' + short(a_text, 100) + '，B 为' + short(b_text, 100))) + '。'
         sevs=[differences[id].get('severity') for id in ids if id in differences and differences[id].get('severity') in SEVERITY_RANK]
         sev=next((lvl for lvl in ('A','B','C') if lvl in sevs), '')
         result.append(dict(label=label,a=a_text,b=b_text,meaning=meaning,summary=summary,
-                           kind='different' if measured_diff else 'fail',ids=ids,severity=sev))
+                           kind='different',ids=ids,severity=sev))
     result.sort(key=lambda r: SEVERITY_RANK.get(r['severity'], 9))
     return result
 
 
 def side_summary(side):
-    checks=side.get('checks',[]); failed=[c for c in checks if c.get('status')=='fail']
-    if side.get('verdict')=='pass': return '本用例的 '+str(len(checks))+' 项检查均通过。'
-    if failed:
-        names=list(dict.fromkeys('Token 用量' if field_id(c['id']).startswith('usage.') else check_name(c) for c in failed))
-        return '未通过：'+'、'.join(names)+'。'
-    return short(side.get('reason') or '尚无完整结果，无法判断。')
+    captured = len(side.get('evidence') or [])
+    result = LABELS[case_status({}, side, False)]
+    details = side.get('reason') if side.get('capture_status') in ('failed', 'partial') else ''
+    return ' · '.join(filter(None, (result, f'留存 {captured} 次请求', details)))
 
 
 def observation(side):
@@ -370,35 +509,19 @@ def observation(side):
 
 def case_explanation(c, a, b, paired):
     comparison=c.get('comparison',{}); status=comparison.get('status')
-    findings=finding_rows(a,b,comparison,paired)
+    findings=finding_rows(a,b,comparison,paired) if paired else []
     details=''.join(f['summary'] for f in findings[:2])+('另有 '+str(len(findings)-2)+' 项，见下方。' if len(findings)>2 else '')
-    if not paired: text=side_summary(a)
+    if not paired: text='任务未执行到此项' if status=='not_run' else side_summary(a)
     elif status=='not_run': text='本次任务尚未执行到这个用例。'
     elif status=='inconclusive': text='无法完成对比：'+comparison.get('reason','至少一侧没有完整结果。')
-    elif status=='consistent': text='B 与 A 的已比较行为一致。'
+    elif status=='consistent': text=(comparison.get('reason') if comparison.get('behaviors') else '') or 'B 与 A 的已比较行为一致。'
     elif status=='different':
         sev=comparison.get('severity')
         prefix='B 与 A 的已比较行为不一致（'+SEVERITY_LABELS[sev]+'）。' if sev in SEVERITY_LABELS else 'B 与 A 的已比较行为不一致。'
-        text=prefix+details
+        text=(comparison.get('reason') or prefix) if comparison.get('behaviors') else prefix+details
     elif findings: text=details
     else: text=comparison.get('reason') or '尚无完整对比结果。'
     return text, findings
-
-
-def expectation(a, b):
-    selected=[]
-    for side in (a,b):
-        for check in side.get('checks',[]):
-            field=field_id(check['id'])
-            if field in {'think_tag_literal','clear_thinking_effect','prefix_cache_probe','input_token_stability','input_token_slope','input_token_tool_overhead','input_token_image_cost','anchors','long_input_tokens','text','result','json','schema','tool_schema','tools','tool_name_128','final_usage','thinking_signature','reasoning_item','usage_position','visible_reasoning','max_tokens_cap','stop_match','stop_content','image_color','request_id'} and check['id'] not in [c['id'] for c in selected]: selected.append(check)
-    values=[]
-    for check in selected:
-        expected=check.get('expected')
-        # The evidence's expected value is authoritative, including historical rules.
-        display=actual_text({**check,'actual':expected})
-        values.append(check_name(check)+'：'+short(display))
-    return '；'.join(values)
-
 
 
 def capability(c,a):
@@ -502,7 +625,17 @@ def case_status(case, a, paired):
     saved = (case.get('comparison') or {}).get('status')
     if paired:
         return saved if saved in COMPARISON_LABELS else 'inconclusive'
-    return saved or a.get('verdict') or case.get('verdict') or 'unknown'
+    if saved == 'not_run':
+        return saved
+    status = a.get('capture_status') or case.get('capture_status')
+    if status in ('complete', 'partial', 'failed'):
+        return status
+    # Older captures store a preset verdict separate from usable evidence.
+    if a.get('evidence_complete', a.get('reference_usable', False)):
+        return 'complete'
+    if any(ev.get('complete') for ev in a.get('evidence') or []):
+        return 'partial'
+    return 'failed'
 
 
 def _issue_text(case, a, status):
@@ -514,18 +647,15 @@ def _issue_text(case, a, status):
             label = first.get('diagnosis') or first.get('name') or first.get('id')
             if label:
                 return short(label, 80) + (f' 等 {len(diffs)} 项' if len(diffs) > 1 else '')
-    if status == 'fail':
-        for check in a.get('checks') or []:
-            if check.get('status') == 'fail':
-                return short(check.get('name') or check.get('id') or '检查未通过', 80)
+    if status in ('failed', 'partial'):
+        return short(side_summary(a), 80)
     return short(comparison.get('reason') or a.get('reason') or '', 80)
 
 
 def case_overview(rows, paired):
     """Index saved issues by severity while keeping the original case numbers."""
-    good, bad, unknown = ('consistent', 'different', 'inconclusive') if paired else ('pass', 'fail', 'unknown')
-    labels = {good: '一致' if paired else '通过', bad: '不一致' if paired else '未通过',
-              unknown: '无法判定', 'not_run': '未执行'}
+    good, bad, unknown = ('consistent', 'different', 'inconclusive') if paired else ('complete', 'failed', 'partial')
+    labels = LABELS
     counts = Counter()
     issues = []
     first = {}
@@ -533,15 +663,27 @@ def case_overview(rows, paired):
         status = case_status(case, a, paired)
         counts[status] += 1
         first.setdefault(status, number)
+        notes = observation_rows(case, a, paired)
+        if notes:
+            counts['observation'] += 1
+            counts['records'] += len(notes)
+            first.setdefault('observation', number)
         if status == good:
             continue
-        severity = (case.get('comparison') or {}).get('severity') if status == 'different' else None
+        comparison = case.get('comparison') or {}
+        severity = comparison.get('severity') if status == 'different' else None
+        if severity in SEVERITY_LABELS:
+            counts[severity] += 1
+            first.setdefault(severity, number)
+        if status == 'different' and comparison.get('is_default'):
+            counts['default'] += 1
+            first.setdefault('default', number)
         priority = SEVERITY_RANK.get(severity, 3) if status == bad else 4 if status == unknown else 5
         name = (case.get('name') or case['id']).split('] ', 1)[-1]
         protocol = case.get('protocol') or case['id'].split('__')[0]
         reason = _issue_text(case, a, status)
-        result = labels.get(status, status) + (f' · {severity} 级' if severity in SEVERITY_RANK else '')
-        link = (f'<a class="wire-issue-link" data-wire-jump href="#case-{number:03}" data-wire-kind="{esc(status)}">'
+        result = SEVERITY_LABELS.get(severity) or labels.get(status, status)
+        link = (f'<a class="wire-issue-link" data-wire-jump href="#case-{number:03}" data-wire-kind="{esc(severity or status)}">'
                 f'<span class="wire-idx">#{number:02}</span><span class="wire-index-name">{esc(name)}'
                 f'<small>{esc(PROTOCOLS.get(protocol, protocol))}</small></span>'
                 f'<span class="wire-index-result">{esc(result)}</span>'
@@ -558,15 +700,30 @@ def case_overview(rows, paired):
         first[bad] = attention[0]
         parts.append(f'<a class="wire-screen" data-wire-jump href="#case-{first[bad]:03}">定位首个{labels[bad]} ↓</a>')
     parts.append('</div><div class="wire-counts">')
-    for key, label in {'': '全部用例', **labels}.items():
+
+    def counter(key, label):
         count = counts[key] if key else len(rows)
         body = f'<span>{label}</span><strong>{count}</strong>'
         if not count:
-            parts.append(f'<span class="wire-count wire-zero">{body}</span>')
-            continue
+            return f'<span class="wire-count wire-zero">{body}</span>'
         action = '查看全部用例' if not key else '只看' + label
-        parts.append(f'<a class="wire-count" data-wire-filter="{key}" href="#case-{first.get(key, 1):03}" '
-                     f'aria-label="{action}，{count} 项" aria-current="{str(not key).lower()}">{body}</a>')
+        return (f'<a class="wire-count" data-wire-filter="{key}" href="#case-{first.get(key, 1):03}" '
+                f'aria-label="{action}，{count} 项" aria-current="{str(not key).lower()}">{body}</a>')
+
+    states = ['', good, 'A', 'B', unknown] if paired else ['', good, unknown, bad]
+    for key in states:
+        parts.append(counter(key, SEVERITY_LABELS.get(key) or labels.get(key, '全部用例')))
+    parts.append('</div><div class="wire-quick">')
+    if paired:
+        parts.append(counter('different', '不一致'))
+        if counts['C']:
+            parts.append(counter('C', SEVERITY_LABELS['C']))
+        parts.append(counter('default', '默认行为差异'))
+    if counts['not_run']:
+        parts.append(counter('not_run', labels['not_run']))
+    if counts['observation']:
+        parts.append(counter('observation', '含观察记录的用例'))
+        parts.append(f'<span class="wire-legend">共 {counts["records"]} 条观察记录，单独统计</span>')
     parts.append('</div>')
     if issues:
         parts.append('<div class="wire-index" role="region" aria-label="待核对用例，点击跳转明细">')
@@ -594,43 +751,13 @@ def render(directory, task):
     if not report: return '<!doctype html><meta charset="utf-8"><p>报告尚未生成。</p>'
     spec=report.get('spec') or {}; operation=report.get('operation'); paired=operation!='record'
     counts = Counter(case_status(c, a, paired) for c, a, _ in rows)
-    selected = len(rows)
-    sev_counts=Counter(c.get('comparison',{}).get('severity') for c,_,_ in rows if c.get('comparison',{}).get('status')=='different' and c.get('comparison',{}).get('severity') in SEVERITY_RANK)
-    has_severity=paired and sum(sev_counts.values())>0
     title='接口一致性离线对比报告' if operation=='offline_compare' else ('接口一致性测试报告' if paired else '接口存档采集报告')
     causes=root_causes(rows) if paired else []
-    undecided=counts['inconclusive']+counts['not_run'] if paired else counts['unknown']+counts['not_run']
-    verdict=''; verdict_kind='pass'; headline=''
-    if paired:
-        if has_severity:
-            if sev_counts['A']>0:
-                verdict='不准入'; verdict_kind='fail'
-                headline=f"存在 {sev_counts['A']} 个必须修复的 A 级差异" + (f"、{sev_counts['B']} 个建议对齐的 B 级差异" if sev_counts['B'] else '') + (f"、{sev_counts['C']} 个可忽略的 C 级差异" if sev_counts['C'] else '') + (f"（另有 {undecided} 个用例无法判定或未执行）" if undecided else '') + '，须修复 A 级问题后再准入。'
-            elif undecided>0:
-                verdict='待定'; verdict_kind='warn'
-                headline=f"尚有 {undecided} 个用例无法判定或未执行，需补测后给结论；已测用例无 A 级问题" + (f"，含 {sev_counts['B']} 个 B 级差异" if sev_counts['B'] else '') + (f"及 {sev_counts['C']} 个 C 级差异" if sev_counts['C'] else '') + '。'
-            elif sev_counts['B']>0:
-                verdict='有条件准入'; verdict_kind='warn'
-                headline=f"无 A 级阻断项；存在 {sev_counts['B']} 个建议对齐的 B 级差异" + (f"及 {sev_counts['C']} 个可忽略的 C 级差异" if sev_counts['C'] else '') + '。'
-            else:
-                verdict='准入'; verdict_kind='pass'
-                headline=f"无 A/B 级问题，仅存在 {sev_counts['C']} 个不影响使用的 C 级差异（含元信息或平台 B 正向支持），可直接忽略。"
-        else:
-            blocked=counts['different']>0
-            verdict='不准入' if blocked else '待定' if undecided else '准入'
-            verdict_kind='fail' if blocked else 'warn' if undecided else 'pass'
-            headline=(f"存在 {counts['different']} 个不一致用例（涉及 {len(causes)} 项能力），需确认修复。") if blocked else (f"尚有 {undecided} 个用例无法判定或未执行，需补测后给结论。") if undecided else f"全部 {selected} 个用例与平台 A 行为一致。"
-    else:
-        verdict=f"通过 {counts['pass']} / {selected}"
-        verdict_kind='pass' if counts['fail']==0 and undecided==0 else 'fail'
-        headline=f"共测试 {selected} 个用例：{counts['pass']} 通过、{counts['fail']} 未通过" + (f"、{undecided} 无法判定/未执行" if undecided else '') + '。'
-
     a_name=(targets.get('a') or {}).get('provider_name') or (targets.get('a') or {}).get('name') or ''
     b_name=(targets.get('b') or {}).get('provider_name') or (targets.get('b') or {}).get('name') or ''
     model_tag=(targets.get('a') or {}).get('model') or spec.get('model') or ''
     doc_title='_'.join(p for p in [title, model_tag, (a_name+'_vs_'+b_name) if paired and a_name and b_name else a_name, task['id'][:8]] if p).replace('/', '-').replace(' ', '')
     parts=['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(doc_title)+'</title><style>',Path(__file__).with_name('report.css').read_text(),'</style></head><body><main id="report" data-wire-report>']
-    verdict_badge=('<span class="verdict-pill '+verdict_kind+'">准入结论：'+esc(verdict)+'</span>') if paired else ('<span class="verdict-pill '+verdict_kind+'">'+esc(verdict)+'</span>')
     op_pill = ''
     if operation == 'offline_compare':
         op_pill = ' · 离线对比（0 请求）'
@@ -638,7 +765,7 @@ def render(directory, task):
         op_pill = ' · 对比存档基准'
     elif operation == 'record':
         op_pill = ' · 存档采集'
-    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time>'+esc(op_pill)+'</span></div><div class="hero-actions">'+verdict_badge+
+    parts.append('<header class="hero compact"><div class="hero-top"><div class="hero-title"><h1>'+title+'</h1><span class="run-meta">任务 '+esc(task['id'][:8])+' · <time>'+esc(report.get('created',''))+'</time>'+esc(op_pill)+'</span></div><div class="hero-actions">'+
                  '<button type="button" id="retest-task" hidden class="export-html-btn">发起复测</button>'
                  '<button type="button" id="save-archive" hidden class="export-html-btn">存入接口存档</button>'
                  '<select id="qa-task-export" hidden class="export-html-btn" aria-label="导出本任务">'
@@ -669,20 +796,14 @@ def render(directory, task):
             src_tag = '<span class="target-role">本次实时实测</span>'
         parts.append('<div class="target-compact"><span class="letter '+side+'">'+side.upper()+'</span><div class="target-info"><div class="target-main"><strong>'+esc(t.get('provider_name') or 'unknown')+'</strong><span class="target-model">'+esc(t.get('model',''))+'</span>'+ch_tag+src_tag+'<span class="target-role">'+label+'</span></div><div class="target-sub">'+(esc(obj_name)+' · ' if obj_name else '')+'<span class="endpoint">'+esc(evidence.public_url(t.get('url')))+'</span></div></div></div>')
     parts.append('</div>')
-    if has_severity:
-        parts.append('<div class="severity-strip" aria-label="不一致差异等级分布">'
-                     '<button type="button" class="sev-card sev-a" data-filter-sev="A"><strong>'+str(sev_counts['A'])+'</strong><span>A 级 · 严重（影响使用）</span><em>必须修复</em></button>'
-                     '<button type="button" class="sev-card sev-b" data-filter-sev="B"><strong>'+str(sev_counts['B'])+'</strong><span>B 级 · 建议对齐</span><em>建议对齐</em></button>'
-                     '<button type="button" class="sev-card sev-c" data-filter-sev="C"><strong>'+str(sev_counts['C'])+'</strong><span>C 级 · 可忽略</span><em>可忽略</em></button>'
-                     '</div>')
-    parts.append('<p class="hero-verdict">'+esc(headline)+'</p></header>')
+    parts.append('</header>')
     overview, nav = case_overview(rows, paired)
     parts.append(overview)
     if causes:
-        tier_meta=[
-            ('A', '必须修复（A 级 · 阻断准入）', 'A 级 · 必须修复', '影响正常使用、阻断 SDK/Agent 或严重偏差，准入前须修复', False),
-            ('B', '建议对齐（B 级 · 非阻断）', 'B 级 · 建议对齐', '不阻断主流程，建议与基准平台对齐细节口径', False),
-            ('C', '可忽略（C 级 · 不影响使用）', 'C 级 · 可忽略', '属元信息、等价表现形式或平台 B 正向支持的差异，不影响使用，可放心忽略', True),
+        tier_meta = [
+            ('A', '严重差异', '严重差异', '影响接口能力、参数控制或计量可信度', False),
+            ('B', '一般差异', '一般差异', '处理细节、字段或计量存在差异', False),
+            ('C', '历史 C 级差异', '历史 C 级', '保留任务执行时的判定', True),
         ]
         by_tier={'A':[],'B':[],'C':[]}
         for g in causes:
@@ -717,24 +838,38 @@ def render(directory, task):
         parts.append('<p class="notice">本次以接口存档「'+esc(ref_label)+'」'+(('（采集于 '+esc(ref_date)+'）') if ref_date else '')+'为基准 A，仅实时请求平台 B，已固化当次基准快照以确保历史报告可复现。</p>')
     elif operation == 'record':
         parts.append('<p class="notice">本次为单平台接口存档采集，用于记录该平台各用例的真实行为与原始证据，可供后续对比存档与离线互比复用。</p>')
-    parts.append('<section class="toolbar"><input id="search" type="search" placeholder="搜索测试内容、差异或等级（如 A 级）" aria-label="搜索用例"><select id="status" aria-label="按结果筛选"><option value="">全部结果</option><option value="issues">只看差异与问题</option>')
-    for s in (['consistent','different','inconclusive','not_run'] if paired else ['pass','fail','unknown','not_run']):
-        parts.append('<option value="'+s+'">'+(COMPARISON_LABELS if paired else LABELS)[s]+'</option>')
+    parts.append('<section class="toolbar"><input id="search" type="search" placeholder="搜索用例、行为或差异" aria-label="搜索用例">'
+                 '<select id="status" aria-label="按结果筛选"><option value="">全部结果</option>')
+    choices = ['consistent','different','A','B','inconclusive','default'] if paired else ['complete','partial','failed']
+    if paired and any((c.get('comparison') or {}).get('severity') == 'C' for c,_,_ in rows):
+        choices.append('C')
+    if counts['not_run']:
+        choices.append('not_run')
+    choices.append('observation')
+    labels = {**LABELS, **SEVERITY_LABELS, 'default':'默认行为差异', 'observation':'含观察记录'}
+    for option in choices:
+        parts.append(f'<option value="{option}">{labels[option]}</option>')
     parts.append('</select>')
-    if paired:
-        parts.append('<select id="severity" aria-label="按差异等级筛选"><option value="">全部差异等级</option><option value="A">A 级 · 严重（影响使用）</option><option value="B">B 级 · 建议对齐</option><option value="C">C 级 · 可忽略</option><option value="AB">A + B 级（需关注）</option></select>')
     parts.append('<select id="group" aria-label="按能力筛选"><option value="">全部能力</option><option value="common">基础能力</option><option value="special">厂商专属</option><option value="advanced">进阶能力</option></select><span id="visible-count"></span></section><section class="case-list">')
     for number,(c,a,b) in enumerate(rows,1):
-        s=case_status(c,a,paired); bad=s!='consistent' if paired else s!='pass'
+        s=case_status(c,a,paired); bad=s!='consistent' if paired else s!='complete'
         comparison=c.get('comparison',{}); proto=c.get('protocol') or spec.get('protocol','openai')
         sev=comparison.get('severity') if (paired and s=='different' and comparison.get('severity') in SEVERITY_RANK) else ''
         name=(c.get('name') or c['id']).split('] ',1)[-1]; group={'special':'厂商专属','advanced':'进阶能力'}.get(c.get('group'),'基础能力')
         scenario=c.get('purpose') or SCENARIOS.get(c['id'].split('__')[-1], '按当次用例要求检查响应。')
         explanation,findings=case_explanation(c,a,b,paired)
-        outcome_badge='<div class="case-badges">'+(severity_badge(sev) if sev else '')+badge(s, COMPARISON_LABELS if paired else LABELS)+'</div>'
-        keywords=' '.join([name,scenario,PROTOCOLS.get(proto,proto),SEVERITY_LABELS.get(sev,''),explanation,*[f['label']+' '+f['a']+' '+f['b'] for f in findings]]).lower()
+        notes = observation_rows(c, a, paired)
+        result_badge = severity_badge(sev) if sev else badge(s, COMPARISON_LABELS if paired else LABELS)
+        additional = f'<span class="badge observation">观察 {len(notes)} 条</span>' if notes else ''
+        outcome_badge = '<div class="case-badges">' + result_badge + additional + '</div>'
+        if (comparison if paired else a).get('is_default'):
+            group += ' · 默认行为'
+        searchable = (comparison.get('behaviors') or []) if paired else (a.get('checks') or [])
+        keywords = ' '.join([name, scenario, group, PROTOCOLS.get(proto,proto), SEVERITY_LABELS.get(sev,''), explanation,
+                             *(_caption(n) for n in notes), *(_caption(n) for n in searchable),
+                             *(f['label']+' '+f['a']+' '+f['b'] for f in findings)]).lower()
         parts.append(f'<article class="case" id="case-{number:03}" tabindex="-1" data-wire-case="{esc(c["id"])}" '
-                     'data-status="'+esc(s)+'" data-severity="'+esc(sev)+'" data-group="'+esc(c.get('group','common'))+'" data-issue="'+str(int(bad))+'" data-search="'+esc(keywords)+'"><header class="case-header"><div class="case-heading"><div class="case-tags">'+esc(group)+' · '+esc(PROTOCOLS.get(proto,proto))+'</div><h3><span class="case-number">'+str(number).zfill(2)+'</span>'+esc(name)+'</h3></div>'+outcome_badge+'</header>'+next(nav)+'<div class="case-body">')
+                     'data-status="'+esc(s)+'" '+filter_attrs(c,a,paired)+' data-group="'+esc(c.get('group','common'))+'" data-issue="'+str(int(bad))+'" data-search="'+esc(keywords)+'"><header class="case-header"><div class="case-heading"><div class="case-tags">'+esc(group)+' · '+esc(PROTOCOLS.get(proto,proto))+'</div><h3><span class="case-number">'+str(number).zfill(2)+'</span>'+esc(name)+'</h3></div>'+outcome_badge+'</header>'+next(nav)+'<div class="case-body">')
         parts.append('<div class="test-purpose"><span class="section-label">测了什么</span><p>'+esc(scenario)+'</p>')
         if c.get('doc_ref'):
             parts.append('<p class="scope">'+esc((c.get('category','')+' · ' if c.get('category') else '')+'官方依据：'+c['doc_ref'])+'</p>')
@@ -742,17 +877,16 @@ def render(directory, task):
             source='DeepSeek 报告' if c.get('source_profile')=='deepseek_flash' else 'GLM 报告'
             parts.append('<p class="scope">'+source+'第 '+esc(c['source_row'])+' 项 · '+esc(c.get('category',''))+'</p>')
         for note in c.get('notes',[]): parts.append('<p class="scope">'+esc(note)+'</p>')
-        expected=expectation(a,b)
-        if expected and not paired: parts.append('<p class="expected"><strong>关键预期</strong> '+esc(expected)+'</p>')
         for side, case in (('A', a), ('B', b)):
             origin = case.get('source') or {}
             details = ' · '.join(evidence.public_url(origin[k]) if k == 'url' else str(origin[k]) for k in ('provider_name','model','channel','url','task_id') if origin.get(k))
             if details:
                 parts.append('<p class="scope">' + side + ' 原始来源 · ' + esc(details) + '</p>')
         concl_cls='case-conclusion'+(' has-issues' if bad else '')+(' sev-'+sev.lower() if sev else '')
-        parts.append('</div><div class="'+concl_cls+'"><span class="section-label">'+('对比结论' if paired else '测试结论')+'</span><p>'+esc(explanation)+'</p></div>')
-        if findings:
-            parts.append('<div class="findings"><h4>'+('B 与 A 的具体差异' if paired else '未通过项')+'</h4>')
+        parts.append('</div><div class="'+concl_cls+'"><span class="section-label">'+('对比结论' if paired else '采集状态')+'</span><p>'+esc(explanation)+'</p></div>')
+        parts.append(behavior_table(c, a, paired, b))
+        if findings and not comparison.get('behaviors'):
+            parts.append('<div class="findings"><h4>B 与 A 的具体差异</h4>')
             for f in findings:
                 f_sev=f.get('severity') or ''
                 parts.append('<section class="finding-row'+(' sev-'+f_sev.lower() if f_sev else '')+'"><h5 class="finding-title"><span>'+esc(f['label'])+'</span>'+(severity_badge(f_sev, short=True) if paired and f_sev else '')+'</h5><div class="finding-values"><div><span>平台 A 实际</span><p>'+esc(short(f['a'],400))+'</p></div>')
@@ -761,17 +895,13 @@ def render(directory, task):
             parts.append('</div>')
         parts.append(evidence.render_steps(a,b,paired,status=s,findings=findings,show_differences=False))
         check_count=len(set(check['id'] for side in (a,b) for check in side.get('checks',[])))
-        parts.append('<details class="all-checks"><summary>查看全部 '+str(check_count)+' 项基础规则检查与字段明细</summary>')
-        if paired:
-            parts.append('<p class="scope">以下“通过 / 未通过”仅表示各自是否满足用例的基础要求，作为辅助说明。B 是否一致以 A 的实际返回为准，不以这些预设要求为准。</p>')
-            if expected: parts.append('<p class="scope">用例预设（辅助）：'+esc(expected)+'</p>')
-            parts.append('<p class="scope">基础规则检查：平台 A '+badge(a.get('verdict','unknown'))+' · 平台 B '+badge(b.get('verdict','unknown'))+'</p>')
+        parts.append('<details class="all-checks"><summary>查看全部 '+str(check_count)+' 项字段明细</summary>')
         parts.append('<div class="side-results">')
         for side,label,letter in [(a,'平台 A','a')]+([(b,'平台 B','b')] if paired else []):
-            parts.append('<section class="side-result"><div class="side-result-heading"><span class="letter '+letter+'">'+letter.upper()+'</span><strong>'+label+' 实际结果</strong>'+('' if paired else badge(side.get('verdict','unknown')))+'</div><p>'+esc(observation(side))+'</p>')
+            parts.append('<section class="side-result"><div class="side-result-heading"><span class="letter '+letter+'">'+letter.upper()+'</span><strong>'+label+' 实际结果</strong>'+'</div><p>'+esc(observation(side))+'</p>')
             detail=('与相同请求的其他检查项共用本次采集结果。' if side.get('reused_from') else '已保存 '+str(len(side.get('evidence',[])))+' 次请求的响应。') if paired else side_summary(side)
             if side.get('continuation_note'): detail+=' '+side['continuation_note']
             parts.append('<p class="observation">'+esc(detail)+'</p></section>')
         parts.append('</div>'+checks_table(a,b,comparison,paired)+'</details></div></article>')
-    parts.append('</section><p id="empty" hidden class="empty">没有匹配的用例。</p><footer>仅说明本次用例覆盖的行为；单次测试不代表全部能力或长期稳定性。报告根据已保存的检查和证据生成，查看不会调用模型，也不会修改历史结果。</footer></main><button type="button" id="back-to-top" class="back-top" hidden title="返回顶部" aria-label="返回顶部">↑</button>'+evidence.assets()+'<script>'+Path(__file__).with_name('report.js').read_text()+'</script></body></html>')
+    parts.append('</section><p id="empty" hidden class="empty">没有匹配的用例。</p><footer>仅说明本次用例覆盖的行为。单次测试不代表全部能力或长期稳定性。报告根据已保存的检查和证据生成，查看不会调用模型，也不会修改历史结果。</footer></main><button type="button" id="back-to-top" class="back-top" hidden title="返回顶部" aria-label="返回顶部">↑</button>'+evidence.assets()+'<script>'+Path(__file__).with_name('report.js').read_text()+'</script></body></html>')
     return ''.join(parts)

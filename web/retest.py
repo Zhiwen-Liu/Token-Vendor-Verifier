@@ -92,6 +92,8 @@ def plan(store, task):
         options, digest = retest_interface.review(store, task)
         batch = assessment._batch(task)
         source = {'task': batch, 'reference_digest': digest}
+        if spec['rules_version'] != retest_interface.VERSION:
+            source['rejudged'] = True
         ref = task.get('reference_identity') or {}
         reference = (task['object']['name'] if spec['options']['operation'] == 'direct' else
                      ref.get('archive_name') or ref.get('provider_name') or '原任务对照快照')
@@ -107,6 +109,8 @@ def plan(store, task):
     data = dict(task_id=task['id'], mode=mode, model=batch['model'], provider=batch['provider'],
                 channel=batch.get('channel') or '', config=_config(spec, batch), reference=reference,
                 options=options)
+    if source.get('rejudged'):
+        data['rejudged'] = True
     data['revision'] = baselines.digest([data, source, spec, task.get('baseline_ref')])
     return data, source
 
@@ -149,11 +153,11 @@ def snapshot(folder, source):
 
 
 def _change(before, after, normal):
-    unknown = ('未执行', '未测得', '无法判定', '执行失败', '缺少基线', '不可比')
+    unknown = ('未执行', '未测得', '无法判定', '无法验证', '执行失败', '缺少基线', '不可比')
     if after in unknown:
         return after
     if normal == '一致' and after == normal:
-        return {'一致': '保持一致', '无法判定': '已确认一致', '未执行': '首次通过'}.get(before, '已恢复')
+        return {'一致': '保持一致', '无法判定': '已确认一致', '无法验证': '已确认一致', '未执行': '首次通过'}.get(before, '已恢复')
     if before in unknown:
         return '已确认' + after if after == normal else after
     if after == normal:
@@ -239,4 +243,7 @@ def comparison(store, child):
         normal = {'eval': '持平原厂', 'perf': '正常范围', 'consistency': '一致'}[mode]
         row['change'] = _change(before, after, normal)
         rows.append(row)
-    return dict(parent_id=child['retest_of'], mode=mode, rows=rows)
+    result = dict(parent_id=child['retest_of'], mode=mode, rows=rows)
+    if source.get('rejudged'):
+        result['rejudged'] = True
+    return result

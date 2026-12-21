@@ -1,7 +1,6 @@
 """Console adapter for the lightweight native interface runner."""
 import importlib.metadata
 import json
-from pathlib import Path
 import sys
 
 from tvv.consistency import VERSION
@@ -35,15 +34,29 @@ def summary(store, task_id):
     return None
 
 
+def _compatible_reference(row, spec, item):
+    return bool(row and item and row.get('reference_usable')
+                and interface_archives._entry_sig_matches(row, spec['options']['profile'], item)
+                and (not row.get('signature') or matches_task_signature(spec, item, row['signature'])))
+
+
 def references(store):
     rows = []
+    definitions = {}
     for entry in store.rows("SELECT id FROM tasks WHERE status='succeeded' ORDER BY created DESC"):
         task = store.task(entry['id'])
         spec = task['spec']
         if spec['mode'] != 'consistency' or spec['options']['operation'] != 'record': continue
         report = summary(store, task['id'])
-        if not report: continue
-        usable = [c['id'] for c in report['cases'] if c.get('reference_usable')]
+        if not report or report.get('rules_version') not in ('7', VERSION):
+            continue
+        profile = spec['options']['profile']
+        if profile not in definitions:
+            definitions[profile] = interface_archives._catalog_by_id(profile)
+        usable = [c['id'] for c in report['cases']
+                  if _compatible_reference(c, spec, definitions[profile].get(c.get('id')))]
+        if not usable:
+            continue
         rows.append(dict(id=task['id'], name=task['object']['name'], model=spec['model'],
                          protocols=spec.get('protocols') or [spec.get('protocol', 'openai')],
                          provider_name=spec['options'].get('provider-name', 'unknown'),
@@ -75,7 +88,7 @@ def reference_snapshot(store, spec, source=None):
                     if not row:
                         raise ValueError('原快照缺少用例，请选择按最新基准重测：' + item['name'])
                     selected.append(interface_archives.checked_case(spec['options']['profile'], item, row))
-                return {**saved, 'cases': selected}
+                return {**saved, 'rules_version': VERSION, 'cases': selected}
         return interface_archives.build_reference_snapshot(store, archive_id, spec)
     saved = None
     # Replaying a comparison can reuse its pinned snapshot even if the reference task was deleted.
@@ -99,7 +112,7 @@ def reference_snapshot(store, spec, source=None):
                   object_name=task['object']['name'], provider_name=task['spec']['options'].get('provider-name', 'unknown'),
                   url=task['object']['url'], created=task['created'],
                   **({'channel': task['spec']['options']['channel']} if task['spec']['options'].get('channel') else {}))}
-    if saved.get('rules_version') != VERSION:
+    if saved.get('rules_version') not in ('7', VERSION):
         raise ValueError('用例请求规则已更新，请重新采集原厂参考；历史任务和证据仍可查看')
     if saved['spec']['options']['profile'] != spec['options']['profile']:
         raise ValueError('参考的原厂模型规则与本次配置不同')
@@ -107,7 +120,7 @@ def reference_snapshot(store, spec, source=None):
     selected_items = plan(spec)['cases']
     for item in selected_items:
         row = by_id.get(item['id'])
-        if not row or not row.get('reference_usable') or not matches_task_signature(spec, item, row.get('signature')):
+        if not _compatible_reference(row, spec, item):
             raise ValueError('参考缺失、不完整或请求条件已变化，请重新采集：' + item['name'])
     # Preserve only the selected immutable evidence and facts, never reference credentials.
     selected = []
@@ -119,5 +132,5 @@ def reference_snapshot(store, spec, source=None):
             row['evidence'] = json.loads(path.read_text()).get('evidence', [])
         if not row['evidence']: raise ValueError('参考原始证据缺失，请重新采集：' + item['name'])
         selected.append(interface_archives.checked_case(spec['options']['profile'], item, row))
-    saved = {**saved, 'cases': selected}
+    saved = {**saved, 'rules_version': VERSION, 'cases': selected}
     return saved

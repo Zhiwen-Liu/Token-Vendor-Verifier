@@ -3,7 +3,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   const host = q('#qa-models');
   const modes = {consistency:'接口一致性', eval:'效果测试', perf:'性能测试'};
   const mean = '平均值', ranks = ['P50','P90','P95','P99'];
-  const statuses = {consistent:'一致', different:'不一致', inconclusive:'无法判定', not_run:'未执行'};
+  const statuses = {consistent:'一致', different:'不一致', inconclusive:'无法验证', not_run:'未执行'};
   let catalog, model, report, inspect, currentStage, sequence = 0, stage = 0, rank = mean;
   let caseFilter, inspectButton, refreshOnReturn;
 
@@ -16,7 +16,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   const badge = status => {
     const tone = ['持平原厂','正常范围','一致'].includes(status) ? 'good' :
-      ['建议复测','异常偏高','不一致'].includes(status) ? 'warn' : status === '低于原厂' ? 'bad' : '';
+      ['建议复测','异常偏高','不一致','一般差异'].includes(status) ? 'warn' : ['低于原厂','严重差异'].includes(status) ? 'bad' : '';
     return `<span class="qa-badge ${tone}">${h(status)}</span>`;
   };
   const num = (n, signed = false, percent = false) => n == null ? '—' :
@@ -60,24 +60,33 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   }
 
   function consistency(data) {
-    const counts = {all:data.cases.length};
-    for (const key of Object.keys(statuses)) counts[key] = data.cases.filter(c => c.status === key).length;
+    const levels = {A:'严重差异', B:'一般差异', C:'历史 C 级差异'};
+    const filters = {all:'全部', consistent:'一致', A:levels.A, B:levels.B, inconclusive:statuses.inconclusive,
+      different:'不一致', default:'默认行为差异', observation:'含观察记录'};
+    if (data.cases.some(c => c.status === 'not_run')) filters.not_run = statuses.not_run;
+    const matches = (c, key) => key === 'all' || c.status === key ||
+      (key === 'observation' && c.observations?.length) ||
+      (c.status === 'different' && (c.severity === key || (key === 'default' && c.is_default)));
+    const counts = {};
+    for (const key of Object.keys(filters)) counts[key] = data.cases.filter(c => matches(c,key)).length;
     if (!counts[caseFilter])
       caseFilter = ['different','inconclusive','not_run','all'].find(key => counts[key]);
-    const options = Object.entries({all:'全部',...statuses}).map(([key,label]) =>
+    const options = Object.entries(filters).map(([key,label]) =>
       `<button type="button" data-qa-filter="${key}" aria-pressed="${caseFilter === key}"${counts[key] ? '' : ' disabled'}>
         ${label} <strong>${counts[key]}</strong></button>`).join('');
-    const visible = data.cases.filter(c => caseFilter === 'all' || c.status === caseFilter);
+    const visible = data.cases.filter(c => matches(c,caseFilter));
     if (caseFilter === 'different') {
       const priority = {A:0, B:1, C:2};
       visible.sort((a,b) => (priority[a.severity] ?? 3) - (priority[b.severity] ?? 3));
     }
     const rows = visible.map(c => {
       const diagnosis = c.differences?.map(d => d.diagnosis || d.name).filter(Boolean).join('、');
+      const notes = c.observations?.map(d => d.diagnosis || d.name).filter(Boolean).join('、');
+      const status = (c.status === 'different' && levels[c.severity]) || statuses[c.status];
       return [
         `<strong>${h(c.name)}</strong>` + small(c.id !== c.name ? c.id : ''),
-        badge(statuses[c.status]) + (c.severity ? ` ${h(c.severity)} 级` : ''),
-        h(diagnosis || c.reason || '—'),
+        badge(status) + small(c.is_default ? '默认行为' : ''),
+        h(diagnosis || c.reason || '—') + small(notes ? `观察 ${c.observations.length} 条 · ${notes}` : ''),
         button(`data-qa-case="${h(c.id)}" aria-label="查看用例 · ${h(c.name)}"`,'查看用例')
       ];
     });

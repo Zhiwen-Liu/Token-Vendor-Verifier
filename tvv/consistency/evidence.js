@@ -61,18 +61,19 @@
     const status = root.querySelector('#status');
     const search = root.querySelector('#search');
     const group = root.querySelector('#group');
-    const severity = root.querySelector('#severity');
+
     let selected = '';
     function filter() {
       if (status) selected = status.value;
       const query = search?.value.trim().toLowerCase();
-      const level = severity?.value;
+
       const visible = new Set();
       for (const row of rows) {
         const data = row.dataset;
-        const matches = (!query || data.search.includes(query)) && (!group?.value || data.group === group.value) &&
-          (!level || (level === 'AB' ? ['A','B'].includes(data.severity) : data.severity === level)) &&
-          (!selected || (selected === 'issues' ? data.issue === '1' : data.status === selected));
+        const match = !selected || data.status === selected ||
+          (data.status === 'different' && (selected === data.severity || (selected === 'default' && data.default === '1'))) ||
+          (selected === 'observation' && Number(data.observations) > 0);
+        const matches = match && (!query || data.search.includes(query)) && (!group?.value || data.group === group.value);
         if (matches) visible.add(row.id);
         // Embedded assessments filter on screen only, preserving all rows on print.
         if (status) row.hidden = !matches;
@@ -83,9 +84,7 @@
         root.querySelector('#empty').hidden = !!visible.size;
       }
       counts.forEach(link => link.setAttribute('aria-current',
-        String(link.dataset.wireFilter === selected && !query && !group?.value && !level)));
-      root.querySelectorAll('[data-filter-sev]').forEach(button =>
-        button.setAttribute('aria-pressed', String(level === button.dataset.filterSev)));
+        String(link.dataset.wireFilter === selected && !query && !group?.value)));
       if (issueIndex) {
         let any = false;
         for (const link of issueIndex.querySelectorAll('[data-wire-jump]')) {
@@ -96,9 +95,8 @@
         issueIndex.toggleAttribute('data-wire-filtered', !any);
       }
     }
-    function select(key, level = '') {
+    function select(key) {
       for (const control of [search, group]) if (control) control.value = '';
-      if (severity) severity.value = level;
       if (status) status.value = key;
       selected = key;
       filter();
@@ -116,18 +114,15 @@
       }, '*');
     }
     root.addEventListener('click', e => {
-      const link = e.target.closest('[data-wire-filter],[data-filter-sev],[data-wire-jump],a.blocker-case');
+      const link = e.target.closest('[data-wire-filter],[data-wire-jump],a.blocker-case');
       if (!link) return;
       e.preventDefault();
       if (link.hasAttribute('data-wire-filter')) {
         select(link.dataset.wireFilter);
         if (issueIndex) issueIndex.scrollTop = 0;
-      } else if (link.hasAttribute('data-filter-sev')) {
-        select('', severity.value === link.dataset.filterSev ? '' : link.dataset.filterSev);
-        jump(root.querySelector('#wire-overview'));
       } else jump(document.getElementById(link.hash.slice(1)));
     });
-    for (const control of [search, status, group, severity]) control?.addEventListener('input', filter);
+    for (const control of [search, status, group]) control?.addEventListener('input', filter);
     root.wireFilter = filter;
     filter();
     function locateCase() {

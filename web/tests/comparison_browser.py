@@ -218,7 +218,7 @@ def test_comparison_workspace(console):
         page.click('#cmp-selected')
         expect(table.locator('thead th')).to_have_count(3)
         expect(table).to_contain_text('未测')
-        table.locator('[data-verdict="A"]').first.click()
+        table.locator('[data-verdict="B"]').first.click()
         expect(table.locator('.cmp-info')).to_be_visible()
         layout('consistency')
         host.get_by_label('仅看差异').uncheck()
@@ -241,7 +241,7 @@ def test_comparison_workspace(console):
         vendor.locator('[data-batch^="archive:"]').check()
         host.get_by_text('开始对比').click()
         expect(table.locator('thead')).to_contain_text('供应商 · 当前版')
-        table.locator('[data-verdict="A"]').first.click()
+        table.locator('[data-verdict="B"]').first.click()
         expect(host.locator('.cmp-info')).to_contain_text('供应商 · 当前版')
         assert page.evaluate("localStorage.getItem('tvv-test-form')") is None
         browser.close()

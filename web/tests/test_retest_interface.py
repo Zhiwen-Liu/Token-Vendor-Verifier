@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from tvv.consistency import VERSION
 from tvv.consistency.runner import execute, execute_pair
 from web import connectivity, engine, interface_archives as archives, retest_interface
 from web.tests.test_compare_consistency import direct_report, live_report
@@ -14,6 +15,86 @@ from web.tests.test_review_regressions import BASIC, STREAM, console
 
 def _results(store, task):
     return store.directory / 'tasks' / task['id'] / 'artifacts/consistency'
+
+
+def _legacy_report(store, task, comparison):
+    folder = _results(store, task)
+    path = folder / 'summary.json'
+    report = json.loads(path.read_text())
+    report['rules_version'] = report['spec']['rules_version'] = '7'
+    report['cases'][0]['comparison'] = comparison
+    path.write_text(json.dumps(report))
+    store.task_update(task['id'], spec=report['spec'])
+    return store.task(task['id'])
+
+
+@pytest.mark.parametrize('make_task', [direct_report, live_report])
+def test_retest_rejudges_v7_inputs_and_freezes_comparable_before_value(console, make_task):
+    client, store = console
+    task = _legacy_report(store, make_task(console, {}), dict(status='different', severity='A', reason='旧规则'))
+    folder = _results(store, task)
+    path = folder / (BASIC + ('.b.json' if make_task is direct_report else '.json'))
+    original_b = json.loads(path.read_text())
+    # A legacy comparison could penalize the supplier's choice of words.
+    ev = original_b['evidence'][0]
+    response = json.loads(ev['raw'])
+    response['choices'][0]['message']['content'] = 'different wording'
+    ev['raw'] = json.dumps(response)
+    original_b['facts'] = {'untrusted': {'observed': 'stale'}}
+    path.write_text(json.dumps(original_b))
+    files = {p: p.read_bytes() for p in folder.glob('*.json')}
+    url = f"/api/tasks/{task['id']}/retest"
+    preview = client.get(url).json()
+    option, = preview['options']
+    assert preview['rejudged'] and option['status'] == '一致'
+    assert not option['selected'] and not option['disabled_reason']
+    assert '旧规则' not in option['detail'] and 'different wording' not in json.dumps(preview)
+    assert retest_interface.outcomes(store, task)[0]['status'] == '不一致'
+    submitted = client.post(url, json=dict(ids=[BASIC], revision=preview['revision']))
+    assert submitted.status_code == 201, submitted.text
+    child = submitted.json()
+    assert child['spec']['rules_version'] == VERSION
+    pinned = json.loads((store.directory / 'tasks' / child['id'] / 'reference.json').read_text())
+    assert pinned['rules_version'] == VERSION
+    asyncio.run(execute(child['spec'], 'https://example.test/v1', '', _results(store, child),
+                        reference=pinned, transport=transport()))
+    store.execute("UPDATE tasks SET status='succeeded' WHERE id=?", (child['id'],))
+    result = client.get(f"/api/tasks/{child['id']}").json()['retest_comparison']
+    row, = result['rows']
+    assert result['rejudged'] and row['before'] == row['after'] == '一致'
+    assert row['change'] == '保持一致'
+    assert all(p.read_bytes() == raw for p, raw in files.items())
+
+
+@pytest.mark.parametrize('damage', ['missing', 'time', 'model', 'incomplete', 'signature'])
+def test_v7_candidate_damage_keeps_supplier_retest_available_without_old_verdict(console, damage):
+    client, store = console
+    task = _legacy_report(store, direct_report(console, {}), dict(status='consistent'))
+    url = f"/api/tasks/{task['id']}/retest"
+    before = client.get(url).json()
+    path = _results(store, task) / (BASIC + '.b.json')
+    data = json.loads(path.read_text())
+    if damage == 'missing':
+        path.unlink()
+    else:
+        if damage == 'time':
+            data['captured_at'] = 'different capture'
+        elif damage == 'model':
+            data['evidence'][0]['request']['model'] = 'another-model'
+        elif damage == 'incomplete':
+            data['evidence'][0]['wire_complete'] = False
+        else:
+            data['case_signature'] = 'other'
+        path.write_text(json.dumps(data))
+    preview = client.get(url).json()
+    option, = preview['options']
+    assert option['status'] == '无法验证' and option['selected'] and not option['disabled_reason']
+    assert client.post(url, json=dict(ids=[BASIC], revision=before['revision'])).status_code == 409
+    submitted = client.post(url, json=dict(ids=[BASIC], revision=preview['revision']))
+    assert submitted.status_code == 201, submitted.text
+    child = submitted.json()
+    source = json.loads((store.directory / 'tasks' / child['id'] / 'retest-source.json').read_text())
+    assert source['selection'] == [option] and not child.get('target_b')
 
 
 def _pair(console):
@@ -33,6 +114,22 @@ def _pair(console):
                              _results(store, task), transports=(transport(), transport(mutate=lambda d: d.pop('usage', None)))))
     store.execute("UPDATE tasks SET status='succeeded' WHERE id=?", (task['id'],))
     return store.task(task['id'])
+
+
+def test_v7_retest_detects_real_difference_and_revalidates_wire_changes(console):
+    client, store = console
+    task = _legacy_report(store, _pair(console), dict(status='consistent'))
+    url = f"/api/tasks/{task['id']}/retest"
+    before = client.get(url).json()
+    first = before['options'][0]
+    assert first['status'] == '不一致' and first['selected']
+    path = _results(store, task) / (BASIC + '.b.json')
+    data = json.loads(path.read_text())
+    data['evidence'][0]['raw'] += ' '
+    path.write_text(json.dumps(data))
+    after = client.get(url).json()
+    assert after['options'] == before['options']
+    assert client.post(url, json=dict(ids=[BASIC], revision=before['revision'])).status_code == 409
 
 
 def _submit(client, task, monkeypatch, expected):
@@ -181,13 +278,13 @@ def test_direct_default_selection_and_unusable_evidence(console):
     dest = _results(store, task)
     path = dest / 'summary.json'
     report = json.loads(path.read_text())
-    for severity in ('A', 'B', 'C'):
+    for severity, label in [('A', '严重差异'), ('B', '一般差异'), ('C', '历史 C 级差异')]:
         report['cases'][0]['comparison'] = dict(status='different', severity=severity)
         report['cases'][1]['comparison'] = dict(status='inconclusive')
         path.write_text(json.dumps(report))
         first, second = retest_interface.options(store, task)
-        assert first['selected'] == (severity != 'C') and severity in first['detail']
-        assert second['selected'] and second['status'] == '无法判定'
+        assert first['selected'] == (severity != 'C') and label in first['detail']
+        assert second['selected'] and second['status'] == '无法验证'
     assert retest_interface.prepare(store, task, [BASIC])['spec']['case_ids'] == [BASIC]
     for suffix in ('.a.json', '.json'):
         (dest / (STREAM + suffix)).unlink()

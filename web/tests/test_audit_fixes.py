@@ -21,8 +21,8 @@ from web.tests.test_interface_pair import A, B
 from web.tests.test_preflight import HEADERS
 
 
-def test_negative_test_positive_superset_downgrades_cascading_diffs_to_c(tmp_path):
-    """If A wrongly accepts 200 on a negative test and B properly rejects 400, severity must be C (not A)."""
+def test_negative_test_acceptance_difference_is_severe_without_cascading_errors(tmp_path):
+    """An acceptance difference is severe in either direction."""
     spec = normalize_iface(dict(
         mode='consistency', object_id='a', model='kimi-k3.1-pro',
         target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
@@ -34,9 +34,9 @@ def test_negative_test_positive_superset_downgrades_cascading_diffs_to_c(tmp_pat
     rep = asyncio.run(execute_pair(spec, A, B, ('', ''), tmp_path, (a_bad, b_good)))
     comp = rep['cases'][0]['comparison']
     assert comp['status'] == 'different'
-    assert comp['severity'] == 'C'
-    assert rep['severity_counts'] == {'A': 0, 'B': 0, 'C': 1}
-    assert all(d['severity'] == 'C' for d in comp['differences'])
+    assert comp['severity'] == 'A'
+    assert rep['severity_counts'] == {'A': 1, 'B': 0}
+    assert {d['id'] for d in comp['differences']} == {'step1.handling','step1.http'}
 
 
 def test_report_verdict_is_pending_when_cases_are_not_run_and_prefers_case_purpose(tmp_path):
@@ -61,7 +61,7 @@ def test_report_verdict_is_pending_when_cases_are_not_run_and_prefers_case_purpo
     }
     (tmp_path / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False))
     html = render(tmp_path, {'id': 'partial-run', 'object': A, 'target_b': B})
-    assert '准入结论：待定' in html and '准入结论：准入' not in html
+    assert '准入结论' not in html and '未执行' in html
     assert 'reasoning_effort=&quot;high&quot;（K3.1 Pro 专属说明）' in html
 
 
@@ -710,7 +710,7 @@ def test_audit_batch_reports_dashboard_and_consistency_checks(tmp_path):
            'observed': {'text': 'MK9421', 'role': 'assistant', 'reasoning_visible': False, 'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120}, 'finish': 'stop', 'error': None, 'native': {'id': 'r2', 'choices': [{'message': {'role': 'assistant', 'content': 'MK9421'}}]}, 'calls': [], 'id': 'r2'}}
     res = evaluate('openai', item, [ev1, ev2])
     by_id = {c['id']: c for c in res['checks']}
-    assert by_id['step2.visible_reasoning']['status'] == 'fail'
+    assert by_id['step2.visible_reasoning']['actual'] is False
     assert by_id['clear_thinking_effect']['status'] == 'fail'
 
 

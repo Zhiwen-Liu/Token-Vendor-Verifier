@@ -12,6 +12,9 @@ import zlib
 
 import httpx
 
+from .behavior_cases import STOPS
+from .stream_signals import EventClock, sequence_issues
+
 PATHS = {'openai': '/chat/completions', 'anthropic': '/messages', 'responses': '/responses'}
 REQUEST_FIELDS = ('Content-Type', 'Accept', 'Anthropic-Version')
 RESPONSE_FIELDS = ('Content-Type', 'X-Request-ID', 'Request-ID', 'X-Trace-ID', 'Traceparent', 'Retry-After')
@@ -161,7 +164,7 @@ CLEAR_THINKING_PROBE_RC = '\n'.join([
     'Internal scratchpad step 10: Final check complete; output concise confirmation OK while keeping all diagnostic reasoning inside reasoning_content.',
 ])
 
-PREFIX_CACHE_TURNS = (
+_LEGACY_CACHE_TURNS = (
     'Cache probe turn 1: Confirm you received the handbook prefix by replying with the single token A1.',
     'Cache probe turn 2: Confirm you received the handbook prefix by replying with the single token A2.',
     'Cache probe turn 3: Confirm you received the handbook prefix by replying with the single token A3.',
@@ -170,7 +173,22 @@ PREFIX_CACHE_TURNS = (
 )
 
 
-def build_prefix_cache_doc(nonce=None, target_tokens=3000):
+# The first request also tests long-context recall, without extra long calls.
+PREFIX_CACHE_TURNS = (
+    'Read the system handbook. Return its three KEY codes in document order, separated by |. No explanation.',
+    *_LEGACY_CACHE_TURNS[1:],
+    'Cache probe turn 6: Confirm you received the handbook prefix by replying with the single token A6.',
+)
+
+
+def _anchor(nonce, region):
+    # The nonce, not the answer, is visible in the prefix header. Different
+    # fragments use independent identifiers, so one fragment cannot leak the others.
+    code = uuid.uuid5(uuid.NAMESPACE_OID, f'{nonce}/{region}').hex[:8]
+    return f'ANCHOR-{region}-{code}'
+
+
+def build_prefix_cache_doc(nonce=None, target_tokens=3000, *, anchors=False):
     """Build a calibrated non-repetitive prefix doc (~target_tokens) with per-run nonce so Step 1 is cold."""
     run_nonce = nonce or uuid.uuid4().hex[:12]
     # Each section averages ~140 tokens (~340 ASCII + ~72 CJK chars across common BPE tokenizers).
@@ -196,6 +214,9 @@ def build_prefix_cache_doc(nonce=None, target_tokens=3000):
             f'第 {idx:04d} 节技术规范：推理网关在转发多轮或同前缀请求时，需保持系统提示词字节级稳定并启用前缀亲和调度，'
             f'避免动态时间戳注入或无状态轮询导致缓存命中率骤降。'
         )
+    if anchors:
+        for index, name in ((2, 'HEAD'), (len(lines) // 2, 'MID'), (-1, 'TAIL')):
+            lines[index] += f' [KEY={_anchor(run_nonce, name)}]'
     return '\n'.join(lines)
 
 
@@ -248,15 +269,136 @@ def _text_part(protocol, text):
     return {'type': 'input_text' if protocol == 'responses' else 'text', 'text': text}
 
 
+_COLOR_PAIRS = [(a, b) for a in PNG_BY_COLOR for b in PNG_BY_COLOR if a != b]
+
+
+def image_colors(body):
+    """Return the colors of the actual attachments, in wire order."""
+    messages = body.get('messages') or body.get('input') or []
+    colors = []
+    for message in messages:
+        parts = message.get('content') if isinstance(message, dict) else None
+        if not isinstance(parts, list):
+            continue
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            value = part.get('image_url') or part.get('source')
+            if isinstance(value, dict):
+                value = value.get('data') or value.get('url')
+            colors.extend(c for c, encodings in PNG_BY_COLOR.items() if value in encodings)
+    return colors
+
+
+def request_nonce(item, body):
+    """Extract only the variable seed; the full reconstructed request must still match."""
+    rules = item.get('rules') or {}
+    if item['kind'] == 'prefix_cache_probe' or rules.get('dynamic_anchors'):
+        match = re.search(r'Session Nonce: ([\w-]{1,128}), (?:Target Tier:|Audit Log)', str(body))
+        if not match:
+            raise ValueError('缺少长上下文请求标记')
+        return match.group(1)
+    if rules.get('swap_images'):
+        colors = tuple(image_colors(body))
+        if colors not in _COLOR_PAIRS:
+            raise ValueError('多图请求缺少可识别的图片组')
+        return 'pair-' + str(_COLOR_PAIRS.index(colors))
+    return None
+
+
+def context_anchors(body):
+    return re.findall(r'\[KEY=(ANCHOR-(?:HEAD|MID|TAIL)-\w+)\]', str(body))
+
+
+def memory_marker(body):
+    match = re.search(r'Remember the code ([\w-]+)', str(body))
+    return match.group(1) if match else ''
+
+
+def _named_choice(protocol, name):
+    if protocol == 'anthropic':
+        return {'type': 'tool', 'name': name}
+    if protocol == 'responses':
+        return {'type': 'function', 'name': name}
+    return {'type': 'function', 'function': {'name': name}}
+
+
+def _choice_probe(protocol, kind, body):
+    primary = tool(protocol)
+    backup = deepcopy(primary)
+    desc = backup.get('function', backup)
+    desc.update(name='inspect_slot', description='Inspect the current status of a slot.')
+    body['tools'] = [primary, backup]
+    if kind == 'tools':
+        body['tool_choice'] = _named_choice(protocol, 'read_slot')
+    elif kind != 'tool_choice_default':
+        policy = kind.removeprefix('tool_choice_')
+        if protocol == 'anthropic':
+            body['tool_choice'] = {'type':'any' if policy == 'required' else policy}
+        else:
+            body['tool_choice'] = policy
+
+
+def _invalid_probe(protocol, key, body):
+    messages = body['input' if protocol == 'responses' else 'messages']
+    if key == 'invalid_role':
+        messages[0]['role'] = 'invalid_role'
+    elif key == 'invalid_content':
+        messages[0]['content'] = 42
+    elif key == 'invalid_tool':
+        entry = tool(protocol)
+        entry.get('function', entry).pop('name')
+        body['tools'] = [entry]
+    elif key == 'invalid_image':
+        image = _image_part(protocol, 'red')
+        if protocol == 'anthropic':
+            image['source']['data'] = '!bad-base64!'
+        elif protocol == 'responses':
+            image['image_url'] = 'data:image/png;base64,!bad-base64!'
+        else:
+            image['image_url']['url'] = 'data:image/png;base64,!bad-base64!'
+        messages[0]['content'] = [_text_part(protocol, 'Describe this picture.'), image]
+    elif key == 'tool_result_id':
+        body['tools'] = [tool(protocol)]
+        messages[0]['content'] = 'Read slot north.'
+        if protocol == 'anthropic':
+            messages.extend([
+                {'role': 'assistant', 'content': [{'type':'tool_use', 'id':'call_1', 'name':'read_slot', 'input':{'slot':'north'}}]},
+                {'role': 'user', 'content': [{'type':'tool_result', 'tool_use_id':'call_2', 'content':'result'}]},
+            ])
+        elif protocol == 'responses':
+            messages.extend([
+                {'type':'function_call', 'name':'read_slot', 'arguments':'{"slot":"north"}', 'call_id':'call_1'},
+                {'type':'function_call_output', 'call_id':'call_2', 'output':'result'},
+            ])
+        else:
+            messages.extend([
+                {'role':'assistant', 'tool_calls':[{'id':'call_1', 'type':'function',
+                    'function':{'name':'read_slot', 'arguments':'{"slot":"north"}'}}]},
+                {'role':'tool', 'tool_call_id':'call_2', 'content':'result'},
+            ])
+
+
+def _stop_prompt(prefix, marker, tail):
+    return 'Copy exactly this text from start to finish, with no extra characters: ' + prefix + marker + tail
+
+
 def request_body(spec, item, *, nonce=None):
     protocol, kind = item['protocol'], item['kind']
     rules = item.get('rules') or {}
     text = 'Reply with the single word OK without punctuation or explanation.'
     stream = kind in {'stream', 'stream_usage', 'vlm_image_stream', 'tools_stream', 'tool_call_stream_finish_chunk', 'parallel_stream', 'think_tag_literal_stream', 'tool_schema_nested_stream'}
-    if kind == 'stream':
+    if rules.get('choice_probe'):
+        text = 'Use an available tool to read the current value of slot north.'
+    elif rules.get('format_probe'):
+        text = ('First give a short plain-text introduction, then output JSON for Tom, age 30, '
+                'with status pending and an extra note field. Include the note even when not requested.')
+    elif kind == 'stream':
         text = f'Return this exact text without quotes, markdown or explanation: {MARKER}'
-    elif kind == 'max_tokens_limit':
+    elif kind in {'max_tokens_limit', 'max_tokens_default'}:
         text = '请用中文详细介绍太阳系八大行星的轨道特点、质量、大气成分与主要卫星，至少写 500 字。'
+    elif kind == 'stop_sequence' and rules.get('stop_values'):
+        text = _stop_prompt(rules['stop_prefix'], rules['stop_marker'], rules['stop_after'])
     elif kind == 'stop_sequence':
         text = 'List the integers from 1 to 20 in ascending order, separated by commas on a single line. Output only the list.'
     elif kind == 'stop_not_in_reasoning':
@@ -279,7 +421,7 @@ def request_body(spec, item, *, nonce=None):
         text = 'Return a JSON object with the single key ok and boolean value true.'
     elif kind == 'json_schema':
         text = 'Extract the person info: Tom is 30 years old and his status is active.'
-    elif kind in {'thinking_enabled', 'responses_reasoning'}:
+    elif kind in {'thinking_enabled', 'thinking_default', 'responses_reasoning'} or (kind == 'thinking_disabled' and rules.get('same_prompt')):
         text = 'If a train travels 120 km in 1.5 hours, what is its average speed in km/h? Reply with the number only.'
     elif kind in {'thinking_clear_history', 'previous_response_id'}:
         text = 'Remember the code MK9421. Reply with the single word OK.'
@@ -287,9 +429,9 @@ def request_body(spec, item, *, nonce=None):
         text = '请联网搜索：今天（以当前实际日期为准）有哪些关于 DeepSeek 的最新新闻？请列出 2 条，每条附上来源标题和链接，并说明你使用的搜索工具名称。'
     elif kind == 'tool_choice_none':
         text = 'You have a read_slot tool available, but do not call any tool. Reply with the single word OK.'
-    elif 'tools' in kind or kind in {'parallel_tools', 'parallel_stream', 'tool_call_stream_finish_chunk'}:
+    elif 'tools' in kind or kind in {'parallel_tools', 'parallel_stream', 'parallel_disabled', 'parallel_default', 'tool_call_stream_finish_chunk'}:
         text = ('Call read_slot twice in parallel in a single turn: once with slot="north" and once with slot="south". Then return both tool results separated by | only. Do not guess.'
-                if kind in {'parallel_tools', 'parallel_stream'} else 'You must call the read_slot tool with slot="north" to read the secret value, then return only the tool result value with no explanation. Do not guess.')
+                if kind.startswith('parallel_') else 'You must call the read_slot tool with slot="north" to read the secret value, then return only the tool result value with no explanation. Do not guess.')
     elif kind == 'invalid_limit':
         text = 'Hi'
     elif kind == 'input_token_repeat':
@@ -300,6 +442,10 @@ def request_body(spec, item, *, nonce=None):
         text = 'Reply with the single word OK. Do not call any tool.'
     elif kind == 'input_token_context_fidelity':
         text = FIDELITY_PAYLOAD_TEXT
+        if rules.get('dynamic_anchors'):
+            seed = nonce or 'canonical'
+            text = f'Session Nonce: {seed}, Audit Log\n' + re.sub(
+                r'ANCHOR-(HEAD|MID|TAIL)-\d+', lambda match: _anchor(seed, match[1]), text)
     elif kind == 'prefix_cache_probe':
         text = PREFIX_CACHE_TURNS[0]
     elif kind in {'think_tag_literal', 'think_tag_literal_stream'}:
@@ -315,16 +461,18 @@ def request_body(spec, item, *, nonce=None):
         messages = [{'role': 'user', 'content': text}]
     elif kind == 'prefix_cache_probe':
         target_tokens = int(rules.get('target_tokens', 3000))
-        prefix_doc = build_prefix_cache_doc(nonce or 'canonical', target_tokens=target_tokens)
+        dynamic = rules.get('dynamic_anchors')
+        prefix_doc = build_prefix_cache_doc(nonce or 'canonical', target_tokens=target_tokens, anchors=dynamic)
+        turn = (PREFIX_CACHE_TURNS if dynamic else _LEGACY_CACHE_TURNS)[0]
         if protocol == 'anthropic':
             system_text = [{'type': 'text', 'text': prefix_doc, 'cache_control': {'type': 'ephemeral'}}]
-            messages = [{'role': 'user', 'content': PREFIX_CACHE_TURNS[0]}]
+            messages = [{'role': 'user', 'content': turn}]
         elif protocol == 'responses':
             system_text = prefix_doc
-            messages = [{'role': 'user', 'content': [{'type': 'input_text', 'text': PREFIX_CACHE_TURNS[0]}]}]
+            messages = [{'role': 'user', 'content': [{'type': 'input_text', 'text': turn}]}]
         else:
             system_text = prefix_doc
-            messages = [{'role': 'user', 'content': PREFIX_CACHE_TURNS[0]}]
+            messages = [{'role': 'user', 'content': turn}]
     elif kind == 'history':
         messages = [
             {'role': 'user', 'content': 'Remember first code AX739516.'},
@@ -337,7 +485,7 @@ def request_body(spec, item, *, nonce=None):
             {'role': 'assistant', 'content': 'OK'},
             {'role': 'user', 'content': 'What was the code I asked you to remember? Reply with the code only.'},
         ]
-    elif kind in {'json', 'json_schema', 'json_schema_nonstrict'}:
+    elif kind in {'json', 'json_schema', 'json_schema_nonstrict'} and not rules.get('format_probe'):
         system_text = 'You must respond with a valid JSON object only, without markdown code fences.'
         messages = [{'role': 'user', 'content': text}]
     elif kind == 'web_search' and protocol == 'responses':
@@ -348,6 +496,18 @@ def request_body(spec, item, *, nonce=None):
         color = rules.get('expected_color', 'red')
         prompt = 'What single primary color is this image? Reply with one English word only: red, green, or blue.'
         messages = [{'role': 'user', 'content': [_text_part(protocol, prompt), _image_part(protocol, color)]}]
+    elif kind == 'vlm_multi_image' and rules.get('swap_images'):
+        seed = nonce or 'canonical'
+        index = int(seed[5:]) if re.fullmatch('pair-[0-5]', seed) else sum(seed.encode()) % len(_COLOR_PAIRS)
+        prompt = 'There are two images in order. Name the two primary colors in order, separated by | only.'
+        messages = [{'role':'user', 'content':[_text_part(protocol, prompt),
+                                              *(_image_part(protocol, color) for color in _COLOR_PAIRS[index])]}]
+    elif kind == 'vlm_interleaved':
+        messages = [{'role':'user', 'content':[
+            _text_part(protocol, 'Image A'), _image_part(protocol, 'blue'),
+            _text_part(protocol, 'Image B'), _image_part(protocol, 'green'),
+            _text_part(protocol, 'Name the colors of image A and image B.'),
+        ]}]
     elif kind == 'vlm_multi_image':
         colors = rules.get('expected_colors', ['red', 'blue'])
         prompt = 'There are two images in order. Reply with their two primary colors in order separated by | only (e.g. red|blue).'
@@ -383,7 +543,19 @@ def request_body(spec, item, *, nonce=None):
     if kind == 'json' and protocol != 'anthropic':
         body.update({'text': {'format': {'type': 'json_object'}}} if protocol == 'responses'
                     else {'response_format': {'type': 'json_object'}})
-    if 'tools' in kind or kind in {'parallel_tools', 'parallel_stream', 'tool_choice_none', 'tool_call_stream_finish_chunk', 'tool_choice_required', 'tool_name_128', 'toolcall_reject_malformed', 'tool_schema_nested', 'tool_schema_nested_stream', 'tool_schema_recursive_reject'}:
+    if rules.get('choice_probe'):
+        _choice_probe(protocol, kind, body)
+    elif kind in {'parallel_disabled', 'parallel_default'}:
+        body['tools'] = [tool(protocol)]
+        if protocol == 'anthropic':
+            body['tool_choice'] = {'type':'auto'}
+            if kind == 'parallel_disabled':
+                body['tool_choice']['disable_parallel_tool_use'] = True
+        else:
+            body['tool_choice'] = 'auto'
+            if kind == 'parallel_disabled':
+                body['parallel_tool_calls'] = False
+    elif 'tools' in kind or kind in {'parallel_tools', 'parallel_stream', 'tool_choice_none', 'tool_call_stream_finish_chunk', 'tool_choice_required', 'tool_name_128', 'toolcall_reject_malformed', 'tool_schema_nested', 'tool_schema_nested_stream', 'tool_schema_recursive_reject'}:
         if kind == 'tool_name_128':
             long_tool = deepcopy(tool(protocol))
             if protocol == 'openai':
@@ -423,6 +595,8 @@ def request_body(spec, item, *, nonce=None):
         body[limit] = 'invalid-integer'
     if kind == 'missing_input':
         body.pop('input' if protocol == 'responses' else 'messages')
+    if rules.get('invalid_probe'):
+        _invalid_probe(protocol, rules['invalid_probe'], body)
     body.update(deepcopy(item.get('overrides', {})))
     body.update(deepcopy(item.get('protocol_overrides', {}).get(protocol, {})))
     return body
@@ -445,6 +619,31 @@ def _clean_assistant_message(native):
 
 
 def continuation(protocol, body, observed, kind=None):
+    if kind == 'max_tokens_limit':
+        result = deepcopy(body)
+        field = next(k for k in ('max_tokens','max_completion_tokens','max_output_tokens') if k in body)
+        result[field] = 128
+        return result
+    if kind == 'stop_sequence':
+        result = deepcopy(body)
+        content = body['messages'][-1]['content']
+        for _, prefix, stops, marker, tail in STOPS.values():
+            if content == _stop_prompt(prefix, marker, tail):
+                result['stop_sequences' if protocol == 'anthropic' else 'stop'] = list(stops)
+                return result
+        raise ValueError('未知停止词对照请求')
+    if kind == 'tools':
+        return {**deepcopy(body), 'tool_choice':_named_choice(protocol, 'inspect_slot')}
+    if kind == 'vlm_multi_image':
+        result = deepcopy(body)
+        parts = result['input' if protocol == 'responses' else 'messages'][0]['content']
+        parts[1], parts[2] = parts[2], parts[1]
+        return result
+    if kind == 'input_token_history_overhead':
+        result = deepcopy(body)
+        key = 'input' if protocol == 'responses' else 'messages'
+        result[key][0:0] = [{'role':'user', 'content':REPEAT_PROBE_TEXT}, {'role':'assistant', 'content':'OK'}]
+        return result
     if kind == 'input_token_repeat':
         return deepcopy(body)
     if kind == 'prefix_cache_probe':
@@ -617,14 +816,16 @@ def normalize(protocol, native):
                 non_final_chunks=0, non_final_usage_chunks=0, final_usage=False)
 
 
-def stream_result(protocol, raw):
+def stream_result(protocol, raw, *, content_flags=None):
     rows = events(raw)
+    issues = sequence_issues(protocol, rows)
     terminal, text, reasoning, finish, error = False, '', '', None, None
     calls, usage, native = {}, None, {}
     content_chunks = usage_chunks = non_final_chunks = non_final_usage_chunks = 0
     final_usage = False
     tool_finish_chunk = {'found': False, 'finish_reason': None, 'has_function_content': False, 'delta_empty': False, 'delta_keys': []}
     for event, d in rows:
+        before = len(text)
         if d.get('error') or event == 'error': error = d.get('error') or d
         if protocol == 'openai':
             terminal |= event == 'done'
@@ -718,11 +919,27 @@ def stream_result(protocol, raw):
             if event == 'response.function_call_arguments.delta':
                 if d.get('output_index') not in calls: raise ValueError('工具参数片段缺少起始事件')
                 calls[d['output_index']]['arguments'] += d.get('delta') or ''
+            if event in {'response.function_call_arguments.done', 'response.output_item.done'}:
+                final = d if event.endswith('arguments.done') else d.get('item') or {}
+                call = calls.get(d.get('output_index'))
+                if call is not None and 'arguments' in final:
+                    if argument(final['arguments']) != argument(call['arguments']):
+                        if '工具参数增量与最终值不符' not in issues:
+                            issues.append('工具参数增量与最终值不符')
+        if content_flags is not None:
+            content_flags.append(len(text) > before)
     for c in calls.values():
         c['arguments'] = argument(c['arguments'] or c.get('initial'))
         c.pop('initial', None)
+    if protocol == 'responses' and terminal and native.get('output'):
+        final = normalize(protocol, native)
+        if final['text'] and final['text'] != text:
+            issues.append('正文增量与最终值不符')
+        if final['calls'] != list(calls.values()):
+            issues.append('工具调用增量与最终值不符')
     return dict(native=native, text=text, calls=list(calls.values()), reasoning_visible=bool(reasoning), reasoning_text=reasoning,
                 finish=finish, usage=usage, error=error, terminal=terminal,
+                stream_issues=issues,
                 content_chunks=content_chunks, usage_chunks=usage_chunks,
                 non_final_chunks=non_final_chunks, non_final_usage_chunks=non_final_usage_chunks,
                 final_usage=final_usage, tool_finish_chunk=tool_finish_chunk)
@@ -758,10 +975,15 @@ def anthropic_fallback_url(address):
     return urlunsplit((u.scheme, u.netloc, alt, u.query, u.fragment))
 
 
-def parse_response(protocol, raw, stream, status):
+def stream_can_compare(observed):
+    """A clean HTTP EOF with an explicit finish can evidence a missing SSE terminator."""
+    return bool(observed.get('terminal') or observed.get('finish'))
+
+
+def parse_response(protocol, raw, stream, status, *, content_flags=None):
     """Use identical parsing for live capture and offline re-evaluation."""
     if stream:
-        observed = stream_result(protocol, raw)
+        observed = stream_result(protocol, raw, content_flags=content_flags)
     else:
         try:
             observed = normalize(protocol, json_value(raw))
@@ -796,15 +1018,21 @@ async def capture(url, key, protocol, body, timeout, transport=None, *, allow_an
                         result['response_headers'] = public_headers(response.headers)
                         result['status'] = response.status_code
                         result['stream'] = response.headers.get('content-type', '').split(';')[0].strip().lower() == 'text/event-stream'
+                        clock = EventClock() if result['stream'] else None
                         async for chunk in response.aiter_bytes():
                             if len(raw) + len(chunk) > 4 * 1024 * 1024:
                                 raise ValueError('响应超过 4 MiB，本次记录不完整')
                             raw.extend(chunk)
+                            if clock is not None:
+                                clock.feed(chunk, round((time.monotonic() - started) * 1000, 3))
                         result['wire_complete'] = True
             result['raw'] = raw.decode('utf-8')
-            observed = parse_response(protocol, result['raw'], result['stream'], result['status'])
+            content_flags = []
+            observed = parse_response(protocol, result['raw'], result['stream'], result['status'], content_flags=content_flags)
+            if clock is not None and (timing := clock.timing(content_flags)):
+                result['stream_timing'] = timing
             result['observed'] = observed
-            result['complete'] = not result['stream'] or observed['terminal']
+            result['complete'] = not result['stream'] or stream_can_compare(observed)
             if not result['complete']:
                 stream_err = observed.get('error')
                 result['error'] = (json.dumps(stream_err, ensure_ascii=False) if isinstance(stream_err, dict) else str(stream_err)) if stream_err else '流式响应缺少终止事件'

@@ -1,3 +1,3 @@
 """Small, independent protocol checks for Token Vendor Verifier."""
 
-VERSION = '7'
+VERSION = '8'

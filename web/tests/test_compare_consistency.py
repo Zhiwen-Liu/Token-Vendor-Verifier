@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 
+from tvv.consistency.catalog import legacy_catalog
 from tvv.consistency.runner import execute, execute_pair
 from web import compare_consistency as matrix, interface_archives as archives
 from web.tests.test_interface import transport
@@ -46,7 +47,7 @@ def test_offline_matrix_no_writes_or_exposed_wire_data(console):
     assert response.status_code == 200, response.text
     batches = {r['provider']: r['data']['cases'] for r in response.json()['rows']}
     assert [r['status'] for r in batches['beta']] == ['different', 'unmeasured']
-    assert batches['beta'][0]['severity'] in ('A', 'B', 'C')
+    assert batches['beta'][0]['severity'] in ('A', 'B')
     assert batches['beta'][0]['differences'][0]['name']
     assert [r['status'] for r in batches['gamma']] == ['consistent', 'consistent']
     assert not any(k in response.text for k in ('"evidence"', '"raw"', '"request"', '.example/', '"observed"'))
@@ -133,6 +134,9 @@ def test_live_report_uses_its_frozen_reference(console):
     reference = json.loads((dest / 'reference.json').read_text())
     batch = next(r for r in matrix.catalog(store, [task]) if r['task_id'])
     assert matrix.load(store, batch)['cases'][0]['status'] == 'consistent'
+    reference['cases'][0]['evidence'][0]['observed']['stream_issues'] = []
+    (dest / 'reference.json').write_text(json.dumps(reference))
+    assert matrix.load(store, batch)['cases'][0]['status'] == 'consistent'
     reference['cases'][0]['evidence'][0]['raw'] = 'altered'
     (dest / 'reference.json').write_text(json.dumps(reference))
     with pytest.raises(ValueError, match='证据不一致'):
@@ -176,6 +180,35 @@ def synced_report(console, make_task, sync, model='alpha'):
 
 def report_batch(store, task):
     return next(row for row in matrix.catalog(store, [task]) if row['task_id'] == task['id'])
+
+
+@pytest.mark.parametrize('make_task', [live_report, direct_report])
+def test_v7_matrix_rebuilds_only_compatible_cases_without_rewriting_report(console, make_task):
+    _, store = console
+    task = make_task(console, {})
+    if make_task is direct_report:
+        archives.import_from_task(store, task['id'], side='a', name='official', source_kind='official')
+    folder = store.directory / 'tasks' / task['id'] / 'artifacts/consistency'
+    path = folder / 'summary.json'
+    summary = json.loads(path.read_text())
+    task['spec']['rules_version'] = summary['rules_version'] = summary['spec']['rules_version'] = '7'
+    summary['cases'][0]['comparison'] = dict(status='different', severity='A', reason='旧规则')
+    stale = next(c for c in legacy_catalog('zhipu') if c['id'] == 'openai__prefix_cache_3k')
+    summary['cases'].append(dict(id=stale['id'], case_signature=stale['case_signature'],
+                                 platform_b={'case_signature': stale['case_signature']}))
+    path.write_text(json.dumps(summary))
+    original = path.read_bytes()
+    batch = report_batch(store, task)
+    assert '离线复核 1 项' in batch['summary']
+    rows = {c['id']: c for c in matrix.load(store, batch)['cases']}
+    assert rows[BASIC]['status'] == 'consistent'
+    assert rows[stale['id']]['status'] == 'inconclusive'
+    assert '补采' in rows[stale['id']]['reason']
+
+    # Missing original B evidence must not fall back to the saved v7 verdict.
+    (folder / (BASIC + ('.json' if make_task is live_report else '.b.json'))).unlink()
+    assert matrix.load(store, batch)['cases'][0]['status'] == 'inconclusive'
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize('make_task', [live_report, direct_report])

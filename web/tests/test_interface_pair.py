@@ -64,14 +64,14 @@ def test_two_sides_start_concurrently_with_own_credentials_and_models(tmp_path):
     ('finish', 'different'),
     ('missing_role', 'different'),
     ('both_fail', 'consistent'),
-    ('error_code', 'consistent'),
+    ('error_code', 'different'),
 ])
 def test_comparison_uses_a_observed_behavior_instead_of_preset_pass(change, expected, tmp_path):
     cases = ['openai__error_invalid_param'] if change == 'error_code' else None
     s = pair_spec(cases)
     def modify(data):
         if change == 'usage_count':
-            data['usage']['prompt_tokens'] = 42
+            data['usage'].update(prompt_tokens=42, total_tokens=44, prompt_cache_miss_tokens=42)
         elif change == 'created_ts':
             data['created'] = 1799999999
         elif change == 'finish':
@@ -84,13 +84,15 @@ def test_comparison_uses_a_observed_behavior_instead_of_preset_pass(change, expe
     tb = transport('openai', mutate=modify)
     if change == 'error_code':
         def error(code):
-            return httpx.MockTransport(lambda r: httpx.Response(400, json={'error': {'type': 'invalid_request', 'code': code, 'message': 'bad input'}}))
+            return httpx.MockTransport(lambda r: httpx.Response(400, json={'error': {'type': 'invalid_request', 'code': code, 'param':'max_tokens', 'message':'max_tokens must be an integer'}}))
         ta, tb = error('1214'), error('9999')
     report = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path, (ta, tb)))
     assert report['counts'] == {expected: 1}
     row = report['cases'][0]
     if change == 'both_fail':
-        assert row['platform_a']['verdict'] == row['platform_b']['verdict'] == 'fail'
+        assert row['platform_a']['capture_status'] == row['platform_b']['capture_status'] == 'complete'
+    if change == 'error_code':
+        assert row['comparison']['severity'] == 'B'
     assert json.loads((tmp_path / 'summary.json').read_text())['status'] == 'completed'
 
 

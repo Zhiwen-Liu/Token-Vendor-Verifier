@@ -4,11 +4,9 @@ from cryptography.fernet import InvalidToken
 
 from tvv.consistency import VERSION
 from tvv.consistency.catalog import normalize
-from tvv.consistency.report import SEVERITY_SHORT
+from tvv.consistency.checks import compare
+from tvv.consistency.report import LABELS, SEVERITY_SHORT
 from . import baselines, compare_consistency, interface_archives as archives
-
-
-_LABELS = {'consistent': '一致', 'different': '不一致', 'inconclusive': '无法判定', 'not_run': '未执行'}
 
 
 def _index(rows):
@@ -64,7 +62,7 @@ def _outcome(cid, row, item, results, direct):
         detail = comparison.get('reason') or ''
         if severity and SEVERITY_SHORT[severity] not in detail:
             detail = ' · '.join(filter(None, (SEVERITY_SHORT[severity], detail)))
-    return dict(id=cid, label=item.get('name') or row.get('name') or cid, status=_LABELS[key],
+    return dict(id=cid, label=item.get('name') or row.get('name') or cid, status=LABELS[key],
                 detail=detail, selected=key == 'inconclusive' or severity in ('A', 'B'), disabled_reason='')
 
 
@@ -134,13 +132,10 @@ def _reference(task, folder, results, summary, direct):
     return snapshot, _index(snapshot.get('cases'))
 
 
-def _checked(profile, item, row, results, direct, frozen, identity):
+def _checked_reference(profile, item, row, results, direct, frozen, identity):
     if not item:
         raise ValueError('当前套件已不支持此用例')
     cid = item['id']
-    b = row.get('platform_b') if direct else row
-    if b and not archives._entry_sig_matches(b, profile, item):
-        raise ValueError('原任务的供应商请求规则与当前用例不一致')
     if direct:
         # The pair runner stores A separately; its case ID lives on the enclosing row.
         path = results / (cid + '.a.json')
@@ -160,6 +155,24 @@ def _checked(profile, item, row, results, direct, frozen, identity):
     return checked
 
 
+def _rejudge(profile, item, results, direct, original_b, model, reference):
+    """Compare both original responses under today's rules without changing the old report."""
+    cid = item['id']
+    try:
+        saved = _read(results / (cid + ('.b.json' if direct else '.json')))
+        if (not original_b.get('captured_at') or saved.get('captured_at') != original_b['captured_at']
+                or not archives._entry_sig_matches(original_b, profile, item)):
+            raise ValueError('供应商证据与原报告不匹配')
+        candidate = archives.checked_case(profile, item, {'id': cid, **saved})
+        if candidate['evidence'][0]['request']['model'] != model:
+            raise ValueError('供应商请求模型与原任务不一致')
+        return compare(candidate, reference), baselines.digest(candidate)
+    except (ValueError, TypeError, AttributeError, OverflowError, KeyError, IndexError):
+        # A complete reference still allows a B-only retest. A saved legacy
+        # verdict cannot stand in for the missing original B evidence.
+        return dict(status='inconclusive', reason='原任务的供应商证据缺失或无法核对，可复测供应商'), None
+
+
 def _plan(store, task, ids=None):
     spec, opts = task['spec'], task['spec']['options']
     op = opts.get('operation')
@@ -172,37 +185,50 @@ def _plan(store, task, ids=None):
     direct = op == 'direct'
     target, secrets = _vendor(store, task, direct)
     folder, results, report, rows = _report(store, task)
-    if (report.get('operation') != op or report.get('rules_version') != VERSION
-            or spec.get('rules_version') != VERSION or report.get('spec') != spec):
+    if (report.get('operation') != op or report.get('rules_version') not in ('7', VERSION)
+            or spec.get('rules_version') != report.get('rules_version') or report.get('spec') != spec):
         raise ValueError('接口报告缺失或原任务的请求规则已变化，无法复测')
     if ids is not None and (not ids or len(ids) != len(set(ids)) or set(ids) - set(spec['case_ids'])):
         raise ValueError('请选择原任务范围内的用例，不可重复选择')
     snapshot, frozen = _reference(task, folder, results, report, direct)
     definitions = archives._catalog_by_id(opts['profile'])
+    live = spec['target_b'] if direct else spec
+    legacy = report['rules_version'] != VERSION
     selected, choices, digests = [], [], []
     for cid in spec['case_ids']:
         if ids is not None and cid not in ids:
             continue
         item, row = definitions.get(cid, {}), rows.get(cid, {})
-        choice = _outcome(cid, row, item, results, direct)
+        b = row.get('platform_b') if direct else row
+        reason = ''
         try:
-            checked = _checked(opts['profile'], item, row, results, direct, frozen, snapshot['identity'])
+            checked = _checked_reference(opts['profile'], item, row, results, direct, frozen, snapshot['identity'])
+            if not legacy and b and not archives._entry_sig_matches(b, opts['profile'], item):
+                raise ValueError('原任务的供应商请求规则与当前用例不一致')
             if ids is None:
-                # The GET revision must change even when the saved verdict stays the same.
+                # Any evidence used for the preview must also pin the POST revision.
                 digests.append(baselines.digest(checked))
+                if legacy and row:
+                    comparison, digest = _rejudge(opts['profile'], item, results, direct, b, live['model'], checked)
+                    row = {'comparison': comparison}
+                    digests.append(digest)
             else:
                 selected.append(checked)
+                continue
         except (ValueError, TypeError, AttributeError, OverflowError) as exc:
-            reason = str(exc) if isinstance(exc, ValueError) else '原始证据格式无效'
+            reason = str(exc) if isinstance(exc, ValueError) and str(exc) else '原始证据格式无效'
             if ids is not None:
-                raise ValueError(f"{choice['label']} 无法复测：{reason}") from None
+                raise ValueError(f"{item.get('name') or cid} 无法复测：{reason}") from None
+            if legacy and row:
+                row = {'comparison': {'status': 'inconclusive'}}
+        choice = _outcome(cid, row, item, results, direct)
+        if reason:
             choice.update(selected=False, disabled_reason=reason)
         choices.append(choice)
     if ids is None:
         return choices, baselines.digest([target, snapshot['identity'], digests])
 
     # Rebuild from a positive list: never carry over sync-archive-* or the A credentials.
-    live = spec['target_b'] if direct else spec
     settings = {'operation': 'compare', 'profile': opts['profile'], 'timeout': opts['timeout'],
                 'reference': task['id'] if direct else opts['reference'],
                 'provider-name': live['provider_name'] if direct else opts['provider-name'],
@@ -213,7 +239,8 @@ def _plan(store, task, ids=None):
                 or opts.get('sync-archive-standard-model'))
     if standard:
         subset['standard_model'] = standard
-    return dict(spec=subset, object=target, secrets=secrets, reference={**snapshot, 'cases': selected})
+    return dict(spec=subset, object=target, secrets=secrets,
+                reference={**snapshot, 'rules_version': VERSION, 'cases': selected})
 
 
 def review(store, task):

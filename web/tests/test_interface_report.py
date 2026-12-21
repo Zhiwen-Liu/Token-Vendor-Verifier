@@ -57,8 +57,8 @@ def test_new_report_title_and_findings_visible_without_opening_details(tmp_path)
     assert '<h1>接口一致性测试报告</h1>' in html
     card = html.split('<article class="case"', 1)[1].split('<details class="all-checks"', 1)[0]
     assert '测了什么' in card and '官方依据' in card
-    assert '输入 Token：10' in card and '输入 Token：未返回该字段' in card
-    assert 'B 的实际返回与 A 基准不同' in card
+    assert '行为对比' in card and '用量 prompt_tokens' in card
+    assert '<td><code>10</code></td><td>未返回该字段</td>' in card and '一般差异' in card
     assert 'step1.usage' not in card
     assert before == {p.name: p.read_bytes() for p in tmp_path.glob('*.json')}
     assert report['counts'] == {'different': 1}
@@ -99,15 +99,15 @@ def test_legacy_saved_report_remains_readable_without_old_catalog(tmp_path):
     assert '旧版历史用例' in html and 'GLM 报告第 1 项' in html and '与 A 一致' in html
 
 
-def test_severity_levels_a_b_c_classification_and_report_rendering(tmp_path):
+def test_formal_levels_and_report_rendering(tmp_path):
     s = pair_spec(['openai__basic_chat', 'openai__zhipu_request_id', 'openai__param_json_object'])
     def mutate_b(data):
         content = data['choices'][0]['message']['content']
         if content == 'OK' and 'request_id' in data:
-            # B-level: request_id not echoed (main chat works fine)
+            # An explicit contract: request_id not echoed (main chat works fine)
             data['request_id'] = 'random-id-not-echoed'
         elif content == 'OK':
-            # C-level: pure metadata object string differs
+            # Metadata object string differs
             data['object'] = 'chat.completion.alt'
         elif content == '{"ok":true}':
             # A-level: invalid JSON breaks structured output
@@ -115,33 +115,22 @@ def test_severity_levels_a_b_c_classification_and_report_rendering(tmp_path):
     report = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path, (transport('openai'), transport('openai', mutate=mutate_b))))
     by_id = {c['id']: c['comparison'] for c in report['cases']}
     assert by_id['openai__param_json_object']['severity'] == 'A'
-    assert by_id['openai__zhipu_request_id']['severity'] == 'B'
-    assert by_id['openai__basic_chat']['severity'] == 'C'
-    assert report['severity_counts'] == {'A': 1, 'B': 1, 'C': 1}
+    assert by_id['openai__zhipu_request_id']['severity'] == 'A'
+    assert by_id['openai__basic_chat']['severity'] == 'B'
+    assert report['severity_counts'] == {'A': 2, 'B': 1}
     html = render(tmp_path, {'id': 'sev-task', 'object': A, 'target_b': B})
-    assert 'severity-strip' in html
-    assert 'id="severity"' in html
-    assert 'A 级 · 严重（影响使用）' in html
-    assert 'B 级 · 建议对齐' in html
-    assert 'C 级 · 可忽略' in html
-    # Blockers are stratified by action priority: A (must fix) -> B (align) -> C (ignorable, collapsed)
-    pos_a = html.index('必须修复（A 级 · 阻断准入）')
-    pos_b = html.index('建议对齐（B 级 · 非阻断）')
-    pos_c = html.index('可忽略（C 级 · 不影响使用）')
-    assert pos_a < pos_b < pos_c
-    assert '<details class="blocker-tier tier-c">' in html
-    assert 'verdict-pill fail' in html and '准入结论：不准入' in html
+    assert '只看严重差异，2 项' in html and '只看一般差异，1 项' in html
+    assert '历史 C 级' not in html and '准入结论' not in html
+    assert html.index('class="blocker-tier tier-a"') < html.index('class="blocker-tier tier-b"')
     assert 'id="export-html"' in html and '导出 HTML' in html
 
 
-def test_positive_superset_downgraded_to_c_and_negative_violation_stays_a(tmp_path):
-    """When official A fails/unsupported while third-party B passes, classify as C (not A); negative violations stay A."""
+def test_request_acceptance_and_literal_tag_observation_are_independent(tmp_path):
     import httpx
     from web.tests.test_interface import response
     from tvv.consistency.catalog import normalize
 
-    # 1. A rejects responses__param_json_object with 400 (unsupported), B accepts 200 and returns valid JSON -> C-level (准入).
-    #    A strips </think> on responses__think_tag_literal, B preserves A<think>B</think>C -> C-level (准入).
+    # Explicit request acceptance is compared. A literal tag is only an observation.
     s_superset = normalize(dict(
         mode='consistency', object_id='a', model='kimi-k3.1-pro',
         target_b=dict(object_id='b', model='kimi-k3.1-pro-vendor'),
@@ -166,14 +155,14 @@ def test_positive_superset_downgraded_to_c_and_negative_violation_stays_a(tmp_pa
         (httpx.MockTransport(a_limited), httpx.MockTransport(b_capable)),
     ))
     by_id = {c['id']: c['comparison'] for c in rep_c['cases']}
-    assert by_id['responses__param_json_object']['severity'] == 'C'
-    assert by_id['responses__think_tag_literal']['severity'] == 'C'
-    assert rep_c['severity_counts'] == {'A': 0, 'B': 0, 'C': 2}
-    assert any('正向兼容' in (d.get('diagnosis') or '') for d in by_id['responses__param_json_object']['differences'])
+    assert by_id['responses__param_json_object']['severity'] == 'A'
+    tags = by_id['responses__think_tag_literal']
+    assert tags['status'] == 'consistent' and tags['severity'] is None
+    assert tags['observations'] and not tags['differences']
+    assert rep_c['severity_counts'] == {'A': 1, 'B': 0}
     html_c = render(tmp_path / 'superset_ok', {'id': 'superset-ok', 'object': A, 'target_b': B})
-    assert 'verdict-pill pass' in html_c and '准入结论：准入' in html_c
+    assert '观察记录' in html_c and '准入结论' not in html_c
 
-    # 2. If A rejects with 400 and B silently accepts 200 BUT fails the JSON check -> B-level (建议对齐, neither A nor C).
     def b_silent_fail(req):
         return httpx.Response(200, json=response('responses', 'not-valid-json'))
     s_json = normalize(dict(
@@ -186,7 +175,7 @@ def test_positive_superset_downgraded_to_c_and_negative_violation_stays_a(tmp_pa
         s_json, A, B, ('', ''), tmp_path / 'superset_silent_fail',
         (httpx.MockTransport(a_limited), httpx.MockTransport(b_silent_fail)),
     ))
-    assert rep_b['cases'][0]['comparison']['severity'] == 'B'
+    assert rep_b['cases'][0]['comparison']['severity'] == 'A'
 
     # 3. Negative test (malformed tool_calls): A properly rejects 400 (valid=True), B wrongly accepts 200 (valid=False) -> stays A!
     s_neg = normalize(dict(
@@ -204,60 +193,29 @@ def test_positive_superset_downgraded_to_c_and_negative_violation_stays_a(tmp_pa
     assert rep_neg['cases'][0]['comparison']['severity'] == 'A'
 
 
-def test_both_valid_variants_telemetry_supersets_and_optional_stream_usage(tmp_path):
-    """Audit fixes: both-valid variants -> C, richer B telemetry -> C (poorer -> B), optional stream usage -> B."""
-    from tvv.consistency.checks import classify_difference
+def test_valid_variants_are_observations_and_missing_telemetry_is_a_difference():
+    from tvv.consistency.checks import compare
 
-    # 1. Both-valid web_search_trace / tool_choice_required / tool_name_128 -> C-level (never A).
-    assert classify_difference(
-        'step1.web_search_trace',
-        {'observed': {'has_trace': True, 'trace_types': ['search', 'web_search_call']}, 'valid': True},
-        {'observed': {'has_trace': True, 'trace_types': ['annotations', 'web_search_call']}, 'valid': True},
-    ) == 'C'
-    assert classify_difference(
-        'step1.web_search_trace',
-        {'observed': {'has_trace': True, 'trace_types': ['web_search_call']}, 'valid': True},
-        {'observed': {'has_trace': False, 'trace_types': []}, 'valid': False},
-    ) == 'A'
-    assert classify_difference(
-        'step1.tools',
-        {'observed': {'called': True, 'count': 1}, 'valid': True},
-        {'observed': {'called': True, 'count': 2}, 'valid': True},
-    ) == 'C'
-    assert classify_difference(
-        'step1.tool_name_128',
-        {'observed': {'matched': True, 'lengths': [128]}, 'valid': True},
-        {'observed': {'matched': True, 'lengths': [128, 128]}, 'valid': True},
-    ) == 'C'
+    def check(key, a, b, mode, expected):
+        def side(value):
+            return {'case_signature':'same', 'evidence_complete': True,
+                    'facts':{'step1.handling':{'observed':'accepted', 'valid':True},
+                             key:{'observed':value, 'valid':True, 'mode':mode, 'severity':'B'}}}
+        c = compare(side(b), side(a))
+        if expected == 'observation':
+            assert c['status'] == 'consistent' and c['severity'] is None
+            assert c['observations'][0]['id'] == key and not c['differences']
+        else:
+            assert c['severity'] == expected and c['differences'][0]['id'] == key
 
-    # 2. Both-valid telemetry superset: richer B -> C, poorer B -> B.
-    assert classify_difference(
-        'step1.thinking_signature',
-        {'observed': {'has_thinking': True, 'has_signature': False}, 'valid': True},
-        {'observed': {'has_thinking': True, 'has_signature': True}, 'valid': True},
-    ) == 'C'
-    assert classify_difference(
-        'step1.thinking_signature',
-        {'observed': {'has_thinking': True, 'has_signature': True}, 'valid': True},
-        {'observed': {'has_thinking': True, 'has_signature': False}, 'valid': True},
-    ) == 'B'
-    assert classify_difference(
-        'step1.reasoning_item',
-        {'observed': {'has_reasoning_item': True, 'reasoning_visible': False}, 'valid': True},
-        {'observed': {'has_reasoning_item': True, 'reasoning_visible': True}, 'valid': True},
-    ) == 'C'
-    assert classify_difference(
-        'step1.cache_fields',
-        {'observed': {'cache_creation_input_tokens': 'missing', 'cache_read_input_tokens': 'missing'}, 'valid': True},
-        {'observed': {'cache_creation_input_tokens': 'integer', 'cache_read_input_tokens': 'integer'}, 'valid': True},
-    ) == 'C'
-    assert classify_difference(
-        'step1.cache_fields',
-        {'observed': {'cache_creation_input_tokens': 'integer', 'cache_read_input_tokens': 'integer'}, 'valid': True},
-        {'observed': {'cache_creation_input_tokens': 'missing', 'cache_read_input_tokens': 'integer'}, 'valid': True},
-    ) == 'B'
+    check('step1.tools', ['a'], ['b'], 'observe', 'observation')
+    check('step1.finish', 'length', 'stop', 'variant', 'observation')
+    check('step1.thinking_signature', True, False, 'compare', 'B')
+    check('step1.reasoning_item', False, True, 'compare', 'B')
+    check('step1.usage.cache_read_input_tokens', 'integer', 'missing', 'compare', 'B')
 
-    # 3. OpenAI plain stream (no include_usage) missing usage on B -> B-level, while stream_include_usage stays A-level.
+
+def test_report_distinguishes_stream_usage_omissions(tmp_path):
     import httpx
     from tvv.consistency.catalog import normalize
     from tvv.consistency.wire import MARKER
@@ -289,4 +247,5 @@ def test_both_valid_variants_telemetry_supersets_and_optional_stream_usage(tmp_p
     ))
     by_id = {c['id']: c['comparison'] for c in rep_stream['cases']}
     assert by_id['openai__stream_basic']['severity'] == 'B'
-    assert by_id['openai__stream_include_usage']['severity'] == 'A'
+    assert by_id['openai__stream_include_usage']['severity'] == 'B'
+    assert any(d['id'] == 'step1.final_usage' for d in by_id['openai__stream_include_usage']['differences'])

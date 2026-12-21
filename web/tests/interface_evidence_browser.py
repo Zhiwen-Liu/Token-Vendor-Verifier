@@ -120,7 +120,8 @@ def test_problem_index_filters_jumps_and_print_all(tmp_path):
     issues = {3:'different',4:'inconclusive',19:'different'}
     cases = [{'id':f'openai__sample_{n}', 'protocol':'openai', 'name':f'用例 {n}',
               'comparison':{'status':issues.get(n,'consistent'),'severity':{3:'C',19:'A'}.get(n),
-                            'differences':[]}} for n in range(1,31)]
+                            'differences':[], 'is_default': n == 19,
+                            'observations': [{'name':'观察'}] if n in (1, 19) else []}} for n in range(1,31)]
     summary = {'operation':'direct', 'cases':cases, 'spec':{'case_ids':[c['id'] for c in cases]}}
     (folder / 'summary.json').write_text(json.dumps(summary))
     task = {**TASK, 'model':'model', 'created':'2026-12-01T00:00:00Z'}
@@ -146,6 +147,9 @@ def test_problem_index_filters_jumps_and_print_all(tmp_path):
             page.set_viewport_size(dict(width=1280,height=900))
             expect(page.locator('.wire-issue-link:visible')).to_have_count(3)
             expect(page.get_by_role('link', name='定位首个不一致')).to_have_attribute('href','#case-019')
+            for key, count in [('observation', 2), ('default', 1), ('A', 1), ('inconclusive', 1)]:
+                page.locator('[data-wire-filter='+key+']').click()
+                expect(page.locator('[data-wire-case]:visible')).to_have_count(count)
             if doc == standalone:
                 page.fill('#search','no-match')
                 expect(page.locator('.wire-issue-link:visible')).to_have_count(0)
@@ -176,7 +180,7 @@ def test_problem_index_filters_jumps_and_print_all(tmp_path):
             page.locator('[data-wire-filter=""]').click()
             expect(page.locator('[data-wire-case]:visible')).to_have_count(30)
             if doc == standalone:
-                page.locator('[data-filter-sev=A]').click()
+                page.select_option('#status', 'A')
                 expect(page.locator('[data-wire-case]:visible')).to_have_count(1)
                 expect(page.locator('#case-019')).to_be_visible()
         assert not errors

@@ -6,9 +6,8 @@ from datetime import datetime, timezone
 import gzip
 import io
 from contextlib import nullcontext
-from functools import wraps
+from functools import lru_cache, wraps
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -31,7 +30,9 @@ from tvv.consistency.catalog import (
     archive_classification,
     case_signature,
     catalog,
+    legacy_catalog,
     matches_task_signature,
+    same_request_template,
 )
 from tvv.consistency.checks import compare
 from tvv.consistency.runner import save as safe_save_json
@@ -154,15 +155,28 @@ def _legacy_spec_for_sig(profile: str) -> dict:
     return {'options': {'profile': profile}}
 
 
+@lru_cache(maxsize=len(PROFILES))
+def _legacy_by_id(profile):
+    return {item['id']: item for item in legacy_catalog(profile)}
+
+
 def _entry_is_complete(entry: dict) -> bool:
     return (entry.get('evidence_complete', entry.get('reference_usable')) is True
             and bool(entry.get('evidence') or (type(entry.get('evidence_count')) is int and entry['evidence_count'] > 0)))
 
 
 def _entry_sig_matches(entry: dict, profile: str, item: dict) -> bool:
-    if entry.get('case_signature'):
-        return entry['case_signature'] == _expected_case_sig(item)
-    return matches_task_signature(_legacy_spec_for_sig(profile), item, entry.get('signature'))
+    recorded = entry.get('case_signature')
+    if not recorded:
+        return matches_task_signature(_legacy_spec_for_sig(profile), item, entry.get('signature'))
+    if recorded == _expected_case_sig(item):
+        return True
+    # Rule-only changes may alter the digest. Accept only an exact historical
+    # digest whose request and step count still match. checked_case then
+    # validates every actual request, including any follow-up body.
+    previous = _legacy_by_id(profile).get(item['id'])
+    return bool(previous and recorded == previous['case_signature']
+                and same_request_template(previous, item))
 
 
 def _index_entry_from_case(case_data: dict) -> dict:
@@ -175,6 +189,10 @@ def _index_entry_from_case(case_data: dict) -> dict:
         'protocol': case_data.get('protocol') or (case_data['id'].split('__', 1)[0] if '__' in case_data['id'] else 'openai'),
         'signature': case_data.get('signature') or '',
         'case_signature': case_data.get('case_signature') or '',
+        'rules_version': case_data.get('rules_version'),
+        'capture_status': case_data.get('capture_status'),
+        'missing_timing': any(isinstance(ev, dict) and ev.get('stream') and not ev.get('stream_timing')
+                              for ev in evidence),
         'verdict': case_data.get('verdict') or 'unknown',
         'evidence_complete': bool(case_data.get('evidence_complete', case_data.get('reference_usable'))),
         'reference_usable': bool(case_data.get('reference_usable')),
@@ -192,7 +210,8 @@ def _load_index(store, archive_id: str) -> dict[str, dict]:
     idx = _read_json(idx_path)
     if idx is not None and isinstance(idx.get('cases'), dict):
         return idx['cases']
-    # Rebuild index from cases/ directory if missing or corrupted.
+    # Rebuild only in memory. Browsing or comparing an archive must never
+    # change historical files. The next explicit update writes the index.
     cases_dir = adir / 'cases'
     rebuilt: dict[str, dict] = {}
     if cases_dir.is_dir():
@@ -200,8 +219,6 @@ def _load_index(store, archive_id: str) -> dict[str, dict]:
             c = _read_json(p)
             if c and c.get('id'):
                 rebuilt[c['id']] = _index_entry_from_case(c)
-        if rebuilt:
-            _write_json(idx_path, {'cases': rebuilt})
     return rebuilt
 
 
@@ -240,10 +257,15 @@ def _summarize_archive(store, row: dict, *, include_case_list: bool = False) -> 
     last_captured = ''
     oldest_valid = ''
     total_tokens = 0
+    replay_count = 0
+    new_count = 0
+    previous = _legacy_by_id(profile) if profile in PROFILES else {}
 
     for cid, item in cat_map.items():
         entry = idx_cases.get(cid)
         if not entry:
+            if cid not in previous:
+                new_count += 1
             continue
         proto = item['protocol']
         complete = _entry_is_complete(entry)
@@ -262,6 +284,8 @@ def _summarize_archive(store, row: dict, *, include_case_list: bool = False) -> 
         else:
             st = 'valid'
             valid_count += 1
+            if entry.get('rules_version') != VERSION:
+                replay_count += 1
             proto_cov[proto]['valid'] += 1
             if expired:
                 expired_count += 1
@@ -274,6 +298,11 @@ def _summarize_archive(store, row: dict, *, include_case_list: bool = False) -> 
         total_tokens += int(toks.get('total') or 0)
         status_obj = {
             'status': st,
+            'reuse': ('recapture' if st != 'valid' else
+                      'replay' if entry.get('rules_version') != VERSION else 'current'),
+            'capture_status': entry.get('capture_status') or ('complete' if complete else 'partial'),
+            'required_steps': item['steps'],
+            'missing_timing': entry.get('missing_timing', bool((item.get('overrides') or {}).get('stream'))),
             'expired': expired,
             'age_days': age,
             'captured_at': captured_at,
@@ -303,6 +332,10 @@ def _summarize_archive(store, row: dict, *, include_case_list: bool = False) -> 
         'version_count': versions.version_count(_archive_dir(store, row['id']), idx_cases),
         'total_catalog': len(cat_map),
         'valid_count': valid_count,
+        'replay_count': replay_count,
+        'recapture_count': stale_count + incomplete_count,
+        'missing_count': len(cat_map) - len(case_statuses),
+        'new_count': new_count,
         'stale_count': stale_count,
         'incomplete_count': incomplete_count,
         'expired_count': expired_count,
@@ -535,7 +568,7 @@ def _usable_existing(store, archive_id, profile, item, entry):
 
 def checked_case(profile, item, raw):
     if not _entry_sig_matches(raw, profile, item):
-        raise ValueError('用例签名缺失或请求规则已变化')
+        raise ValueError('用例签名缺失或请求条件已变化，' + ('需整组重采' if item['steps'] > 1 else '需重新采集'))
     if not _entry_is_complete(raw):
         raise ValueError('未完整采集')
     if raw.get('id') != item['id']:
@@ -544,6 +577,7 @@ def checked_case(profile, item, raw):
     # A verified legacy case can now be compared with current captures. Preserve
     # its original task signature and leave the historical evidence untouched.
     checked['case_signature'] = _expected_case_sig(item)
+    checked['rules_version'] = VERSION
     return checked
 
 
@@ -609,6 +643,8 @@ def upsert_cases(store, archive_id, cases, *, source_meta=None, merge_mode='only
             'group': item.get('group', 'common'), 'protocol': item['protocol'],
             'signature': raw.get('signature', ''), 'case_signature': raw['case_signature'],
             **{k: raw[k] for k in ('verdict', 'checks', 'facts', 'reason', 'evidence')},
+            **{k: raw[k] for k in ('capture_status', 'observations', 'rules_version', 'reused_from',
+                                   'is_default', 'behavior_kind') if k in raw},
             'evidence_complete': True, 'reference_usable': True,
             'captured_at': captured.astimezone(timezone.utc).isoformat(),
             'tokens': tokens, 'source': source,
@@ -633,7 +669,8 @@ def upsert_cases(store, archive_id, cases, *, source_meta=None, merge_mode='only
         row = _get_row(store, archive_id)
     adir = _archive_dir(store, archive_id)
     try:
-        with versions.before_change(store, adir, row, idx, planned, '写入前') if not new_archive else nullcontext():
+        action = '补采前' if idx and merge_mode == 'only_missing' else '写入前'
+        with versions.before_change(store, adir, row, idx, planned, action) if not new_archive else nullcontext():
             if not idx and not conflicts:
                 # On first capture, fill unbound fields without replacing an
                 # explicitly chosen origin, even on an approved mixed merge.
@@ -658,21 +695,39 @@ def ensure_new_name(store, name):
 
 
 def _version_case_ids(folder: Path) -> set[str]:
-    # _load_index may rebuild a missing index on disk. A diff must never repair
-    # either side or mistake a missing file for an intentional deletion.
+    # A missing file must never be interpreted as an intentional deletion.
     index = (_read_json(folder / 'index.json') or {}).get('cases')
     cases = folder / 'cases'
-    if (not isinstance(index, dict) or not cases.is_dir()
-            or index.keys() != {p.stem for p in cases.glob('*.json')}):
-        raise HTTPException(409, '存档索引或用例文件不完整，无法对比版本')
+    files = list(cases.glob('*.json'))
+    if (not isinstance(index, dict) or not cases.is_dir() or cases.is_symlink()
+            or (folder / 'index.json').is_symlink()
+            or any(p.is_symlink() for p in files) or index.keys() != {p.stem for p in files}):
+        raise HTTPException(409, '存档索引或用例文件不完整')
     return set(index)
 
 
 def _version_case(folder: Path, cid: str) -> dict:
     case = _read_json(_case_path(folder, cid))
     if not case or case.get('id') != cid:
-        raise HTTPException(409, '存档用例文件损坏，无法对比版本')
+        raise HTTPException(409, '存档用例文件损坏')
     return case
+
+
+def _saved_version(root, version_id):
+    """Verify snapshot completeness without applying today's rules to older evidence."""
+    try:
+        snapshot, info = versions.get(root, version_id)
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        raise HTTPException(409, '存档版本信息损坏') from None
+    if (snapshot / 'pending').exists():
+        raise HTTPException(409, '存档版本尚未保存完成，请稍后再试')
+    before = _version_case_ids(snapshot)
+    if (not isinstance(info, dict) or info.get('id') != version_id
+            or not _parse_iso(info.get('created')) or info.get('count') != len(before)
+            or not isinstance(info.get('binding'), dict)
+            or any(not isinstance(info['binding'].get(k), str) for k in versions.BINDINGS)):
+        raise HTTPException(409, '存档版本信息不完整')
+    return snapshot, info, before
 
 
 @_locked
@@ -680,17 +735,8 @@ def archive_version_diff(store, archive_id: str, version_id: str) -> dict:
     """Compare saved evidence to current evidence without exposing either payload."""
     _get_row(store, archive_id)
     root = _archive_dir(store, archive_id)
-    try:
-        snapshot, info = versions.get(root, version_id)
-    except (OSError, json.JSONDecodeError, UnicodeError):
-        raise HTTPException(409, '存档版本信息损坏，无法对比版本') from None
-    if (snapshot / 'pending').exists():
-        raise HTTPException(409, '存档版本尚未保存完成，请稍后再试')
-    before = _version_case_ids(snapshot)
+    snapshot, info, before = _saved_version(root, version_id)
     after = _version_case_ids(root)
-    if (not isinstance(info, dict) or info.get('id') != version_id
-            or not _parse_iso(info.get('created')) or info.get('count') != len(before)):
-        raise HTTPException(409, '存档版本信息不完整，无法对比版本')
 
     # The snapshot's "changed" only describes the next write. Even identical
     # index entries can refer to different wire evidence, so compare whole
@@ -712,10 +758,17 @@ def archive_history(store, archive_id, version_id=None, action=None, name=None):
     root = _archive_dir(store, archive_id)
     if not version_id:
         return versions.versions(root)
-    path, info = versions.get(root, version_id)
     if action == 'delete':
+        path, _ = versions.get(root, version_id)
+        if (path / 'pending').exists():
+            raise HTTPException(409, '存档版本尚未保存完成，请稍后再试')
         shutil.rmtree(path)
         return {'deleted': True}
+    path, info, previous = _saved_version(root, version_id)
+    # Checkout removes files absent in the source. Validate every saved case
+    # first, so a damaged version cannot silently delete evidence on restore.
+    for cid in previous:
+        _version_case(path, cid)
     if action == 'clone':
         dest = create_archive(store, name=name, profile=row['profile'], tag='snapshot', **info['binding'],
                               standard_model=row['standard_model'], source_kind=row['source_kind'])
@@ -770,10 +823,17 @@ def reference_case_summaries(folder: Path, summary: dict) -> dict:
         except OverflowError:
             captured_at = ''
         evidence = row.get('evidence')
+        complete = isinstance(evidence, list) and bool(evidence) and _entry_is_complete(row)
+        state = row.get('capture_status')
+        if not complete and state not in ('failed', 'partial'):
+            state = 'partial' if evidence else 'failed'
+        elif state not in ('complete', 'partial', 'failed'):
+            state = 'complete'
         result[cid] = {
             'verdict': verdict if verdict in ('pass', 'fail') else 'unknown',
             'captured_at': captured_at,
-            'evidence_complete': isinstance(evidence, list) and bool(evidence) and _entry_is_complete(row),
+            'capture_status': state,
+            'evidence_complete': complete,
         }
     return result
 
@@ -1001,7 +1061,7 @@ def inspect_selection(store, archive_id: str, profile: str, case_ids: list[str])
         error_parts.append(f"存档缺失 {len(missing_ids)} 项（{'、'.join(names)}{' 等' if len(missing_ids) > 3 else ''}）")
     if stale_ids:
         names = [cat_map[c]['name'] for c in stale_ids[:3]]
-        error_parts.append(f"规则已变更需刷新 {len(stale_ids)} 项（{'、'.join(names)}{' 等' if len(stale_ids) > 3 else ''}）")
+        error_parts.append(f"请求条件已变更需重采 {len(stale_ids)} 项（{'、'.join(names)}{' 等' if len(stale_ids) > 3 else ''}）")
     if incomplete_ids:
         names = [cat_map[c]['name'] for c in incomplete_ids[:3]]
         error_parts.append(f"存档不完整 {len(incomplete_ids)} 项（{'、'.join(names)}{' 等' if len(incomplete_ids) > 3 else ''}）")
@@ -1014,6 +1074,8 @@ def inspect_selection(store, archive_id: str, profile: str, case_ids: list[str])
         'model': row['model'],
         'provider_name': row['provider_name'],
         'valid_ids': valid_ids,
+        'replay_ids': [cid for cid in valid_ids if idx[cid].get('rules_version') != VERSION],
+        'recapture_ids': stale_ids + incomplete_ids,
         'missing_ids': missing_ids,
         'stale_ids': stale_ids,
         'incomplete_ids': incomplete_ids,
@@ -1370,7 +1432,7 @@ def run_offline_compare(store, *, source_a: dict, source_b: dict, case_ids: list
         'counts': dict(Counter(c['comparison']['status'] for c in report_cases)),
         'severity_counts': {
             lvl: sum(1 for c in report_cases if c.get('comparison', {}).get('severity') == lvl)
-            for lvl in ('A', 'B', 'C')
+            for lvl in ('A', 'B')
         },
     }
     _write_json(out_dir / 'summary.json', summary_doc)
@@ -1391,9 +1453,9 @@ def run_offline_compare(store, *, source_a: dict, source_b: dict, case_ids: list
         f'离线接口一致性对比（0 请求）\n'
         f'平台 A：{ident_a.get("name")}（模型：{ident_a.get("model")}，采于 {ident_a.get("captured_at", "")}）\n'
         f'平台 B：{ident_b.get("name")}（模型：{ident_b.get("model")}，采于 {ident_b.get("captured_at", "")}）\n'
-        f'共离线对比 {len(chosen)} 个用例：一致 {summary_doc["counts"].get("consistent", 0)}，'
-        f'不一致 {summary_doc["counts"].get("different", 0)}，'
-        f'无法判定 {summary_doc["counts"].get("inconclusive", 0)}。\n',
+        f'共离线对比 {len(chosen)} 个用例，一致 {summary_doc["counts"].get("consistent", 0)}，'
+        f'一般差异 {summary_doc["severity_counts"]["B"]}，严重差异 {summary_doc["severity_counts"]["A"]}，'
+        f'无法验证 {summary_doc["counts"].get("inconclusive", 0)}。\n',
         encoding='utf-8',
     )
 

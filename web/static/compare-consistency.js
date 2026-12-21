@@ -1,8 +1,8 @@
 // The row set is the union of observed/planned cases. A gap is never a match.
 window.TVVCompareConsistency = function ({root, rows, state, refresh, nameCell, el}) {
   const protocols = new Map([['openai', 'Chat Completions'], ['anthropic', 'Messages'], ['responses', 'Responses']]);
-  const levels = {A: 'A 级 · 严重', B: 'B 级 · 建议对齐', C: 'C 级 · 可忽略'};
-  const labels = {consistent: '一致', different: '不一致', inconclusive: '待确认', not_run: '未执行', unmeasured: '未测'};
+  const levels = {A: '严重差异', B: '一般差异', C: '历史 C 级差异'};
+  const labels = {consistent: '一致', different: '不一致', inconclusive: '无法验证', not_run: '未执行', unmeasured: '未测'};
   const definitions = new Map();
   const columns = rows.map(row => {
     const cells = new Map();
@@ -76,7 +76,7 @@ window.TVVCompareConsistency = function ({root, rows, state, refresh, nameCell, 
         return;
       }
       const label = cell.status === 'different' && levels[cell.severity] ?
-        levels[cell.severity] : labels[cell.status] || '待确认';
+        levels[cell.severity] : labels[cell.status] || '无法验证';
       const key = 'api-' + item.id + '-' + row.id;
       const opened = state.detail === key;
       const button = el('button', label, 'cmp-link cmp-verdict');
@@ -89,6 +89,11 @@ window.TVVCompareConsistency = function ({root, rows, state, refresh, nameCell, 
       button.setAttribute('aria-label', detail.join('，') + '，查看依据');
       button.onclick = () => { state.detail = opened ? '' : key; refresh(); };
       td.append(button);
+      if (cell.is_default || cell.observations?.length) {
+        td.append(el('small', [cell.is_default && '默认行为',
+          cell.observations?.length && '观察 ' + cell.observations.length + ' 条'
+        ].filter(Boolean).join(' · '), 'cmp-sub'));
+      }
       if (!opened) return;
       const panel = body.insertRow();
       panel.className = 'cmp-case-row';
@@ -104,9 +109,17 @@ window.TVVCompareConsistency = function ({root, rows, state, refresh, nameCell, 
         }
         info.append(list);
       }
+      if (cell.observations?.length) {
+        info.append(el('strong', '观察记录 · ' + cell.observations.length + ' 条'));
+        const notes = el('ul');
+        for (const record of cell.observations) {
+          notes.append(el('li', [record.name, record.diagnosis].filter(Boolean).join(' · ')));
+        }
+        info.append(notes);
+      }
       container.append(info);
     });
   }
   scroll.append(table);
-  root.append(scroll, el('p', '差异按每条用例的最高等级显示。仅看差异时保留未测、未执行和待确认项。', 'cmp-note'));
+  root.append(scroll, el('p', '差异按每条用例的最高等级显示。仅看差异时保留未测、未执行和无法验证项。', 'cmp-note'));
 };

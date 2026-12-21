@@ -28,6 +28,7 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
   const protocols = () => protocolOrder.filter(p => current.protocol_coverage[p]?.total);
   const shortName = name => name.replace(/^\[[^\]]+\]\s*/, '');
   const issues = s => s && (s.status !== 'valid' || s.expired);
+  const captureLabel = s => ({complete:'已采集', partial:'部分采集', failed:'采集失败'}[s] || '已留存');
 
   function group(rows, kind, label) {
     const list = rows.filter(a => source(a) === kind);
@@ -124,25 +125,27 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
   }
 
   function overview(a) {
-    const stored = Object.keys(a.case_statuses).length;
     const warnings = [
-      a.stale_count && '规则变更 ' + a.stale_count + ' 项',
+      a.stale_count && '请求条件已更新 ' + a.stale_count + ' 项',
       a.incomplete_count && '证据不完整 ' + a.incomplete_count + ' 项',
-      a.expired_count && '有效证据超过 30 天 ' + a.expired_count + ' 项',
+      a.new_count && '未采集中含新版新增用例 ' + a.new_count + ' 项',
+      a.expired_count && '可复用证据超过 30 天 ' + a.expired_count + ' 项',
     ].filter(Boolean);
     return `<div class="arc-count">
-      <span>有效证据 <strong>${a.valid_count}</strong></span>
-      <span>未采集 <strong>${a.total_catalog - stored}</strong></span>
-      <span>无效 <strong>${a.stale_count + a.incomplete_count}</strong></span>
+      <span>直接复用 <strong>${a.valid_count - a.replay_count}</strong></span>
+      <span>可离线复核 <strong>${a.replay_count}</strong></span>
+      <span>需重采 <strong>${a.recapture_count}</strong></span>
+      <span>未采集 <strong>${a.missing_count}</strong></span>
     </div>
-    ${warnings.length ? `<p class="th-note">${warnings.join(' · ')}。可在「实测计划」中重测。</p>` : ''}
+    ${a.replay_count ? '<p class="th-note">历史证据在新对比中自动按当前规则复核，不请求模型，原报告保持不变。</p>' : ''}
+    ${warnings.length ? `<p class="th-note">${warnings.join(' · ')}。可在「实测计划」中选择补全或重测。</p>` : ''}
     <div class="arc-list">${protocols().map(p => {
       const cov = a.protocol_coverage[p];
       const count = cov.valid + cov.stale + cov.incomplete;
       return `<div class="arc-line">
         <div><b>${protocolLabel(p)}</b>
           <div class="arc-meter" aria-hidden="true"><span style="width:${100 * cov.valid / cov.total}%"></span></div>
-          <small>${count ? `已采集 ${count} / ${cov.total} 项 · 有效 ${cov.valid} 项` : `未采集 · 共 ${cov.total} 项`}</small>
+          <small>${count ? `已采集 ${count} / ${cov.total} 项 · 可复用 ${cov.valid} 项` : `未采集 · 共 ${cov.total} 项`}</small>
         </div>
         ${count ? button(p, 'protocol', '查看用例 ›') : '<small>暂无实测数据</small>'}
       </div>`;
@@ -177,15 +180,16 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
     const cases = arc.cases.filter(c => c.protocol === protocol);
     return `<div class="arc-line"><b>${protocolLabel(protocol)}</b><small>已采集 ${cases.length} 项</small></div>
       <div class="arc-scroll">${cases.map(c => {
-        const state = c.status === 'valid' ? '有效' : c.status === 'stale' ? '规则变更' : '证据不完整';
-        const verdict = c.verdict === 'pass' ? '单侧通过' : c.verdict === 'fail' ? '单侧未通过' : '单侧未知';
+        const state = c.status === 'valid' ? (c.reuse === 'replay' ? '可离线复核' : '直接复用')
+          : c.status === 'stale' ? '请求已变更' : '证据不完整';
         const origin = [c.category, c.source?.provider_name, c.source?.model, c.source?.channel, c.source?.url].filter(Boolean).join(' · ');
         return `<div class="arc-line">
           <div class="arc-case"><b>${esc(shortName(c.name))}</b>
             <span class="th-arc-badge ${c.status === 'valid' ? 'is-valid' : 'is-warn'}">${state}</span>
             ${c.expired ? '<span class="th-arc-badge is-warn">超过 30 天</span>' : ''}
             <small>${esc(origin || '来源未知')}${c.high_cost ? ' · 高消耗' : ''}</small>
-            <small>${verdict} · ${esc(shortDate(c.captured_at))} · ${esc(fmtTokens(c.tokens?.total))} Token</small>
+            <small>${captureLabel(c.capture_status)} · ${esc(shortDate(c.captured_at))} · ${esc(fmtTokens(c.tokens?.total))} Token${c.missing_timing ? ' · 无流式分块时间' : ''}</small>
+            ${c.reuse === 'recapture' ? `<small>已留存 ${c.evidence_count} 步 · ${c.required_steps > 1 ? '需整组重采 ' + c.required_steps + ' 步' : '需重新采集'}</small>` : ''}
           </div><div class="arc-tools">
             ${[['view-case','查看证据 ›'],['recapture-case','计划重测此项'],['del-case','删除']].map(([action,label]) =>
               `<button type="button" class="th-task-action ${action === 'del-case' ? 'th-task-delete' : ''}" data-arc-${action}="${esc(arc.id)}" data-case-id="${esc(c.id)}">${label}</button>`).join('')}
@@ -203,6 +207,7 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
   }
 
   function evidence(c) {
+    const state = current.case_statuses[c.id];
     const taskId = c.source?.task_id;
     const origin = [c.source?.provider_name, c.source?.model, c.source?.channel,
       taskId && '来源任务 #' + taskId.slice(0, 8), c.source?.side && c.source.side.toUpperCase() + ' 侧'
@@ -216,7 +221,8 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
       </details>`).join('');
     return `<h3>${esc(c.name || c.id)} · 原始存档证据</h3>
       <p class="th-note">${esc(origin)}${report}</p>
-      <p class="th-note">${esc(displayDate(c.captured_at))} · ${esc(c.reason || c.verdict)} · ${esc(fmtTokens(c.tokens?.total))} Token</p>
+      <p class="th-note">${esc(displayDate(c.captured_at))} · ${captureLabel(state?.capture_status)} · ${esc(fmtTokens(c.tokens?.total))} Token</p>
+      ${state?.missing_timing ? '<p class="th-note">本次采集未记录流式分块时间，无法判断传输分布。</p>' : ''}
       <div class="arc-scroll">${steps || '<p class="th-note">暂无可展示的请求与响应。</p>'}</div>`;
   }
 
@@ -263,7 +269,7 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
     if (!intent) return [];
     return catalog().filter(c => {
       const s = current.case_statuses[c.id];
-      if (intent === 'fill') return !s;
+      if (intent === 'fill') return !s || s.status !== 'valid';
       if (singleId) return s && c.id === singleId;
       return issuesOnly ? issues(s) : !!s;
     });
@@ -281,17 +287,18 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
       `<button type="button" class="arc-choice" data-arc-plan="${mode}" aria-pressed="${intent === mode}"><b>${label}</b><small>${description}</small></button>`;
     const scope = singleId
       ? `<div class="arc-line"><b>只重测「${esc(options[0]?.name || singleId)}」</b>${button('refresh','all-protocols','改按协议选择')}</div>`
-      : `${!fill && issueCount ? `<label class="arc-check"><input type="checkbox" data-arc-issues ${issuesOnly ? 'checked' : ''}>仅重测规则变更、证据不完整或超过 30 天的用例（${issueCount} 项）</label>` : ''}
+      : `${!fill && issueCount ? `<label class="arc-check"><input type="checkbox" data-arc-issues ${issuesOnly ? 'checked' : ''}>仅重测请求变更、证据不完整或超过 30 天的用例（${issueCount} 项）</label>` : ''}
         ${protocols().map(p => {
           const rows = options.filter(c => c.protocol === p);
           if (!rows.length) return `<div class="arc-line"><small>${protocolLabel(p)}</small><small>${fill ? '已全部采集' : issuesOnly ? '没有符合条件的用例' : '尚未采集'}</small></div>`;
           const expensive = rows.filter(c => c.high_cost).length;
+          const refresh = fill ? rows.filter(c => current.case_statuses[c.id]).length : 0;
           return `<label class="arc-line arc-check"><input type="checkbox" data-arc-protocol="${esc(p)}" ${picked.has(p) ? 'checked' : ''}>
             <b>${protocolLabel(p)}</b>${expensive ? `<span class="th-arc-badge is-cost">含 ${expensive} 项高消耗</span>` : ''}
-            <span>${rows.length} 项</span></label>`;
+            <span>${rows.length} 项${refresh ? ' · 含 ' + refresh + ' 项重采' : ''}</span></label>`;
         }).join('')}`;
-    return `<div class="arc-pair">${choice('refresh','重测已有','重新测试已采集的用例')}${choice('fill','补采未测','只采集缺失的用例')}</div>
-      ${intent ? `<p class="arc-note">${fill ? '只新增缺失用例，已有证据保持不变。' : '实测后用有效新结果更新所选用例，写入前保存当前版本。'}</p>${scope}`
+    return `<div class="arc-pair">${choice('refresh','重测已有','重新测试已采集的用例')}${choice('fill','补全用例','采集缺失项，重采请求已变更或证据不完整的用例')}</div>
+      ${intent ? `<p class="arc-note">${fill ? '跳过可复用和可离线复核的用例。' : '实测后用有效新结果更新所选用例。'}多步骤用例整组采集，写入前保存当前版本。</p>${scope}`
         : '<p class="arc-note">先选实测范围，再勾选协议。默认不选中任何用例。</p>'}
       ${current.mixed ? '<p class="arc-note">此存档包含多个来源。请在测试配置中重新选择测试对象，核对模型和渠道。</p>' : ''}
       <div class="arc-foot"><div><b role="status" data-arc-count></b><small>进入配置不请求模型，开始实测才消耗 Token。</small></div>

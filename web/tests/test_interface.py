@@ -56,11 +56,19 @@ def sse(rows):
 
 
 def transport(protocol='openai', *, mutate=None, seen=None):
+    import re
+    from tvv.consistency.wire import context_anchors, image_colors
+
+    def reject(param, reason='invalid parameter'):
+        return httpx.Response(400, json={'error': {'type':'invalid_request','code':'1214',
+                                                  'param':param,'message':f'{param}: {reason}'}})
+
     def handler(request):
         body = json.loads(request.content)
         if seen is not None:
             seen.append(body)
-        limit = body.get('max_tokens', body.get('max_output_tokens'))
+        limit_name = next((k for k in ('max_tokens', 'max_output_tokens', 'max_completion_tokens') if k in body), '')
+        limit = body.get(limit_name)
         has_dynamic_tools = any(isinstance(m, dict) and m.get('tools') for m in (body.get('messages') or []))
         has_malformed_tc = any(
             isinstance(m, dict) and any(isinstance(tc, dict) and isinstance(tc.get('function'), dict) and not tc['function'].get('name') for tc in (m.get('tool_calls') or []))
@@ -71,31 +79,81 @@ def transport(protocol='openai', *, mutate=None, seen=None):
             for t in (body.get('tools') or [])
         )
         bad_resp_fmt = isinstance(body.get('response_format'), dict) and body['response_format'].get('type') == 'invalid_format'
-        if (limit == 'invalid-integer'
-                or not ('input' in body or 'messages' in body)
-                or has_malformed_tc
-                or has_recursive_schema
-                or bad_resp_fmt
-                or (body.get('tool_choice') == 'required' and not body.get('tools') and not has_dynamic_tools)):
-            return httpx.Response(400, json={'error': {'type': 'invalid_request', 'code': '1214', 'message': 'bad input'}})
         serialized = json.dumps(body, ensure_ascii=False)
+        if 'input' not in body and 'messages' not in body:
+            return reject('input' if protocol=='responses' else 'messages', 'missing required field')
+        if limit == 'invalid-integer':
+            return reject(limit_name, 'must be an integer')
+        if limit is not None and limit < 0:
+            return reject(limit_name, 'out of range')
+        if 'max_completion_tokens' in body and 'max_tokens' in body:
+            return reject('max_completion_tokens', 'mutually exclusive')
+        if has_malformed_tc:
+            return reject('function.name', 'missing required field')
+        if has_recursive_schema or any(not t.get('function',t).get('name') and t.get('type')!='web_search'
+                                       for t in body.get('tools', [])):
+            return reject('tools', 'invalid schema')
+        if bad_resp_fmt or 'invalid_type' in serialized:
+            return reject('text.format' if protocol=='responses' else 'response_format', 'invalid schema')
+        if body.get('tool_choice')=='required' and not body.get('tools') and not has_dynamic_tools:
+            return reject('tools', 'missing required field')
+        if 'call_2' in serialized:
+            return reject({'anthropic':'tool_use_id','responses':'call_id','openai':'tool_call_id'}[protocol])
+        if body.get('previous_response_id')=='resp_tvv_missing_fixture':
+            return reject('previous_response_id')
+        if 'invalid_role' in serialized:
+            return reject('role')
+        if '"content": 42' in serialized:
+            return reject('content','invalid type')
+        if '!bad-base64!' in serialized:
+            return reject('image')
+        if 'tvv_unknown_parameter' in body:
+            return reject('tvv_unknown_parameter','unknown parameter')
+        for field in ('temperature','top_p','top_k','do_sample','seed'):
+            if body.get(field) in (-1,1.2,'invalid','bad-seed'):
+                return reject(field, 'invalid value')
+        budget = body.get('thinking',{}).get('budget_tokens')
+        if budget and budget > limit:
+            return reject('thinking.budget_tokens', 'out of range')
+        control = (body.get('messages') or body.get('input'))[-1].get('content')
+        stop_text = None
+        if isinstance(control,str) and control.startswith('Copy exactly this text'):
+            stop_text = control.split('characters: ')[1]
+            for marker in body.get('stop',body.get('stop_sequences',[])):
+                stop_text = stop_text.partition(marker)[0]
+        fmt = body.get('response_format') or body.get('text',{}).get('format') or {}
+        json_text = None
+        if fmt.get('type')=='json_object':
+            json_text = '{"ok":true}'
+        elif fmt.get('type')=='json_schema':
+            props = fmt.get('json_schema',fmt)['schema'].get('properties',{})
+            person = {'name':'Tom','age':30,'status':'active'}
+            json_text = json.dumps({'people':[person]} if 'people' in props else
+                                   {'city':'Beijing'} if 'city' in props else person)
+        colors = image_colors(body)
         if body.get('stream') is True:
+            stream_text = (stop_text or json_text or '|'.join(colors)
+                           or ('A<think>B</think>C' if 'A<think>B</think>C' in serialized
+                               else MARKER if MARKER in serialized else 'OK'))
             if protocol == 'anthropic':
                 if body.get('tools'):
                     rows = [
                         ('message_start', {'message': response('anthropic')}),
                         ('content_block_start', {'index': 0, 'content_block': {'type': 'tool_use', 'id': 'call-north', 'name': 'read_slot', 'input': {}}}),
                         ('content_block_delta', {'index': 0, 'delta': {'type': 'input_json_delta', 'partial_json': '{"slot":"north"}'}}),
+                        ('content_block_stop', {'index': 0}),
                         ('message_delta', {'delta': {'stop_reason': 'tool_use'}, 'usage': {'output_tokens': 4}}),
                         ('message_stop', {}),
                     ]
                 else:
-                    text = 'A<think>B</think>C' if 'A<think>B</think>C' in serialized else (MARKER if MARKER in serialized else 'OK')
+                    text = stream_text
                     rows = [
                         ('message_start', {'message': response('anthropic')}),
                         ('content_block_start', {'index': 0, 'content_block': {'type': 'text', 'text': ''}}),
                         ('content_block_delta', {'index': 0, 'delta': {'type': 'text_delta', 'text': text}}),
-                        ('message_delta', {'delta': {'stop_reason': 'end_turn'}, 'usage': {'output_tokens': 4}}),
+                        ('content_block_stop', {'index': 0}),
+                        ('message_delta', {'delta': {'stop_reason': 'stop_sequence' if body.get('stop_sequences') else 'end_turn'},
+                                           'usage': {'output_tokens': 4, **({'reasoning_tokens':2} if budget else {})}}),
                         ('message_stop', {}),
                     ]
                 return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=sse(rows))
@@ -108,7 +166,7 @@ def transport(protocol='openai', *, mutate=None, seen=None):
                         ('response.completed', {'response': response('responses', '', calls=['north'])}),
                     ]
                 else:
-                    text = 'A<think>B</think>C' if 'A<think>B</think>C' in serialized else (MARKER if MARKER in serialized else 'OK')
+                    text = stream_text
                     rows = [
                         ('response.created', {'response': response('responses')}),
                         ('response.output_text.delta', {'delta': text}),
@@ -148,10 +206,7 @@ def transport(protocol='openai', *, mutate=None, seen=None):
                     ])
                 return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=raw)
             stream_opts = body.get('stream_options') or {}
-            text = ('A<think>B</think>C' if 'A<think>B</think>C' in serialized
-                    else 'green' if 'image_url' in serialized
-                    else MARKER if MARKER in serialized
-                    else '1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15')
+            text = stream_text
             chunk1 = {'id': 'chat-id', 'model': body['model'], 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': text}}]}
             if stream_opts.get('chunk_include_usage') is True:
                 chunk1['usage'] = usage
@@ -173,8 +228,17 @@ def transport(protocol='openai', *, mutate=None, seen=None):
                 }]},
             ]
         elif (body.get('tools') or has_dynamic_tools) and body.get('tool_choice') not in ('none', {'type': 'none'}):
-            slots = ['north', 'south'] if (body.get('parallel_tool_calls') or 'twice in parallel' in serialized) else ['north']
+            choice = body.get('tool_choice')
+            disabled = body.get('parallel_tool_calls') is False or (isinstance(choice, dict) and choice.get('disable_parallel_tool_use'))
+            slots = ['north', 'south'] if 'twice in parallel' in serialized and not disabled else ['north']
             data = response(protocol, '', calls=slots)
+            if isinstance(choice,dict) and (name:=choice.get('function',choice).get('name')):
+                if protocol=='openai':
+                    data['choices'][0]['message']['tool_calls'][0]['function']['name']=name
+                elif protocol=='anthropic':
+                    data['content'][0]['name']=name
+                else:
+                    data['output'][0]['name']=name
             if protocol == 'openai' and body.get('tools') and isinstance(body['tools'][0], dict):
                 fn_name = (body['tools'][0].get('function') or {}).get('name')
                 if fn_name == 'create_order':
@@ -186,14 +250,19 @@ def transport(protocol='openai', *, mutate=None, seen=None):
                         tc['function']['name'] = fn_name
             if protocol == 'anthropic' and (body.get('thinking') or {}).get('type') == 'enabled':
                 data['content'].insert(0, {'type': 'thinking', 'thinking': 'Need to call read_slot', 'signature': 'sig-test-1'})
-        elif limit == 16:
+        elif limit in (16,128) and '八大行星' in serialized:
             fin = 'length' if protocol == 'openai' else 'max_tokens' if protocol == 'anthropic' else 'incomplete'
             data = response(protocol, '太阳系有八大行星', finish=fin)
             if protocol == 'openai':
-                data['usage']['completion_tokens'] = 16
-                data['usage']['total_tokens'] = 26
+                data['usage']['completion_tokens'] = limit
+                data['usage']['total_tokens'] = limit + 10
             else:
-                data['usage']['output_tokens'] = 16
+                data['usage']['output_tokens'] = limit
+                if protocol == 'responses':
+                    data['incomplete_details'] = {'reason':'max_output_tokens'}
+        elif stop_text is not None:
+            fin = 'stop_sequence' if body.get('stop_sequences') else None
+            data = response(protocol, stop_text, finish=fin)
         elif body.get('stop') == ['</block>']:
             data = response(protocol, '<block>no', finish='stop')
             if protocol == 'openai':
@@ -218,36 +287,29 @@ def transport(protocol='openai', *, mutate=None, seen=None):
                 data['usage']['completion_tokens_details'] = {'reasoning_tokens': 8}
             elif protocol == 'anthropic':
                 data['content'].insert(0, {'type': 'thinking', 'thinking': '120 / 1.5 = 80'})
-        elif body.get('reasoning') and protocol == 'responses':
+        elif body.get('reasoning') and body['reasoning']['effort'] != 'none' and protocol == 'responses':
             data = response(protocol, '80')
             data['output'].insert(0, {'type': 'reasoning', 'id': 'rs-1', 'summary': [{'type': 'summary_text', 'text': '120 / 1.5 = 80'}]})
-        elif (body.get('response_format') or {}).get('type') == 'json_object' or ((body.get('text') or {}).get('format') or {}).get('type') == 'json_object':
-            data = response(protocol, '{"ok":true}')
-        elif (body.get('response_format') or {}).get('type') == 'json_schema' or ((body.get('text') or {}).get('format') or {}).get('type') == 'json_schema':
-            js = (body.get('response_format') or {}).get('json_schema') or {}
-            data = response(protocol, '{"city":"Beijing"}' if js.get('strict') is False else '{"name":"Tom","age":30,"status":"active"}')
-        elif 'ANCHOR-HEAD-719' in serialized:
-            data = response(protocol, 'ANCHOR-HEAD-719|ANCHOR-MID-482|ANCHOR-TAIL-905')
+        elif json_text is not None:
+            data = response(protocol, json_text)
+        elif '[KEY=ANCHOR-HEAD-' in serialized:
+            data = response(protocol, '|'.join(context_anchors(body)))
         elif 'A<think>B</think>C' in serialized:
             data = response(protocol, 'A<think>B</think>C')
-        elif 'two images in order' in serialized:
-            data = response(protocol, 'red|blue')
-        elif 'primary color of the image from the previous turn' in serialized:
-            data = response(protocol, 'blue')
-        elif 'image_url' in serialized or '"type": "image"' in serialized:
-            from tvv.consistency.wire import BLUE_PNG_B64, GREEN_PNG_B64
-            color = 'blue' if BLUE_PNG_B64 in serialized else 'green' if GREEN_PNG_B64 in serialized else 'red'
-            data = response(protocol, color)
+        elif colors:
+            data = response(protocol, '|'.join(colors))
         else:
             extra = {'request_id': body['request_id']} if 'request_id' in body else None
             data = response(protocol, 'OK', extra=extra)
-            if protocol == 'openai':
-                data['usage']['prompt_cache_hit_tokens'] = 0
-                data['usage']['prompt_cache_miss_tokens'] = 10
-            elif protocol == 'anthropic' and isinstance(body.get('system'), list):
+            if protocol == 'anthropic' and isinstance(body.get('system'), list):
                 data['usage']['cache_creation_input_tokens'] = 12
                 data['usage']['cache_read_input_tokens'] = 0
-        if 'ANCHOR-HEAD-719' in serialized:
+        if budget:
+            data['usage']['reasoning_tokens'] = 1
+        tier = re.search(r'Target Tier: ~(\d+) tokens', serialized)
+        if tier:
+            in_tokens = int(tier[1])
+        elif '[KEY=ANCHOR-HEAD-' in serialized:
             in_tokens = 2600
         elif 'Paragraph 01:' in serialized:
             in_tokens = 720
@@ -264,6 +326,16 @@ def transport(protocol='openai', *, mutate=None, seen=None):
             data['usage']['total_tokens'] = in_tokens + data['usage']['completion_tokens']
         else:
             data['usage']['input_tokens'] = in_tokens
+        if tier:
+            read = int(in_tokens * .9) if 'Cache probe turn' in serialized else 0
+            if protocol == 'anthropic':
+                data['usage'].update(cache_read_input_tokens=read,input_tokens=in_tokens-read)
+            elif protocol == 'responses':
+                data['usage']['input_tokens_details']={'cached_tokens':read}
+            else:
+                data['usage'].update(prompt_cache_hit_tokens=read,prompt_cache_miss_tokens=in_tokens-read)
+        elif protocol=='openai' and 'Follow formatting instructions strictly' in serialized:
+            data['usage'].update(prompt_cache_hit_tokens=0,prompt_cache_miss_tokens=in_tokens)
         if mutate:
             mutate(data)
         return httpx.Response(200, json=data)
@@ -345,25 +417,25 @@ def test_secrets_redacted_without_corrupting_json(tmp_path):
 
 def test_vendor_catalogs_are_grouped_by_protocol_and_preserve_signatures():
     assert list(interface.metadata()['profiles']) == ['zhipu', 'deepseek', 'kimi', 'minimax']
-    assert len(catalog('zhipu', 'openai')) == 41
-    assert len(catalog('zhipu', 'anthropic')) == 25
-    assert len(catalog('zhipu', 'responses')) == 25
-    assert len(catalog('deepseek', 'openai')) == 36
-    assert len(catalog('deepseek', 'anthropic')) == 25
-    assert len(catalog('deepseek', 'responses')) == 25
-    assert len(catalog('kimi', 'openai')) == 49
-    assert len(catalog('kimi', 'anthropic')) == 25
-    assert len(catalog('kimi', 'responses')) == 25
-    assert len(catalog('minimax', 'openai')) == 35
-    assert len(catalog('minimax', 'anthropic')) == 26
-    assert len(catalog('minimax', 'responses')) == 25
+    assert len(catalog('zhipu', 'openai')) == 83
+    assert len(catalog('zhipu', 'anthropic')) == 64
+    assert len(catalog('zhipu', 'responses')) == 67
+    assert len(catalog('deepseek', 'openai')) == 75
+    assert len(catalog('deepseek', 'anthropic')) == 64
+    assert len(catalog('deepseek', 'responses')) == 67
+    assert len(catalog('kimi', 'openai')) == 88
+    assert len(catalog('kimi', 'anthropic')) == 64
+    assert len(catalog('kimi', 'responses')) == 67
+    assert len(catalog('minimax', 'openai')) == 75
+    assert len(catalog('minimax', 'anthropic')) == 65
+    assert len(catalog('minimax', 'responses')) == 67
     # Verify all 4 vendors share the exact same unified non-special base IDs across all 3 protocols.
     base_ids = {c['id'] for c in catalog('zhipu') if c['group'] != 'special'}
-    assert len(base_ids) == 84
+    assert len(base_ids) == 204
     for vendor in ('deepseek', 'kimi', 'minimax'):
         assert {c['id'] for c in catalog(vendor) if c['group'] != 'special'} == base_ids
     rows = catalog('zhipu')
-    assert len(rows) == 91
+    assert len(rows) == 214
     assert {c['protocol'] for c in rows} == {'openai', 'anthropic', 'responses'}
     assert all(c['doc_ref'] and c['category'] and c['id'].startswith(c['protocol'] + '__') for c in rows)
 
@@ -504,19 +576,20 @@ def test_usage_values_ignored_but_invalid_counts_differ(tmp_path):
     s['options'].update(operation='compare', reference='ref')
     for count, expected in [(42, 'consistent'), (-1, 'different')]:
         result = asyncio.run(execute(s, 'http://fixture', '', tmp_path / str(count), ref,
-                             transport('openai', mutate=lambda d: d['usage'].update(prompt_tokens=count))))
+                             transport('openai', mutate=lambda d: d['usage'].update(prompt_tokens=count, total_tokens=count+2, prompt_cache_miss_tokens=count))))
         assert result['cases'][0]['comparison']['status'] == expected
 
 
-def test_boolean_and_integer_never_compare_as_same_json_value(tmp_path):
+def test_json_object_compares_format_and_schema_distinguishes_bool_from_integer(tmp_path):
     s = spec(cases=['openai__param_json_object'])
     ref = asyncio.run(execute(s, 'http://fixture', '', tmp_path / 'ref', transport=transport('openai')))
     s['options'].update(operation='compare', reference='ref')
     def wrong_type(data):
         data['choices'][0]['message']['content'] = '{"ok":1}'
     result = asyncio.run(execute(s, 'http://fixture', '', tmp_path / 'result', ref, transport('openai', mutate=wrong_type)))
-    assert result['cases'][0]['verdict'] == 'fail'
-    assert result['cases'][0]['comparison']['status'] == 'different'
+    assert result['cases'][0]['comparison']['status'] == 'consistent'
+    from tvv.consistency.checks import schema_errors
+    assert schema_errors({'ok': 1}, {'type':'object','properties':{'ok':{'type':'boolean'}}})
 
 
 def test_existing_connectivity_is_reused_once_per_protocol(tmp_path, monkeypatch):
@@ -539,7 +612,7 @@ def test_existing_connectivity_is_reused_once_per_protocol(tmp_path, monkeypatch
 
 
 def test_prefix_cache_probe_wire_and_grading(tmp_path):
-    """4-tier prefix cache probes (3k/5-step, 16k/60k/115k 3-step) build calibrated payloads across all 3 protocols and grade hits accurately."""
+    """4-tier prefix cache probes (3k/6-step, 16k/60k/115k 4-step) build calibrated payloads across all 3 protocols and grade hits accurately."""
     from tvv.consistency.report import render as render_consistency_report
     from tvv.consistency.runner import execute_pair
     from tvv.consistency.wire import PREFIX_CACHE_TURNS, continuation, request_body
@@ -550,10 +623,10 @@ def test_prefix_cache_probe_wire_and_grading(tmp_path):
 
     # 1. Verify 4-tier catalog, calibrated token scaling, and byte-identical multi-step continuation across all 3 protocols.
     tier_expect = [
-        ('prefix_cache_3k', 5, 2200, 3800),
-        ('prefix_cache_16k', 3, 13000, 19000),
-        ('prefix_cache_60k', 3, 48000, 63000),
-        ('prefix_cache_115k', 3, 95000, 123000),
+        ('prefix_cache_3k', 6, 2200, 3800),
+        ('prefix_cache_16k', 4, 13000, 19000),
+        ('prefix_cache_60k', 4, 48000, 63000),
+        ('prefix_cache_115k', 4, 95000, 123000),
     ]
     for proto in ('openai', 'anthropic', 'responses'):
         prev_len = 0
@@ -636,50 +709,56 @@ def test_prefix_cache_probe_wire_and_grading(tmp_path):
             ('', ''), out, transports=(ta, tb),
         ))
 
-    # 2. 3K short tier (5 steps: 1 cold + 4 warm): both hit 4/4 across different field names -> consistent.
+    # 2. 3K short tier (6 steps: 1 cold + 5 warm): both hit 5/5 across different field names -> consistent.
     r_both = run_pair(
         'openai__prefix_cache_3k',
         make_openai_transport([
             {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
-            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}} for _ in range(4)],
+            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}} for _ in range(5)],
+            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}} for _ in range(5)],
         ]),
         make_openai_transport([
             {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_cache_hit_tokens': 0},
-            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_cache_hit_tokens': 2752} for _ in range(4)],
+            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_cache_hit_tokens': 2752} for _ in range(5)],
+            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_cache_hit_tokens': 2752} for _ in range(5)],
         ]),
         tmp_path / 'both_hit_3k',
     )
     assert r_both['cases'][0]['comparison']['status'] == 'consistent'
 
-    # 3. 3K 5-step routing jitter: A hits 4/4, B hits 2/4 (round-robin) -> C-level observation.
+    # 3. 3K same peak but much lower overall hit rate.
     r_jitter_3k = run_pair(
         'openai__prefix_cache_3k',
         make_openai_transport([
             {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
-            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}} for _ in range(4)],
+            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}} for _ in range(5)],
+            *[{'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}} for _ in range(5)],
         ]),
         make_openai_transport([
             {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
             {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}},
             {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
             {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 2816}},
+            {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
             {'prompt_tokens': 3000, 'completion_tokens': 2, 'total_tokens': 3002, 'prompt_tokens_details': {'cached_tokens': 0}},
         ]),
         tmp_path / 'jitter_3k',
     )
     cmp_j = r_jitter_3k['cases'][0]['comparison']
-    assert cmp_j['status'] == 'different' and cmp_j['severity'] == 'C'
-    assert '命中 4/4' in cmp_j['differences'][0]['diagnosis'] and '命中 2/4' in cmp_j['differences'][0]['diagnosis']
+    assert cmp_j['status'] == 'different' and cmp_j['severity'] == 'A'
+    assert '加权命中率' in cmp_j['differences'][0]['diagnosis']
 
-    # 4. 60K long tier (3 steps): A hits 2/2, B reports 0 -> B-level & report compacts huge prefix safely.
+    # 4. 60K long tier: A hits 3/3, B reports 0 -> A-level & report compacts huge prefix safely.
     r_b_miss_60k = run_pair(
         'openai__prefix_cache_60k',
         make_openai_transport([
             {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 0}},
             {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 56000}},
             {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 56000}},
+            {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 56000}},
         ]),
         make_openai_transport([
+            {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 0}},
             {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 0}},
             {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 0}},
             {'prompt_tokens': 58000, 'completion_tokens': 2, 'total_tokens': 58002, 'prompt_tokens_details': {'cached_tokens': 0}},
@@ -687,25 +766,28 @@ def test_prefix_cache_probe_wire_and_grading(tmp_path):
         tmp_path / 'b_miss_60k',
     )
     cmp_bm = r_b_miss_60k['cases'][0]['comparison']
-    assert cmp_bm['status'] == 'different' and cmp_bm['severity'] == 'B'
-    assert '缓存命中均为 0' in cmp_bm['differences'][0]['diagnosis']
+    assert cmp_bm['status'] == 'different' and cmp_bm['severity'] == 'A'
+    assert '零命中' in cmp_bm['differences'][0]['diagnosis']
     html_bm = render_consistency_report(tmp_path / 'b_miss_60k', {
         'id': 'cacheprobe001', 'status': 'succeeded', 'created': '2026-12-09T00:00:00Z',
         'object': {'name': 'A', 'url': 'http://a.fixture/v1'}, 'target_b': {'name': 'B', 'url': 'http://b.fixture/v1'},
         'spec': r_b_miss_60k['spec'],
     })
-    assert '命中 2/2' in html_bm and '未命中 0/2' in html_bm and '已折叠中间' in html_bm
-    assert len(html_bm) < 120000
+    assert '热请求加权命中率 96.6%' in html_bm and '热请求加权命中率 0.0%' in html_bm and '上报 3/3' in html_bm and '已折叠中间' in html_bm
+    # Four exchanges per side, including the new step-by-step behavior table.
+    assert len(html_bm) < 150_000
 
-    # 5. Responses 16K tier: A hits, B omits cache field -> B-level with non-conclusive backend caveat.
+    # 5. Responses 16K tier: A hits, B omits cache field -> insufficient coverage.
     r_resp_unrep = run_pair(
         'responses__prefix_cache_16k',
         make_responses_transport([
             {'input_tokens': 16000, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 0}},
             {'input_tokens': 16000, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 15200}},
             {'input_tokens': 16000, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 15200}},
+            {'input_tokens': 16000, 'output_tokens': 2, 'input_tokens_details': {'cached_tokens': 15200}},
         ]),
         make_responses_transport([
+            {'input_tokens': 16000, 'output_tokens': 2},
             {'input_tokens': 16000, 'output_tokens': 2},
             {'input_tokens': 16000, 'output_tokens': 2},
             {'input_tokens': 16000, 'output_tokens': 2},
@@ -713,13 +795,14 @@ def test_prefix_cache_probe_wire_and_grading(tmp_path):
         tmp_path / 'resp_unrep',
     )
     cmp_ru = r_resp_unrep['cases'][0]['comparison']
-    assert cmp_ru['status'] == 'different' and cmp_ru['severity'] == 'B'
-    assert '未上报任何缓存用量字段' in cmp_ru['differences'][0]['diagnosis']
+    assert cmp_ru['status'] == 'inconclusive' and cmp_ru['severity'] is None
+    assert '热请求读数不全' in cmp_ru['reason']
 
-    # 6. Anthropic 115K tier: A misses, B hits (with Step 1 cache_creation) -> C-level positive superset.
+    # 6. Anthropic 115K tier: only B hits (with Step 1 cache_creation) -> observation.
     r_anth_sup = run_pair(
         'anthropic__prefix_cache_115k',
         make_anthropic_transport([
+            {'input_tokens': 112000, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
             {'input_tokens': 112000, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
             {'input_tokens': 112000, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
             {'input_tokens': 112000, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0},
@@ -728,29 +811,32 @@ def test_prefix_cache_probe_wire_and_grading(tmp_path):
             {'input_tokens': 200, 'output_tokens': 2, 'cache_creation_input_tokens': 111800, 'cache_read_input_tokens': 0},
             {'input_tokens': 200, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 111800},
             {'input_tokens': 200, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 111800},
+            {'input_tokens': 200, 'output_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 111800},
         ]),
         tmp_path / 'anth_sup_115k',
     )
     cmp_as = r_anth_sup['cases'][0]['comparison']
-    assert cmp_as['status'] == 'different' and cmp_as['severity'] == 'C'
-    assert '正向兼容' in cmp_as['differences'][0]['diagnosis']
+    assert cmp_as['status'] == 'consistent' and cmp_as['severity'] is None
+    assert any('仅供应商' in v.get('diagnosis','') for v in cmp_as['observations'])
 
-    # 7. Neither reports cache fields -> consistent (no false alarm).
+    # 7. Neither reports cache fields -> unverified (no false alarm).
     r_none = run_pair(
         'openai__prefix_cache_16k',
         make_openai_transport([
             {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
             {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
             {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
+            {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
         ]),
         make_openai_transport([
+            {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
             {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
             {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
             {'prompt_tokens': 16000, 'completion_tokens': 2, 'total_tokens': 16002},
         ]),
         tmp_path / 'neither',
     )
-    assert r_none['cases'][0]['comparison']['status'] == 'consistent'
+    assert r_none['cases'][0]['comparison']['status'] == 'inconclusive'
 
 
 def test_thinking_clear_true_detects_clearing_and_retention(tmp_path):
@@ -805,7 +891,7 @@ def test_thinking_clear_true_detects_clearing_and_retention(tmp_path):
     r_retain = run_pair(make_transport((42, 42)), make_transport((42, 398)), tmp_path / 'b_retains')
     cmp_ret = r_retain['cases'][0]['comparison']
     assert cmp_ret['status'] == 'different' and cmp_ret['severity'] == 'B'
-    assert '平台 B 未清除' in cmp_ret['differences'][0]['diagnosis']
+    assert '历史思考输入增量不同' in cmp_ret['differences'][0]['diagnosis']
     html_ret = render_consistency_report(tmp_path / 'b_retains', {
         'id': 'ctprobe01', 'status': 'succeeded', 'created': '2026-12-10T00:00:00Z',
         'object': {'name': '官方', 'url': 'http://a.fixture/v1'}, 'target_b': {'name': '候选', 'url': 'http://b.fixture/v1'},
@@ -813,14 +899,14 @@ def test_thinking_clear_true_detects_clearing_and_retention(tmp_path):
     })
     assert '已清除' in html_ret and '疑似未清除' in html_ret
 
-    # 3. A does not clear (42->398) while B clears (42->42) -> C-level positive superset.
+    # 3. A does not clear (42->398) while B clears (42->42) -> B-level mismatch.
     r_sup = run_pair(make_transport((42, 398)), make_transport((42, 42)), tmp_path / 'b_superset')
     cmp_sup = r_sup['cases'][0]['comparison']
-    assert cmp_sup['status'] == 'different' and cmp_sup['severity'] == 'C'
-    assert '正向兼容' in cmp_sup['differences'][0]['diagnosis']
+    assert cmp_sup['status'] == 'different' and cmp_sup['severity'] == 'B'
+    assert '历史思考输入增量不同' in cmp_sup['differences'][0]['diagnosis']
 
-    # 4. B confuses clear_thinking=true with thinking=disabled -> B-level on step1.visible_reasoning.
+    # 4. B confuses clear_thinking=true with thinking=disabled -> missing reasoning signals.
     r_no_rc = run_pair(make_transport((42, 42)), make_transport((42, 42), thinking_enabled=False), tmp_path / 'b_disabled')
     cmp_nr = r_no_rc['cases'][0]['comparison']
-    assert cmp_nr['status'] == 'different' and cmp_nr['severity'] == 'B'
+    assert cmp_nr['status'] == 'different' and cmp_nr['severity'] == 'A'
     assert any(d['id'] == 'step1.visible_reasoning' for d in cmp_nr['differences'])

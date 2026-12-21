@@ -1,4 +1,4 @@
-"""Behavioral tests for all 13 cases in the redesigned Zhipu basic suite."""
+"""End-to-end behavioral checks for the vendor suites and all three protocols."""
 import asyncio
 import json
 
@@ -6,7 +6,7 @@ import httpx
 
 from tvv.consistency.catalog import DEFAULT_PROFILE, catalog, normalize, plan
 from tvv.consistency.runner import execute_pair
-from tvv.consistency.wire import RED_PNG_DATA_URL, request_body
+from tvv.consistency.wire import RED_PNG_DATA_URL, LONG_TOOL_NAME_128, request_body
 from web import interface
 from web.tests.test_interface import response, sse, transport
 from web.tests.test_interface_pair import A, B
@@ -19,21 +19,24 @@ def all_vendor_protocol_spec(profile=DEFAULT_PROFILE, protocol='openai'):
                           case_ids=ids, options={'profile': profile, 'provider-name': '官方'}))
 
 
-def test_all_four_vendor_suites_pass_across_all_protocols(tmp_path):
+def test_all_four_vendor_suites_pass_across_all_protocols(tmp_path, monkeypatch):
     assert interface.readiness()['ready']
+    # The matrix exercises every wire request and comparison. Persistence and
+    # redaction have separate tests, so don't rewrite 12 large summaries per step.
+    monkeypatch.setattr('tvv.consistency.runner.save', lambda *args, **kwargs: None)
     matrix = [
-        ('zhipu', 'openai', 41, 61),
-        ('zhipu', 'anthropic', 25, 43),
-        ('zhipu', 'responses', 25, 42),
-        ('deepseek', 'openai', 36, 54),
-        ('deepseek', 'anthropic', 25, 43),
-        ('deepseek', 'responses', 25, 42),
-        ('kimi', 'openai', 49, 67),
-        ('kimi', 'anthropic', 25, 43),
-        ('kimi', 'responses', 25, 42),
-        ('minimax', 'openai', 35, 53),
-        ('minimax', 'anthropic', 26, 44),
-        ('minimax', 'responses', 25, 42),
+        ('zhipu', 'openai', 83, 116),
+        ('zhipu', 'anthropic', 64, 95),
+        ('zhipu', 'responses', 67, 94),
+        ('deepseek', 'openai', 75, 104),
+        ('deepseek', 'anthropic', 64, 95),
+        ('deepseek', 'responses', 67, 94),
+        ('kimi', 'openai', 88, 118),
+        ('kimi', 'anthropic', 64, 95),
+        ('kimi', 'responses', 67, 94),
+        ('minimax', 'openai', 75, 105),
+        ('minimax', 'anthropic', 65, 96),
+        ('minimax', 'responses', 67, 94),
     ]
     for profile, protocol, expected_cases, expected_requests in matrix:
         s = all_vendor_protocol_spec(profile, protocol)
@@ -44,11 +47,15 @@ def test_all_four_vendor_suites_pass_across_all_protocols(tmp_path):
         report = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / f'{profile}_{protocol}',
                                           (transport(protocol, seen=seen_a), transport(protocol, seen=seen_b))))
         assert report['status'] == 'completed'
-        assert report['counts'] == {'consistent': expected_cases}, (profile, protocol, report['cases'])
+        errors = [(c['id'], c['comparison']['reason']) for c in report['cases'] if c['comparison']['status']!='consistent']
+        assert report['counts'] == {'consistent': expected_cases}, (profile, protocol, errors)
         assert len(seen_a) == len(seen_b) == expected_requests
         for row in report['cases']:
-            assert row['platform_a']['verdict'] == 'pass', (profile, protocol, row)
-            assert row['platform_b']['verdict'] == 'pass', (profile, protocol, row)
+            for side in ('platform_a','platform_b'):
+                assert row[side]['captured_at']
+                assert row[side]['capture_status']=='complete', (profile, protocol, row['id'])
+                invalid = [c['id'] for c in row[side]['checks'] if c['status']=='fail']
+                assert row[side]['verdict']=='pass', (profile, protocol, row['id'], invalid)
 
 
 def test_tool_call_stream_finish_chunk_rejects_function_payload_on_finish_chunk(tmp_path):
@@ -90,7 +97,7 @@ def test_responses_previous_response_id_501_is_comparable_not_inconclusive(tmp_p
     diff = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'diff', (transport('responses'), make_501())))
     assert diff['counts'] == {'different': 1}
     assert diff['cases'][0]['platform_b']['evidence_complete'] is True
-    assert diff['cases'][0]['platform_b']['verdict'] == 'fail'
+    assert diff['cases'][0]['platform_b']['facts']['step2.handling']['observed'] == 'rejected'
 
     same = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'same', (make_501(), make_501())))
     assert same['counts'] == {'consistent': 1}
@@ -128,18 +135,23 @@ def test_responses_web_search_sends_exact_payload_and_ignores_live_wording(tmp_p
         return httpx.MockTransport(lambda r: httpx.Response(200, json=data))
     rep_echo = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'echo',
                                         (make_search('新闻A https://a.example.com'), make_echoed_tools_no_search())))
-    assert rep_echo['counts'] == {'different': 1}
+    assert rep_echo['counts'] == {'inconclusive': 1}
     assert rep_echo['cases'][0]['platform_b']['facts']['step1.web_search_trace']['observed']['has_trace'] is False
-    assert rep_echo['cases'][0]['comparison']['severity'] == 'A'
+    assert '未触发' in rep_echo['cases'][0]['comparison']['reason']
 
 
 def test_vlm_multi_image_order_and_previous_response_id_binding(tmp_path):
     s = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
                        target_b=dict(object_id='b', model='glm-5.4-b'),
                        case_ids=['openai__vlm_multi_image_order'], options={'profile': DEFAULT_PROFILE}))
-    ta = httpx.MockTransport(lambda r: httpx.Response(200, json=response('openai', 'red|blue')))
-    tb_swapped = httpx.MockTransport(lambda r: httpx.Response(200, json=response('openai', 'blue|red')))
-    assert asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'vlm', (ta, tb_swapped)))['counts'] == {'different': 1}
+    from tvv.consistency.wire import image_colors
+    def seen(req):
+        return image_colors(json.loads(req.content))
+    ta = httpx.MockTransport(lambda req: httpx.Response(200, json=response('openai', '|'.join(seen(req)))))
+    tb = httpx.MockTransport(lambda req: httpx.Response(200, json=response('openai', '|'.join(reversed(seen(req))))))
+    comparison = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'vlm', (ta, tb)))['cases'][0]['comparison']
+    assert comparison['status'] == 'consistent'
+    assert {n['id'] for n in comparison['observations']} == {'step1.image_order','step2.image_order'}
 
     s_resp = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
                             target_b=dict(object_id='b', model='glm-5.4-b'),
@@ -253,15 +265,19 @@ def test_max_tokens_truncation_supports_thinking_model_and_treats_empty_string_a
         data['choices'][0]['message']['reasoning_content'] = '思考过程...'
         data['usage']['completion_tokens'] = comp_tokens
         data['usage']['total_tokens'] = 10 + comp_tokens
-        return httpx.MockTransport(lambda r: httpx.Response(200, json=data))
+        def handle(request):
+            if json.loads(request.content)['max_tokens'] == 128:
+                data['usage'].update(completion_tokens=128, total_tokens=138)
+            return httpx.Response(200, json=data)
+        return httpx.MockTransport(handle)
     # Empty string "" (e.g. Volcengine) vs null (e.g. vLLM/SGLang) on reasoning truncation are treated as equivalent.
-    report = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path, (make_resp(14, ''), make_resp(16, None))))
+    report = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path, (make_resp(16, ''), make_resp(16, None))))
     assert report['counts'] == {'consistent': 1}
     assert report['cases'][0]['platform_a']['verdict'] == 'pass'
     assert report['cases'][0]['platform_b']['verdict'] == 'pass'
 
     # Exceeding cap (20 > 16) is caught as both fail and different from A.
-    diff = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'diff', (make_resp(14, ''), make_resp(20, None))))
+    diff = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'diff', (make_resp(16, ''), make_resp(20, None))))
     assert diff['counts'] == {'different': 1}
 
 
@@ -269,12 +285,15 @@ def test_stop_sequence_ignores_trailing_whitespace_and_detects_missing_stop(tmp_
     s = normalize(dict(mode='consistency', object_id='a', model='glm-5.3-flash',
                        target_b=dict(object_id='b', model='glm-5.4'),
                        case_ids=['openai__param_stop'], options={'profile': DEFAULT_PROFILE}))
-    ta = httpx.MockTransport(lambda r: httpx.Response(200, json=response('openai', '1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, ')))
-    tb = httpx.MockTransport(lambda r: httpx.Response(200, json=response('openai', '1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14')))
-    assert asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'same', (ta, tb)))['counts'] == {'consistent': 1}
-
-    tb_bad = httpx.MockTransport(lambda r: httpx.Response(200, json=response('openai', '1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20')))
-    assert asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'bad', (ta, tb_bad)))['counts'] == {'different': 1}
+    def simulate(result):
+        def send(req):
+            text = result if 'stop' in json.loads(req.content) else 'ALPHA_123<CUT>BRAVO_456'
+            return httpx.Response(200, json=response('openai', text))
+        return httpx.MockTransport(send)
+    for other, status in [('ALPHA_123 ', 'consistent'), ('ALPHA_123<CUT>BRAVO_456', 'different'),
+                          ('100', 'inconclusive')]:
+        run = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / status, (simulate('ALPHA_123'), simulate(other))))
+        assert run['counts'] == {status: 1}
 
 
 def test_single_content_chunk_with_finish_reason_is_classified_as_final_usage(tmp_path):
@@ -467,15 +486,15 @@ def test_input_token_baseline_slope_distinguishes_injection_vs_multiplier_vs_tem
     inj = asyncio.run(execute_pair(s, A, B, ('', ''), inj_dir, (make_pair(12, 712), make_pair(192, 892))))
     assert inj['counts'] == {'different': 1}
     diff_inj = next(d for d in inj['cases'][0]['comparison']['differences'] if d['id'] == 'input_token_slope')
-    assert '隐藏' in diff_inj['diagnosis'] and '+180' in diff_inj['diagnosis']
+    assert '固定开销' in diff_inj['diagnosis'] and '+180' in diff_inj['diagnosis']
     html = render(inj_dir, {'id': 'task-12345678'})
-    assert '疑似隐藏 Prompt/模板注入' in html
+    assert '固定开销' in html
 
     # Billing multiplier / tokenizer mismatch (+2 intercept, slope k=1.20).
     mult = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / 'mult', (make_pair(12, 712), make_pair(14, 854))))
     assert mult['counts'] == {'different': 1}
     diff_mult = next(d for d in mult['cases'][0]['comparison']['differences'] if d['id'] == 'input_token_slope')
-    assert '斜率' in diff_mult['diagnosis'] and '倍率' in diff_mult['diagnosis']
+    assert '+20.00%' in diff_mult['diagnosis'] and diff_mult['severity']=='A'
 
 
 def test_input_token_tool_overhead_image_cost_and_context_fidelity_diagnostics(tmp_path):
@@ -496,7 +515,7 @@ def test_input_token_tool_overhead_image_cost_and_context_fidelity_diagnostics(t
     rep_tool = asyncio.run(execute_pair(s_tool, A, B, ('', ''), tmp_path / 'tool', (make_delta(20, 75), make_delta(20, 350))))
     assert rep_tool['counts'] == {'different': 1}
     diff_tool = next(d for d in rep_tool['cases'][0]['comparison']['differences'] if d['id'] == 'input_token_tool_overhead')
-    assert '模板改写' in diff_tool['diagnosis']
+    assert '+275' in diff_tool['diagnosis']
 
     # 2. VLM image cost: patch count vs huge fixed/base64 accounting (+64 vs +1024).
     s_img = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
@@ -511,19 +530,26 @@ def test_input_token_tool_overhead_image_cost_and_context_fidelity_diagnostics(t
     s_fid = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
                            target_b=dict(object_id='b', model='glm-5.4-b'),
                            case_ids=['openai__input_token_context_fidelity'], options={'profile': 'zhipu'}))
-    def make_fid(text, in_tok):
-        data = response('openai', text)
-        data['usage']['prompt_tokens'] = in_tok
-        data['usage']['total_tokens'] = in_tok + 10
-        return httpx.MockTransport(lambda r: httpx.Response(200, json=data))
-    rep_fid = asyncio.run(execute_pair(s_fid, A, B, ('', ''), tmp_path / 'fid',
-                                       (make_fid('ANCHOR-HEAD-719|ANCHOR-MID-482|ANCHOR-TAIL-905', 2600),
-                                        make_fid('ANCHOR-HEAD-719|ANCHOR-TAIL-905', 1400))))
-    assert rep_fid['counts'] == {'different': 1}
-    assert rep_fid['cases'][0]['platform_a']['verdict'] == 'pass'
-    assert rep_fid['cases'][0]['platform_b']['verdict'] == 'fail'
-    diff_ids = {d['id'] for d in rep_fid['cases'][0]['comparison']['differences']}
-    assert {'step1.anchors', 'step1.long_input_tokens'} <= diff_ids
+    def make_fid(missing, in_tok):
+        from tvv.consistency.wire import context_anchors
+        def reply(req):
+            markers = context_anchors(json.loads(req.content))
+            assert len(markers) == 3
+            if missing:
+                markers.pop(1)
+            data = response('openai', '|'.join(markers))
+            data['usage'].update(prompt_tokens=in_tok, total_tokens=in_tok + 2)
+            return httpx.Response(200, json=data)
+        return httpx.MockTransport(reply)
+    for amount, status in [(1400, 'different'), (2600, 'consistent')]:
+        rep = asyncio.run(execute_pair(s_fid, A, B, ('', ''), tmp_path / str(amount),
+                                      (make_fid(False, 2600), make_fid(True, amount))))
+        comp = rep['cases'][0]['comparison']
+        assert comp['status'] == status
+        assert comp['observations'][0]['id'] == 'step1.anchors'
+        if status == 'different':
+            assert comp['differences'][0]['id'] == 'step1.long_input_tokens'
+            assert '疑似上下文截断' in comp['differences'][0]['diagnosis']
 
 
 def test_think_tag_literal_detects_hijacked_swallowed_and_streaming_corruption(tmp_path):
@@ -538,9 +564,9 @@ def test_think_tag_literal_detects_hijacked_swallowed_and_streaming_corruption(t
     rep = asyncio.run(execute_pair(s_anth, A, B, ('', ''), tmp_path / 'anth_hijack',
                                    (httpx.MockTransport(lambda r: httpx.Response(200, json=good_a)),
                                     httpx.MockTransport(lambda r: httpx.Response(200, json=hijacked_b)))))
-    assert rep['counts'] == {'different': 1}
+    assert rep['counts'] == {'consistent': 1}
     assert rep['cases'][0]['platform_a']['verdict'] == 'pass'
-    assert rep['cases'][0]['platform_b']['verdict'] == 'fail'
+    assert rep['cases'][0]['comparison']['observations'][0]['id'] == 'step1.think_tag_literal'
     b_check = next(c for c in rep['cases'][0]['platform_b']['checks'] if c['id'] == 'step1.think_tag_literal')
     assert b_check['actual']['behavior'] == 'hijacked_to_reasoning'
 
@@ -567,9 +593,9 @@ def test_think_tag_literal_detects_hijacked_swallowed_and_streaming_corruption(t
     rep_st = asyncio.run(execute_pair(s_stream, A, B, ('', ''), tmp_path / 'stream_hijack',
                                       (transport('openai'),
                                        httpx.MockTransport(lambda r: httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=raw_bad)))))
-    assert rep_st['counts'] == {'different': 1}
+    assert rep_st['counts'] == {'consistent': 1}
     assert rep_st['cases'][0]['platform_a']['verdict'] == 'pass'
-    assert rep_st['cases'][0]['platform_b']['verdict'] == 'fail'
+    assert rep_st['cases'][0]['comparison']['observations'][0]['id'] == 'step1.think_tag_literal'
     b_st = next(c for c in rep_st['cases'][0]['platform_b']['checks'] if c['id'] == 'step1.think_tag_literal')
     assert b_st['actual']['behavior'] == 'hijacked_to_reasoning'
 
@@ -594,91 +620,28 @@ def test_stop_sequence_in_reasoning_png_size_and_anthropic_thinking_budget(tmp_p
         assert ov['thinking'] == {'type': 'enabled', 'budget_tokens': 1024}
         assert ov['max_tokens'] > ov['thinking']['budget_tokens']
 
-    # 3. Anthropic stop_sequence truncated mid-thinking is treated as effective and consistent with text truncation.
-    s_anth = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
-                            target_b=dict(object_id='b', model='glm-5.4'),
-                            case_ids=['anthropic__param_stop'], options={'profile': 'zhipu'}))
-    a_text_stop = {
-        'id': 'msg_a', 'type': 'message', 'role': 'assistant', 'model': 'glm-5.4', 'stop_reason': 'end_turn',
-        'content': [
-            {'type': 'thinking', 'thinking': 'List 1 to 20 separated by commas.'},
-            {'type': 'text', 'text': '1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, '},
-        ],
-        'usage': {'input_tokens': 38, 'output_tokens': 72},
-    }
-    b_think_stop = {
-        'id': 'msg_b', 'type': 'message', 'role': 'assistant', 'model': 'glm-5.4', 'stop_reason': 'end_turn',
-        'content': [
-            {'type': 'thinking', 'thinking': 'I will output: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, '},
-        ],
-        'usage': {'input_tokens': 38, 'output_tokens': 112},
-    }
-    rep = asyncio.run(execute_pair(s_anth, A, B, ('', ''), tmp_path / 'anth_stop_think',
-                                   (httpx.MockTransport(lambda r: httpx.Response(200, json=a_text_stop)),
-                                    httpx.MockTransport(lambda r: httpx.Response(200, json=b_think_stop)))))
-    assert rep['counts'] == {'consistent': 1}
-    assert rep['cases'][0]['platform_a']['verdict'] == 'pass'
-    assert rep['cases'][0]['platform_b']['verdict'] == 'pass'
-    b_chk = next(c for c in rep['cases'][0]['platform_b']['checks'] if c['id'] == 'step1.stop_match')
-    assert b_chk['status'] == 'pass' and '思考阶段触发截断' in b_chk['actual']
-
-    # 4. If stop_sequence failed (15/20 leaked inside thinking), it still fails.
-    b_think_leaked = {
-        'id': 'msg_bad', 'type': 'message', 'role': 'assistant', 'model': 'glm-5.4', 'stop_reason': 'end_turn',
-        'content': [
-            {'type': 'thinking', 'thinking': 'Draft: 1, 2, ..., 10, 11, 12, 13, 14, 15, 16, 20'},
-        ],
-        'usage': {'input_tokens': 38, 'output_tokens': 120},
-    }
-    rep_bad = asyncio.run(execute_pair(s_anth, A, B, ('', ''), tmp_path / 'anth_stop_leak',
-                                       (httpx.MockTransport(lambda r: httpx.Response(200, json=a_text_stop)),
-                                        httpx.MockTransport(lambda r: httpx.Response(200, json=b_think_leaked)))))
-    assert rep_bad['counts'] == {'different': 1}
-    assert rep_bad['cases'][0]['platform_b']['verdict'] == 'fail'
-
-    # 5. OpenAI stop_sequence truncated mid-reasoning with content=None also passes both content_type and stop_match.
-    s_oai = normalize(dict(mode='consistency', object_id='a', model='glm-5.4',
-                           target_b=dict(object_id='b', model='glm-5.4'),
-                           case_ids=['openai__param_stop'], options={'profile': 'zhipu'}))
-    oai_a = response('openai', '1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, ')
-    oai_b = {
-        'id': 'chatcmpl_b', 'object': 'chat.completion', 'created': 1, 'model': 'glm-5.4',
-        'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {
-            'role': 'assistant', 'content': None,
-            'reasoning_content': 'Draft: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, ',
-        }}],
-        'usage': {'prompt_tokens': 30, 'completion_tokens': 50, 'total_tokens': 80},
-    }
-    rep_oai = asyncio.run(execute_pair(s_oai, A, B, ('', ''), tmp_path / 'oai_stop_think',
-                                       (httpx.MockTransport(lambda r: httpx.Response(200, json=oai_a)),
-                                        httpx.MockTransport(lambda r: httpx.Response(200, json=oai_b)))))
-    assert rep_oai['counts'] == {'consistent': 1}
-    assert rep_oai['cases'][0]['platform_b']['verdict'] == 'pass'
+    # A response containing reasoning only cannot demonstrate a content stop boundary.
+    for protocol, profile, case in [('anthropic','zhipu','param_stop'), ('openai','zhipu','param_stop'),
+                                    ('openai','kimi','kimi_stop_not_in_reasoning')]:
+        s = normalize(dict(mode='consistency', object_id='a', model='fixture',
+                           target_b=dict(object_id='b', model='fixture'),
+                           case_ids=[protocol + '__' + case], options={'profile': profile}))
+        def reasoning_only(req):
+            body = json.loads(req.content)
+            data = response(protocol, 'ALPHA_123<CUT>BRAVO_456')
+            if body.get('stop') or body.get('stop_sequences'):
+                if protocol == 'anthropic':
+                    data['content'] = [{'type':'thinking', 'thinking':'ALPHA_123'}]
+                else:
+                    data['choices'][0]['message'].update(content=None, reasoning_content='ALPHA_123')
+            return httpx.Response(200, json=data)
+        comp = asyncio.run(execute_pair(s, A, B, ('', ''), tmp_path / (protocol+case),
+                            (httpx.MockTransport(reasoning_only), httpx.MockTransport(reasoning_only))))['cases'][0]['comparison']
+        assert comp['status'] == 'inconclusive'
+        assert any(n['id'].endswith('stop_reasoning') for n in comp['observations'])
 
 
-def test_kimi_k3_preflight_cases_verify_stop_isolation_dynamic_tools_and_128_name(tmp_path):
-    from tvv.consistency.wire import LONG_TOOL_NAME_128
-
-    # 1. stop_not_in_reasoning: detects B prematurely stopping inside reasoning_content as A-level failure.
-    s_stop = normalize(dict(mode='consistency', object_id='a', model='kimi-k3',
-                            target_b=dict(object_id='b', model='kimi-k3-vendor'),
-                            case_ids=['openai__kimi_stop_not_in_reasoning'], options={'profile': 'kimi'}))
-    b_truncated_in_reasoning = {
-        'id': 'chat-b', 'object': 'chat.completion', 'created': 1, 'model': 'kimi-k3-vendor',
-        'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {
-            'role': 'assistant', 'content': '',
-            'reasoning_content': 'The user wants <block>no',
-        }}],
-        'usage': {'prompt_tokens': 20, 'completion_tokens': 12, 'total_tokens': 32},
-    }
-    rep_stop = asyncio.run(execute_pair(s_stop, A, B, ('', ''), tmp_path / 'k3_stop',
-                                        (transport('openai'),
-                                         httpx.MockTransport(lambda r: httpx.Response(200, json=b_truncated_in_reasoning)))))
-    assert rep_stop['counts'] == {'different': 1}
-    assert rep_stop['cases'][0]['platform_a']['verdict'] == 'pass'
-    assert rep_stop['cases'][0]['platform_b']['verdict'] == 'fail'
-    assert rep_stop['cases'][0]['comparison']['severity'] == 'A'
-
+def test_kimi_k3_preflight_cases_verify_dynamic_tools_and_128_name(tmp_path):
     # 2. 128-char tool name: detects silent truncation to 64 chars on B.
     s_128 = normalize(dict(mode='consistency', object_id='a', model='kimi-k3',
                            target_b=dict(object_id='b', model='kimi-k3-vendor'),

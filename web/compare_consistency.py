@@ -84,7 +84,7 @@ def _snapshots(store):
             continue
         items = archives._catalog_by_id(record['profile'])
         for path, row, version, superseded in _versions(store, record):
-            # Never use _load_index here, since it repairs a missing index on disk.
+            # Require a saved index here, even if a partial one could be reconstructed.
             if (path / 'index.json').is_symlink():
                 continue
             index = (archives._read_json(path / 'index.json') or {}).get('cases')
@@ -171,7 +171,8 @@ def _report_item(store, task, refs):
     if (not report.get('cases') or report.get('operation') != op or report.get('status') != 'completed'
             or report['spec']['options']['profile'] != profile):
         raise ValueError('没有可用的接口对比报告')
-    if report.get('rules_version') != VERSION or spec.get('rules_version') != VERSION:
+    version = report.get('rules_version')
+    if version != spec.get('rules_version') or version not in (VERSION, '7'):
         raise ValueError('历史报告的判定规则与当前版本不同')
     cases = {c['id']: c for c in report['cases']}
     if len(cases) != len(report['cases']):
@@ -189,9 +190,20 @@ def _report_item(store, task, refs):
         raise ValueError('需要同一原厂对照与来源明确的供应商实测')
     archive_id = a.get('archive_id')
     origin = tid if op == 'direct' else a.get('task_id')
-    candidates = [r for r in refs if r.row['profile'] == profile and set(cases) <= r.valid
+    # A single changed request must not disqualify the rest of a v7 batch.
+    # Only compatible IDs participate in selecting a frozen reference, then
+    # exact timestamps and original evidence are still mandatory for each.
+    compatible = set(cases)
+    if version != VERSION:
+        definitions = archives._catalog_by_id(profile)
+        compatible = {cid for cid, c in cases.items() if cid in definitions and
+                      archives._entry_sig_matches(c if op == 'compare' else c.get('platform_b') or {},
+                                                  profile, definitions[cid])}
+        if not compatible:
+            raise ValueError('用例请求条件已变化，请补采后再对比')
+    candidates = [r for r in refs if r.row['profile'] == profile and compatible <= r.valid
                   and (r.row['id'] == archive_id if archive_id else origin and all(
-                      (r.index[cid].get('source') or {}).get('task_id') == origin for cid in cases))]
+                      (r.index[cid].get('source') or {}).get('task_id') == origin for cid in compatible))]
     if not candidates:
         raise ValueError('未找到同一原厂存档版本，无法横向对比')
     # Live comparisons pin their A side in reference.json. Offline reports and
@@ -203,7 +215,7 @@ def _report_item(store, task, refs):
         frozen = {cid: c.get('platform_a') or {} for cid, c in cases.items()}
     refs = [r for r in candidates if all(
         frozen.get(cid, {}).get('captured_at') and frozen[cid]['captured_at'] == r.index[cid].get('captured_at')
-        for cid in cases)]
+        for cid in compatible)]
     if not refs:
         raise ValueError('原厂证据不匹配或快照缺失')
     # If unrelated cases changed, prefer the historical version that was
@@ -213,9 +225,11 @@ def _report_item(store, task, refs):
     model = _model(ref.row).casefold()
     if (_model(b).casefold() != model or (_model(a).casefold() != model and archive_id)):
         raise ValueError('供应商与原厂的标准模型不同')
+    label = '历史报告' if version == VERSION else f'按当前规则离线复核 {len(compatible)} 项'
     return dict(**_base(ref), id=f'{tid}:{ref.key}', task_id=tid, kind='task',
                 created=task['created'], provider=_provider(b), channel=b.get('channel') or '',
-                summary=f'历史报告 · {len(cases)} 个用例', _task=task, _revision=digest(report))
+                summary=f'{label} · {len(cases)} 个用例', _task=task, _revision=digest(report),
+                _compatible=compatible)
 
 
 @archives._locked
@@ -263,10 +277,21 @@ def _detail(comparison):
         return dict(status='inconclusive', reason='历史结论不完整')
     diffs = [{k: d[k] for k in ('name', 'severity', 'diagnosis') if isinstance(d.get(k), str)}
              for d in comparison.get('differences') or [] if isinstance(d, dict)]
+    notes = [{k: d[k] for k in ('name', 'diagnosis') if isinstance(d.get(k), str)}
+             for d in comparison.get('observations') or [] if isinstance(d, dict)]
     reason = comparison.get('reason')
     severity = comparison.get('severity')
     return dict(status=status, reason=reason if isinstance(reason, str) else '',
-                severity=severity if severity in ('A', 'B', 'C') else None, differences=diffs)
+                severity=severity if severity in ('A', 'B', 'C') else None, differences=diffs,
+                observations=notes, is_default=comparison.get('is_default') is True)
+
+
+def _wire_records(case):
+    """A re-parsed snapshot can have newer derived observations than its source."""
+    evidence = case.get('evidence')
+    if not isinstance(evidence, list) or not all(isinstance(ev, dict) for ev in evidence):
+        return []
+    return [{k: v for k, v in ev.items() if k != 'observed'} for ev in evidence]
 
 
 def _historical(store, item, reference, definitions):
@@ -281,18 +306,37 @@ def _historical(store, item, reference, definitions):
     cells = {}
     for case in report['cases']:
         cid = case['id']
+        if cid not in item['_compatible']:
+            cells[cid] = dict(status='inconclusive', reason='请求条件已变化，需补采')
+            continue
         expected = reference[cid]
         source = results / f'{cid}.a.json'
         if not live and source.is_symlink():
             raise ValueError('历史证据文件路径无效')
         left = frozen.get(cid, {}) if live else archives._read_json(source) or {}
-        if (not expected.get('evidence') or left.get('evidence') != expected['evidence']
+        original = _wire_records(expected)
+        if (not original or _wire_records(left) != original
                 or left.get('captured_at') != expected.get('captured_at')):
             raise ValueError('历史报告与选定原厂版本的证据不一致，请重新选择')
         right = case if live else case.get('platform_b') or {}
         profile = item['_reference'].row['profile']
         if not all(archives._entry_sig_matches(row, profile, definitions[cid]) for row in (expected, left, right)):
-            cells[cid] = dict(status='inconclusive', reason='请求规则不一致，无法判定')
+            cells[cid] = dict(status='inconclusive', reason='请求规则不一致，无法验证')
+        elif report.get('rules_version') != VERSION:
+            # Never mix persisted, answer-based v7 verdicts with v8 results.
+            # Rebuild both sides in memory and leave the original task intact.
+            path = results / (cid + ('.json' if live else '.b.json'))
+            if path.is_symlink():
+                raise ValueError('历史证据文件路径无效')
+            candidate = archives._read_json(path) or {}
+            try:
+                if not right.get('captured_at') or candidate.get('captured_at') != right['captured_at']:
+                    raise ValueError('供应商证据不匹配')
+                a, b = [archives.checked_case(profile, definitions[cid], {'id': cid, **row})
+                        for row in (left, candidate)]
+                cells[cid] = _detail(compare(b, a))
+            except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+                cells[cid] = dict(status='inconclusive', reason='原始证据不完整或不可复核，需补采')
         else:
             cells[cid] = _detail(case.get('comparison') or {})
     for cid in task['spec'].get('case_ids', []):

@@ -6,6 +6,7 @@ import re
 import threading
 
 from . import VERSION
+from .behavior_cases import behavior_suite
 
 PROTOCOLS = {'openai': 'Chat Completions', 'anthropic': 'Messages', 'responses': 'Responses'}
 DEFAULTS = {'timeout': 300, 'repeats': 1, 'parallel': 1, 'retries': 0}
@@ -14,7 +15,7 @@ DEFAULT_PROFILE = 'zhipu'
 PROFILES = {
     'zhipu': {
         'name': '智谱（GLM）',
-        'basis': '统一三大协议通用底座（Chat Completions 34 项 / Messages 25 项 / Responses 25 项，含多模态、输入 Token 探测、四档前缀缓存命中探测与 <think> 透传）+ 智谱专属 7 项（request_id、do_sample、chunk_include_usage、thinking=disabled、clear_thinking=false/true，流式工具带 tool_stream=true）。',
+        'basis': '按协议对照默认行为、显式参数与原厂实测。智谱专属 request_id、采样控制、分块用量、历史思考清理和流式工具参数。',
         'protocol_hints': {
             'openai': '官方基址：https://open.bigmodel.cn/api/paas/v4',
             'anthropic': '官方基址：https://open.bigmodel.cn/api/anthropic/v1',
@@ -23,7 +24,7 @@ PROFILES = {
     },
     'deepseek': {
         'name': 'DeepSeek',
-        'basis': '统一三大协议通用底座（34 / 25 / 25 项）+ DeepSeek 专属 2 项（prompt_cache_hit/miss_tokens 缓存字段与 thinking.type=disabled）。',
+        'basis': '按协议对照默认行为、显式参数与原厂实测。DeepSeek 专属缓存命中与未命中字段、思考开关。',
         'protocol_hints': {
             'openai': '官方基址：https://api.deepseek.com/v1',
             'anthropic': '官方基址：https://api.deepseek.com/anthropic/v1',
@@ -31,8 +32,8 @@ PROFILES = {
         },
     },
     'kimi': {
-        'name': 'Kimi K3.1 Pro（Moonshot）',
-        'basis': '对齐 MoonshotAI/Kimi-Vendor-Verifier 的 Kimi K3.1 Pro 准入规范：统一三协议通用底座（OpenAI 深度思考已切换为 reasoning_effort=high）+ K3.1 Pro 专属 15 项（推荐采样、reasoning_effort low/max/none、stop 思考隔离、tool_choice=required 及无 tools 拒绝、128 字符工具名、messages[].tools 动态工具、复杂嵌套 Tool Schema 非流式/流式、递归 Schema 4xx 拒绝、畸形工具历史拒绝、response_format strict=false 及非法格式拒绝）。',
+        'name': 'Kimi（Moonshot）',
+        'basis': '按协议对照默认行为、显式参数与原厂实测。Kimi 专属 reasoning_effort、停止词隔离、动态工具、复杂工具 Schema 和格式参数。',
         'protocol_hints': {
             'openai': '官方基址：https://api.moonshot.cn/v1 或 https://api.moonshot.ai/v1',
             'anthropic': '官方基址：https://api.moonshot.ai/anthropic/v1',
@@ -41,7 +42,7 @@ PROFILES = {
     },
     'minimax': {
         'name': 'MiniMax',
-        'basis': '统一三大协议通用底座（34 / 25 / 25 项）+ MiniMax 专属 2 项（OpenAI reasoning_split=true 与 Anthropic output_config.effort=low）。',
+        'basis': '按协议对照默认行为、显式参数与原厂实测。MiniMax 专属 reasoning_split、output_config.effort。',
         'protocol_hints': {
             'openai': '官方基址：https://api.minimaxi.com/v1',
             'anthropic': '官方基址：https://api.minimaxi.com/anthropic/v1',
@@ -604,7 +605,8 @@ def _responses_suite(extras=(), *, doc_prefix='Response API'):
     ]
 
 
-SUITES = {
+# Recordings made with rule set 7 must be checked against the original templates.
+_V7_SUITES = {
     'zhipu': [
         *_openai_suite(
             extras=[
@@ -856,21 +858,30 @@ SUITES = {
 }
 
 
-def _summary_params(body):
+SUITES = {p: behavior_suite(p, cases, PROTOCOLS) for p, cases in _V7_SUITES.items()}
+
+
+def _summary_params(body, *, legacy=False):
     keys = [k for k in ('stream', 'max_tokens', 'max_completion_tokens', 'max_output_tokens', 'do_sample', 'temperature',
                         'stop', 'stop_sequences', 'response_format', 'text', 'stream_options',
                         'request_id', 'thinking', 'reasoning', 'reasoning_effort', 'reasoning_split',
                         'output_config', 'store', 'tools', 'tool_choice', 'tool_stream', 'parallel_tool_calls')
             if k in body]
     out = {}
+    if not legacy:
+        keys.extend(k for k in ('top_p', 'top_k', 'seed', 'previous_response_id') if k in body)
     for k in keys:
         val = body[k]
         if k == 'response_format' and isinstance(val, dict) and val.get('type') == 'json_schema':
             js = val.get('json_schema') or {}
             out[k] = {'type': 'json_schema', 'name': js.get('name'), 'strict': js.get('strict')}
+            if not legacy and 'strict' not in js:
+                out[k].pop('strict')
         elif k == 'text' and isinstance(val, dict) and (val.get('format') or {}).get('type') == 'json_schema':
             fmt = val['format']
             out[k] = {'format': {'type': 'json_schema', 'name': fmt.get('name'), 'strict': fmt.get('strict')}}
+            if not legacy and 'strict' not in fmt:
+                out[k]['format'].pop('strict')
         elif k == 'tools' and isinstance(val, list):
             out[k] = [t.get('type') or t.get('name') for t in val if isinstance(t, dict)]
         else:
@@ -878,7 +889,7 @@ def _summary_params(body):
     return out
 
 
-_CATALOG_CACHE: dict[tuple[str, str | None], list[dict]] = {}
+_CATALOG_CACHE: dict[tuple[str, str | None, bool], list[dict]] = {}
 _CATALOG_CACHE_LOCK = threading.Lock()
 
 
@@ -904,17 +915,27 @@ def _estimate_input_tokens(item):
 
 
 def catalog(profile=DEFAULT_PROFILE, protocol=None):
+    return _catalog(profile, protocol, legacy=False)
+
+
+def legacy_catalog(profile=DEFAULT_PROFILE, protocol=None):
+    """The immutable v7 templates are only for validating historical evidence."""
+    return _catalog(profile, protocol, legacy=True)
+
+
+def _catalog(profile, protocol, *, legacy):
     from .wire import request_body
 
     if profile not in PROFILES or (protocol is not None and protocol not in PROTOCOLS):
         raise ValueError('请选择支持的测试套件和接口协议')
-    cache_key = (profile, protocol)
+    cache_key = (profile, protocol, legacy)
     with _CATALOG_CACHE_LOCK:
         cached = _CATALOG_CACHE.get(cache_key)
     if cached is not None:
         return deepcopy(cached)
     rows = []
-    for template in SUITES[profile]:
+    single_requests = {}
+    for template in (_V7_SUITES if legacy else SUITES)[profile]:
         current = template['protocol']
         if protocol is not None and current != protocol:
             continue
@@ -931,11 +952,19 @@ def catalog(profile=DEFAULT_PROFILE, protocol=None):
         item['output_limit'] = {'field': field, 'sent': field in body}
         if field in body:
             item['output_limit']['value'] = body[field]
-        item['summary_params'] = _summary_params(body)
+        item['summary_params'] = _summary_params(body, legacy=legacy)
         est_tokens = _estimate_input_tokens(item)
         item['est_input_tokens'] = est_tokens
         item['high_cost'] = est_tokens >= 100_000
         item['case_signature'] = case_signature(item)
+        # Share only byte-identical one-step requests within the same protocol.
+        # Multi-step controls and repeats must execute as a unit, even if the
+        # first request happens to match an unrelated probe.
+        if not legacy and item['steps'] == 1 and not item.get('rules', {}).get('dynamic_anchors'):
+            identity = (current, json.dumps(body, ensure_ascii=False, sort_keys=True))
+            prior = single_requests.setdefault(identity, item['id'])
+            if prior != item['id']:
+                item['request_key'] = prior
         rows.append(item)
     with _CATALOG_CACHE_LOCK:
         _CATALOG_CACHE[cache_key] = deepcopy(rows)
@@ -1096,7 +1125,7 @@ def case_signature(item):
     except TypeError:
         body = request_body({'model': 'deployment-alias'}, item)
     canonical = {
-        k: item[k] for k in ('id', 'protocol', 'kind', 'steps', 'overrides', 'rules', 'extra_body', 'request_key')
+        k: item[k] for k in ('id', 'protocol', 'kind', 'steps', 'overrides', 'rules', 'extra_body')
         if k in item
     }
     raw = [item['protocol'], canonical, body]
@@ -1114,11 +1143,24 @@ def signature(spec, item):
     return _task_digest(spec, item, body)
 
 
-def _task_digest(spec, item, body):
+def _task_digest(spec, item, body, version=None):
     # Exclude dynamic display/computed metadata from item hash for stability.
-    stable_item = {k: v for k, v in item.items() if k not in ('case_signature', 'est_input_tokens', 'high_cost')}
-    raw = [VERSION, item['protocol'], spec['options']['profile'], stable_item, body]
+    stable_item = {k: v for k, v in item.items() if k not in ('case_signature', 'est_input_tokens', 'high_cost', 'request_key')}
+    raw = [VERSION if version is None else version, item['protocol'], spec['options']['profile'], stable_item, body]
     return hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def same_request_template(old, item):
+    """Allow a rule-only change. Evidence replay separately checks every concrete step."""
+    from .wire import request_body
+    if not old or any(old.get(k) != item.get(k) for k in ('id','protocol','steps')):
+        return False
+    if item['steps'] > 1 and old['kind'] != item['kind']:
+        return False
+    def canonical(template):
+        body = request_body({'model':'deployment-alias'}, template, nonce='tvv-sig')
+        return json.dumps(body, sort_keys=True, ensure_ascii=False)
+    return canonical(old) == canonical(item)
 
 
 def matches_task_signature(spec, item, recorded):
@@ -1127,14 +1169,17 @@ def matches_task_signature(spec, item, recorded):
         return False
     if recorded == signature(spec, item):
         return True
-    if VERSION != '7' or item['kind'] != 'prefix_cache_probe':
+    from .wire import request_body
+    old = next((row for row in legacy_catalog(spec['options']['profile'], item['protocol'])
+                if row['id'] == item['id']), None)
+    if not same_request_template(old, item):
         return False
-
     # Earlier v7 used the fixed "canonical" nonce in the signature template.
     # The real nonce and every request step are checked separately during rebuild.
-    from .wire import request_body
-    body = request_body({'model': 'deployment-alias'}, item, nonce='canonical')
-    return recorded == _task_digest(spec, item, body)
+    nonces = ('tvv-sig', 'canonical') if item['kind'] == 'prefix_cache_probe' else ('tvv-sig',)
+    return any(recorded == _task_digest(
+        spec, old, request_body({'model': 'deployment-alias'}, old, nonce=nonce), version='7'
+    ) for nonce in nonces)
 
 
 def plan(spec):

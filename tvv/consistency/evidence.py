@@ -3,6 +3,7 @@ import base64
 import gzip
 from html import escape
 import json
+import math
 from pathlib import Path
 import re
 
@@ -202,7 +203,56 @@ def _fields(exchanges, kind):
     ) + '</div>'
 
 
-def _card(ev, role):
+def _event_times(ev, name):
+    timing = ev.get('stream_timing')
+    values = timing.get(name) if isinstance(timing, dict) else None
+    if (not isinstance(values, list)
+            or not all(type(v) in (int, float) and 0 <= v <= 86400000 and math.isfinite(v) for v in values)
+            or any(a > b for a, b in zip(values, values[1:]))):
+        return []
+    return values
+
+
+def _timeline(ev, scale):
+    """Count content frames by arrival time on a shared clock, including initial silence."""
+    if not ev.get('stream'):
+        return ''
+    events = _event_times(ev, 'event_ms')
+    content = _event_times(ev, 'content_ms')
+    if not events and not content:
+        return '<span class="wire-facts">未留存流式到达时间</span>'
+    if not content:
+        return f'<span class="wire-facts">{len(events)} 个 SSE 事件，未记录正文分片</span>'
+    scale = max(1, scale, content[-1])
+    bins = [0] * 24
+    for ms in content:
+        bins[min(len(bins)-1, int(ms / scale * len(bins)))] += 1
+    high = max(bins)
+    bars = ''.join(f'<i style="height:{max(8, round(100 * count / high)) if count else 0}%"></i>' for count in bins)
+    summary = (f'正文 {len(content)} 片 · 首片 {content[0]:.1f} ms · 末片 {content[-1]:.1f} ms · '
+               f'持续 {content[-1]-content[0]:.1f} ms')
+    return (f'<span class="wire-facts">{summary}</span><span class="wire-chart" role="img" '
+            f'aria-label="从请求发出至 {scale:.1f} 毫秒的正文分片分布，{summary}">{bars}</span>'
+            f'<span class="wire-axis"><span>0 ms</span><span>正文分片到达分布</span><span>{scale:.1f} ms</span></span>')
+
+
+def _timing_detail(ev, role):
+    if not ev.get('stream'):
+        return ''
+    parts = []
+    for key, label in [('event_ms', '全部 SSE 事件'), ('content_ms', '正文分片')]:
+        times = _event_times(ev, key)
+        if times:
+            gaps = [round(t - prev, 3) for prev, t in zip(times, times[1:])]
+            parts.append(_code(label + ' · 自请求开始的时间与相邻间隔（ms）',
+                               dump({'到达时间': times, '间隔': gaps})))
+    if not parts:
+        return ''
+    return (f'<details class="wire-raw wire-times"><summary>{role} · 查看流式到达时间</summary>'
+            + ''.join(parts) + '</details>')
+
+
+def _card(ev, role, scale):
     status = ev.get('status')
     timing = f" · {ev['elapsed_ms']} ms" if ev.get('elapsed_ms') is not None else ''
     http = f'HTTP {status}' if status is not None else '未收到响应' if ev else MISSING
@@ -220,6 +270,8 @@ def _card(ev, role):
     if ev.get('stream') and 'terminal' in obs:
         terminal = '[DONE]' if 'data: [DONE]' in (ev.get('raw') or '') else '结束标记'
         facts.append('已收到 ' + terminal if obs['terminal'] else '缺少结束标记')
+    if obs.get('stream_issues'):
+        facts.append(short(obs['stream_issues']))
     usage = obs.get('usage')
     if isinstance(usage, dict):
         for name, key, alt in [('输入', 'input_tokens', 'prompt_tokens'), ('输出', 'output_tokens', 'completion_tokens')]:
@@ -230,7 +282,8 @@ def _card(ev, role):
     headline = role.split()[0] + '响应摘要' + (' · ' + role[-1] if ' ' in role else '')
     return (f'<span class="wire-card"><span class="wire-head"><strong>{headline}</strong>'
             f'<span>{escape(http+timing)}</span></span><span class="wire-label">{escape(label)}</span>'
-            f'<b>{escape(value)}</b><span class="wire-facts">{escape(" · ".join(facts))}</span></span>')
+            f'<b>{escape(value)}</b><span class="wire-facts">{escape(" · ".join(facts))}</span>'
+            f'{_timeline(ev, scale)}</span>')
 
 
 def render_steps(a, b, paired, *, status='', findings=(), show_differences=True):
@@ -244,9 +297,10 @@ def render_steps(a, b, paired, *, status='', findings=(), show_differences=True)
                 step_ids = [k.split('.')[0] for k in finding['ids'] if re.match(r'step\d+\.', k)]
                 if f'step{step}' in step_ids or (not step_ids and step == 1):
                     relevant.append(finding)
-        issue = ' wire-issue' if relevant or (not findings and status in ('different', 'fail') and occurrence == '主记录') else ''
+        issue = ' wire-issue' if relevant or (not findings and status in ('different', 'failed', 'partial') and occurrence == '主记录') else ''
         parts.append(f'<details class="wire-step{issue}"><summary><span class="wire-open">{title} · 查看原始请求与响应</span>')
-        parts.append('<span class="wire-pair">' + ''.join(_card(ev, role) for ev, role in zip(exchanges, labels)) + '</span>')
+        scale = max((ms for ev in exchanges for ms in _event_times(ev, 'content_ms')), default=0)
+        parts.append('<span class="wire-pair">' + ''.join(_card(ev, role, scale) for ev, role in zip(exchanges, labels)) + '</span>')
         for f in relevant if show_differences else ():
             parts.append('<span class="wire-diff">' + escape(short(f['label'], 80)) + '　' +
                          '　'.join(role + ' ' + escape(short(f[key])) for role, key in zip(labels, ('a', 'b'))) + '</span>')
@@ -255,6 +309,7 @@ def render_steps(a, b, paired, *, status='', findings=(), show_differences=True)
             parts.append(_fields(exchanges, kind))
         for role, ev in zip(labels, exchanges):
             if ev:
+                parts.append(_timing_detail(ev, role))
                 label = role + ' · ' + raw_label(ev)
                 parts.append(f'<details class="wire-raw"><summary>{escape(label)}</summary>'
                              + _code(role + '响应体', raw_body(ev), kind='response') + '</details>')

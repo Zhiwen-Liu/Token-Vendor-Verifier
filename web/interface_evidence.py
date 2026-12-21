@@ -26,6 +26,8 @@ def _identity(case, a, paired):
         '用例': (case.get('name') or case['id']).split('] ', 1)[-1],
         '结果': report.LABELS.get(status, status),
         '差异等级': report.SEVERITY_SHORT.get(comparison.get('severity'), ''),
+        '默认行为': '是' if (comparison if paired else a).get('is_default') else '',
+        '观察记录数': str(len(report.observation_rows(case, a, paired))),
     }
     return status, {k: safe_text(v) for k, v in fields.items()}
 
@@ -41,16 +43,19 @@ def html_fragment(folder: Path, task: dict) -> str:
     for number, (case, a, b) in enumerate(rows, 1):
         status, fields = _identity(case, a, paired)
         explanation, findings = report.case_explanation(case, a, b, paired)
-        meta = ' · '.join(filter(None, [fields['协议'], fields['结果'], fields['差异等级'], case['id']]))
+        meta = ' · '.join(filter(None, [fields['协议'], fields['差异等级'] or fields['结果'],
+                                       '默认行为' if fields['默认行为'] else '', case['id']]))
         parts.append(f'<article class="wire-case" id="case-{number:03}" tabindex="-1" '
-                     f'data-wire-case="{esc(case["id"])}" data-status="{esc(status)}">'
+                     f'data-wire-case="{esc(case["id"])}" data-status="{esc(status)}" {report.filter_attrs(case, a, paired)}>'
                      f'<h4>{number:02}　{esc(fields["用例"])}</h4>'
                      f'<p class="wire-meta">{esc(meta)}</p>{next(nav)}')
         if case.get('purpose'):
             parts.append(f'<p class="wire-meta">{esc(case["purpose"])}</p>')
-        if status in ('inconclusive', 'unknown', 'not_run') or findings:
+        if status in ('inconclusive', 'failed', 'partial', 'not_run') or findings:
             parts.append(f'<p class="wire-reason">{esc(explanation)}</p>')
-        parts.append(evidence.render_steps(a, b, paired, status=status, findings=findings))
+        parts.append(report.behavior_table(case, a, paired, b))
+        parts.append(evidence.render_steps(a, b, paired, status=status, findings=findings,
+                                           show_differences=not (case.get('comparison') or {}).get('behaviors')))
         if a.get('checks') or b.get('checks'):
             parts.append('<details class="wire-checks"><summary>查看全部检查项与字段明细</summary>')
             parts.append(report.checks_table(a, b, case.get('comparison') or {}, paired) + '</details>')
@@ -70,6 +75,12 @@ def _record_key(fields, step, attempt, role, target, side, ev):
     }
 
 
+def _actual_fields(side):
+    # Internal diagnostics can be 'fail' even for a complete reference recording.
+    checks = side.get('checks') or []
+    return dump([{k: c.get(k) for k in ('id', 'name', 'actual')} for c in checks]) if checks else MISSING
+
+
 def excel_sheets(folder: Path, task: dict) -> dict[str, list[dict]]:
     """One row per case and one per attempt/side in each detail sheet. The workbook splits long cells."""
     summary, targets, rows = _load(folder, task)
@@ -82,7 +93,10 @@ def excel_sheets(folder: Path, task: dict) -> dict[str, list[dict]]:
         cases.append({
             **fields, '测试内容': safe_text(case.get('purpose') or MISSING),
             '说明': safe_text(explanation), '差异明细': dump(comparison.get('differences', [])),
-            **{role + '检查项': dump(side['checks']) if side.get('checks') else MISSING
+            '行为对比': dump(comparison.get('behaviors', [])),
+            '验证依据缺口': dump(comparison.get('evidence_gaps', [])),
+            '观察记录': dump(report.observation_rows(case, a, paired)),
+            **{role + '检查项': _actual_fields(side)
                for role, side in zip(evidence.roles(paired), (a, b))},
         })
         for step, attempt, exchanges in evidence.records(a, b, paired):
@@ -99,6 +113,8 @@ def excel_sheets(folder: Path, task: dict) -> dict[str, list[dict]]:
                 responses.append({
                     **common, 'HTTP 状态码': ev.get('status') or MISSING,
                     '耗时（ms）': ev.get('elapsed_ms', MISSING),
+                    '流式事件时序（ms）': dump(ev['stream_timing']) if ev.get('stream_timing') else MISSING,
+                    '流式异常': dump(obs.get('stream_issues') or []),
                     '响应摘要': f'{focus} · {value}' if ev else MISSING,
                     '工具名称': ' / '.join(safe_text(c.get('name') or MISSING) for c in obs.get('calls') or []),
                     '结束原因': safe_text(obs.get('finish') or MISSING),

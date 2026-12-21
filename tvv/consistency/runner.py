@@ -18,16 +18,18 @@ from . import wire
 
 def save(path, value, key=''):
     raw_keys = [key] if isinstance(key, str) else list(key)
-    keys = sorted({s for s in raw_keys if isinstance(s, str) and s}, key=len, reverse=True)
+    keys = sorted({variant for s in raw_keys if isinstance(s, str) and s
+                   for variant in (s, json.dumps(s)[1:-1])}, key=len, reverse=True)
     def clean(item):
         if isinstance(item, str):
             for secret in keys:
-                item = item.replace(secret, '[REDACTED]').replace(json.dumps(secret)[1:-1], '[REDACTED]')
+                item = item.replace(secret, '[REDACTED]')
             return item
         if isinstance(item, list): return [clean(v) for v in item]
         if isinstance(item, dict): return {k: clean(v) for k, v in item.items()}
         return item
-    raw = json.dumps(clean(value), ensure_ascii=False, indent=2, allow_nan=False)
+    style = {'separators': (',', ':')} if path.name == 'summary.json' else {'indent': 2}
+    raw = json.dumps(clean(value) if keys else value, ensure_ascii=False, allow_nan=False, **style)
     temp = path.with_suffix(path.suffix + '.tmp')
     temp.write_text(raw, encoding='utf-8')
     temp.replace(path)
@@ -44,18 +46,20 @@ async def execute(spec, url, key, output, reference=None, transport=None, anthro
     references = {c['id']: c for c in (reference or {}).get('cases', [])}
     cache = {}
     resolved_anthropic = {'url': (anthropic_url or '').strip() or None}
-    def persist():
-        report['counts'] = dict(Counter(c.get('comparison', {}).get('status', c['verdict']) for c in report['cases']))
-        if spec['options']['operation'] == 'compare':
-            report['severity_counts'] = {lvl: sum(1 for c in report['cases'] if c.get('comparison', {}).get('severity') == lvl) for lvl in ('A', 'B', 'C')}
-        save(output / 'summary.json', report, save_keys)
+    def progress():
         save(output / 'progress.json', dict(completed=len(report['cases']), total=len(selected['cases']),
              requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), save_keys)
+    def persist():
+        report['counts'] = dict(Counter(c.get('comparison', {}).get('status', c['capture_status']) for c in report['cases']))
+        if spec['options']['operation'] == 'compare':
+            report['severity_counts'] = {lvl: sum(1 for c in report['cases'] if c.get('comparison', {}).get('severity') == lvl) for lvl in ('A', 'B')}
+        save(output / 'summary.json', report, save_keys)
+        progress()
     persist()
     try:
         for item in selected['cases']:
             protocol = item['protocol']
-            report['current'] = item['name']; persist()
+            report['current'] = item['name']
             row = dict(id=item['id'], name=item['name'], purpose=item['purpose'], group=item['group'], protocol=protocol,
                        signature=signature(spec, item), case_signature=case_signature(item),
                        evidence=[], verdict='unknown', reference_usable=False)
@@ -63,10 +67,16 @@ async def execute(spec, url, key, output, reference=None, transport=None, anthro
             cached = cache.get(cache_key)
             if cached:
                 row['evidence'] = cached['evidence']; row['reused_from'] = cached['id']
-            body = wire.request_body(spec, item, nonce=uuid.uuid4().hex[:12])
+            # Reuse the same input for live comparison and retests. Cache probes
+            # alone require a separate cold prefix to avoid warming the other side.
+            frozen = (references.get(item['id']) or {}).get('evidence')
+            nonce = None
+            if frozen and item['kind'] != 'prefix_cache_probe':
+                nonce = wire.request_nonce(item, frozen[0]['request'])
+            body = wire.request_body(spec, item, nonce=nonce or uuid.uuid4().hex[:12])
             for step in range(0 if cached else item['steps']):
                 report['requests_sent'] += 1
-                persist()
+                progress()
                 req_url = (resolved_anthropic['url'] or url) if protocol == 'anthropic' else url
                 ev = await capture(req_url, key, protocol, body, int(spec['options']['timeout']), transport)
                 if protocol == 'anthropic' and resolved_anthropic['url'] is None and ev.get('status') not in (None, 404) and ev.get('url'):
@@ -81,19 +91,23 @@ async def execute(spec, url, key, output, reference=None, transport=None, anthro
                         body = continuation(protocol, body, ev['observed'], kind=item['kind'])
                     except (ValueError, TypeError, KeyError, AttributeError):
                         break
-            cache.setdefault(cache_key,dict(id=item['id'],evidence=row['evidence']))
             row.update(evaluate(protocol, item, row['evidence']))
-            row['captured_at'] = datetime.now(timezone.utc).isoformat()
+            row['captured_at'] = cached['captured_at'] if cached else datetime.now(timezone.utc).isoformat()
+            cache.setdefault(cache_key, dict(id=item['id'], evidence=row['evidence'], captured_at=row['captured_at']))
             if spec['options']['operation'] == 'compare':
                 row['comparison'] = compare(row, references.get(item['id']))
             save(output / (item['id']+'.json'), row, save_keys)
             # Evidence remains in per-case files; the summary is compact.
             report['cases'].append({k: v for k, v in row.items() if k != 'evidence'})
             persist()
-            print(f"接口用例 {len(report['cases'])}/{len(selected['cases'])}：{item['name']} · {row['verdict']}", flush=True)
+            state = row.get('comparison', {}).get('status', row['capture_status'])
+            print(f"接口用例 {len(report['cases'])}/{len(selected['cases'])}：{item['name']} · {state}", flush=True)
         report['status'] = 'completed'
     except (KeyboardInterrupt, asyncio.CancelledError):
         report['status'] = 'interrupted'
+        raise
+    except Exception:
+        report['status'] = 'failed'
         raise
     finally:
         report.pop('current', None)
@@ -125,24 +139,28 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
                           'b': (target_b.get('anthropic_url') or '').strip() or None}
     def compact(row):
         return {**row, **{side: {k: v for k, v in row[side].items() if k != 'evidence'} for side in ('platform_a', 'platform_b')}}
-    def persist():
-        report['counts'] = dict(Counter(c['comparison']['status'] for c in report['cases']))
-        report['severity_counts'] = {lvl: sum(1 for c in report['cases'] if c.get('comparison', {}).get('severity') == lvl) for lvl in ('A', 'B', 'C')}
-        save(output/'summary.json', {**report, 'cases': [compact(c) for c in report['cases']]}, save_keys)
+    def progress():
         save(output/'progress.json', dict(completed=sum(c.get('finished', False) for c in report['cases']), total=len(selected['cases']),
              requests_sent=report['requests_sent'], planned_requests=report['planned_requests'], stage=report.get('current', '整理报告')), save_keys)
-    async def side_run(item, side, side_spec, target, key, transport, row):
+    def persist():
+        report['counts'] = dict(Counter(c['comparison']['status'] for c in report['cases']))
+        report['severity_counts'] = {lvl: sum(1 for c in report['cases'] if c.get('comparison', {}).get('severity') == lvl) for lvl in ('A', 'B')}
+        save(output/'summary.json', {**report, 'cases': [compact(c) for c in report['cases']]}, save_keys)
+        progress()
+    async def side_run(item, side, side_spec, target, key, transport, row, nonce):
         cache_key = item.get('request_key', item['id'])
         cached = cache[side].get(cache_key)
         if cached:
             row['evidence'] = cached['evidence']; row['reused_from'] = cached['id']
+            row['captured_at'] = cached['captured_at']
             row.update(evaluate(item['protocol'],item,row['evidence']))
             save(output/(item['id']+'.'+side+'.json'),row,save_keys)
             return
-        body = wire.request_body(side_spec, item, nonce=uuid.uuid4().hex[:12])
+        body = wire.request_body(side_spec, item, nonce=nonce)
         try:
             for step in range(item['steps']):
-                report['requests_sent'] += 1; persist()
+                report['requests_sent'] += 1
+                progress()
                 req_url = (resolved_anthropic[side] or target['url']) if item['protocol'] == 'anthropic' else target['url']
                 ev = await capture(req_url, key, item['protocol'], body, int(spec['options']['timeout']), transport)
                 if item['protocol'] == 'anthropic' and resolved_anthropic[side] is None and ev.get('status') not in (None, 404) and ev.get('url'):
@@ -155,9 +173,9 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
                     try: body = continuation(item['protocol'], body, ev['observed'], kind=item['kind'])
                     except (ValueError, TypeError, KeyError, AttributeError) as exc:
                         row['continuation_note']=str(exc); break
-            cache[side][cache_key]=dict(id=item['id'],evidence=row['evidence'])
             row.update(evaluate(item['protocol'], item, row['evidence']))
             row['captured_at'] = datetime.now(timezone.utc).isoformat()
+            cache[side][cache_key] = dict(id=item['id'], evidence=row['evidence'], captured_at=row['captured_at'])
         finally:
             save(output/(item['id']+'.'+side+'.json'), row, save_keys)
     persist()
@@ -173,10 +191,12 @@ async def execute_pair(spec, target_a, target_b, keys, output, transports=(None,
                    'comparison': dict(status='inconclusive', reason='正在采集两侧证据', differences=[])}
             for field in ('source_id','source_row','source_profile','source_title','notes','category','doc_ref'):
                 if field in item: row[field]=item[field]
-            report['cases'].append(row); persist()
+            report['cases'].append(row)
+            nonce_a = uuid.uuid4().hex[:12]
+            nonce_b = uuid.uuid4().hex[:12] if item['kind'] == 'prefix_cache_probe' else nonce_a
             async with asyncio.TaskGroup() as group:
-                group.create_task(side_run(item, 'a', spec, target_a, keys[0], transports[0], row['platform_a']))
-                group.create_task(side_run(item, 'b', second, target_b, keys[1], transports[1], row['platform_b']))
+                group.create_task(side_run(item, 'a', spec, target_a, keys[0], transports[0], row['platform_a'], nonce_a))
+                group.create_task(side_run(item, 'b', second, target_b, keys[1], transports[1], row['platform_b'], nonce_b))
             row['comparison'] = compare(row['platform_b'], row['platform_a'])
             row['finished'] = True
             save(output/(item['id']+'.json'), row, save_keys); persist()
