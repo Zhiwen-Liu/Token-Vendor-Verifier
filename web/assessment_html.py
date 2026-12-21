@@ -4,6 +4,8 @@ from __future__ import annotations
 from html import escape
 from pathlib import Path
 
+from tvv.consistency import evidence
+
 from .assessment_exports import TITLES
 from .task_report import _fmt_time
 
@@ -210,18 +212,7 @@ def render(sections, target, sample_rows):
             yield _table(rows[0], [[_e(v) for v in row.values()] for row in rows])
             yield '</details>'
         yield '</section>'
-    yield """</main><script>
-    let folded = [];
-    document.getElementById('qr-print').addEventListener('click', async () => {
-      await window.tvvWireReady;
-      window.print();
-    });
-    window.addEventListener('beforeprint', () => {
-      folded = [...document.querySelectorAll('details:not([open])')];
-      for (const node of folded) node.open = true;
-    });
-    window.addEventListener('afterprint', () => {
-      for (const node of folded) node.open = false;
-      folded = [];
-    });
+    yield '</main>' + evidence.print_assets()
+    yield """<script>
+    document.getElementById('qr-print').addEventListener('click', window.tvvPrintReport);
     </script></body></html>"""

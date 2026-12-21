@@ -52,63 +52,81 @@
   }
   window.tvvWireReady = Promise.all(ready);
 
-  // The task page has extra search, severity and capability controls. The
-  // exported assessment has the same overview without the advanced toolbar.
   function overview(root) {
-    const rows = [...root.querySelectorAll('[data-wire-case]')];
+    const directory = root.querySelector('.wire-directory');
+    if (!directory) return;
     const counts = root.querySelectorAll('[data-wire-filter]');
-    const issueIndex = root.querySelector('.wire-index');
-    const status = root.querySelector('#status');
     const search = root.querySelector('#search');
+    const status = root.querySelector('#status');
     const group = root.querySelector('#group');
+    const picker = directory.querySelector('.wire-mobile-case');
+    const previous = directory.querySelector('[data-wire-move=prev]');
+    const next = directory.querySelector('[data-wire-move=next]');
+    const list = directory.querySelector('.wire-entries');
+    const entries = [...list.querySelectorAll('[data-wire-jump]')].map(link => {
+      const row = document.getElementById(link.hash.slice(1));
+      const label = link.querySelector('.wire-idx').textContent + ' ' + row.dataset.wireTitle;
+      const option = new Option(label + ' · ' + link.querySelector('b').textContent, row.id);
+      return {link, row, option};
+    });
+    let visible = [], active;
 
-    let selected = '';
-    function filter() {
-      if (status) selected = status.value;
-      const query = search?.value.trim().toLowerCase();
+    function display(entry) {
+      if (active !== entry) active?.row.classList.remove('wire-located');
+      active = entry;
+      for (const item of entries) {
+        item.row.toggleAttribute('data-wire-inactive', item !== active);
+        item.link.setAttribute('aria-current', String(item === active));
+      }
+      const pos = visible.indexOf(active);
+      previous.disabled = pos <= 0;
+      next.disabled = pos < 0 || pos === visible.length - 1;
+      picker.disabled = !active;
+      if (!active) return;
+      picker.value = active.row.id;
+      // Keep only the directory scrolled to the selected item, not the whole page.
+      const rect = active.link.getBoundingClientRect();
+      const box = list.getBoundingClientRect();
+      if (rect.top < box.top) list.scrollTop += rect.top - box.top;
+      else if (rect.bottom > box.bottom) list.scrollTop += rect.bottom - box.bottom;
+    }
 
-      const visible = new Set();
-      for (const row of rows) {
+    function filter(reset = false) {
+      const query = search.value.trim().toLowerCase();
+      const selected = status.value;
+      visible = entries.filter(({row, link}) => {
         const data = row.dataset;
         const match = !selected || data.status === selected ||
           (data.status === 'different' && (selected === data.severity || (selected === 'default' && data.default === '1'))) ||
           (selected === 'observation' && Number(data.observations) > 0);
-        const matches = match && (!query || data.search.includes(query)) && (!group?.value || data.group === group.value);
-        if (matches) visible.add(row.id);
-        // Embedded assessments filter on screen only, preserving all rows on print.
-        if (status) row.hidden = !matches;
-        else row.toggleAttribute('data-wire-filtered', !matches);
-      }
-      if (status) {
-        root.querySelector('#visible-count').textContent = visible.size + ' / ' + rows.length + ' 个用例';
-        root.querySelector('#empty').hidden = !!visible.size;
-      }
+        const show = match && (!query || data.search.includes(query)) && (!group.value || data.group === group.value);
+        link.hidden = !show;
+        return show;
+      });
+      picker.replaceChildren(...visible.map(item => item.option));
+      root.querySelector('#visible-count').textContent = visible.length + ' / ' + entries.length + ' 个用例';
+      root.querySelector('#empty').hidden = !!visible.length;
       counts.forEach(link => link.setAttribute('aria-current',
-        String(link.dataset.wireFilter === selected && !query && !group?.value)));
-      if (issueIndex) {
-        let any = false;
-        for (const link of issueIndex.querySelectorAll('[data-wire-jump]')) {
-          const show = visible.has(link.hash.slice(1));
-          link.toggleAttribute('data-wire-filtered', !show);
-          any ||= show;
-        }
-        issueIndex.toggleAttribute('data-wire-filtered', !any);
-      }
+        String(link.dataset.wireFilter === selected && !query && !group.value)));
+      display(!reset && visible.includes(active) ? active : visible[0]);
     }
+
     function select(key) {
-      for (const control of [search, group]) if (control) control.value = '';
-      if (status) status.value = key;
-      selected = key;
-      filter();
+      search.value = group.value = '';
+      status.value = key;
+      filter(true);
     }
-    function jump(target) {
+    function jump(target, fromMenu = false) {
       if (!target || !root.contains(target)) return;
-      if (target.hidden || target.hasAttribute('data-wire-filtered')) select('');
-      root.querySelector('.wire-located')?.classList.remove('wire-located');
-      if (target.hasAttribute('data-wire-case')) target.classList.add('wire-located');
+      const entry = entries.find(item => item.row === target);
+      if (entry) {
+        if (!visible.includes(entry)) select('');
+        display(entry);
+        target.classList.add('wire-located');
+      }
       target.focus({preventScroll:true});
+      if (fromMenu && target.getBoundingClientRect().top >= 0) return;
       target.scrollIntoView({block:'start'});
-      // A sandboxed auto-height iframe can only scroll its own viewport.
       if (window.parent !== window) window.parent.postMessage({
         type:'tvv-report-jump', top:target.getBoundingClientRect().top
       }, '*');
@@ -117,23 +135,26 @@
       const link = e.target.closest('[data-wire-filter],[data-wire-jump],a.blocker-case');
       if (!link) return;
       e.preventDefault();
-      if (link.hasAttribute('data-wire-filter')) {
-        select(link.dataset.wireFilter);
-        if (issueIndex) issueIndex.scrollTop = 0;
-      } else jump(document.getElementById(link.hash.slice(1)));
+      if (link.hasAttribute('data-wire-filter')) select(link.dataset.wireFilter);
+      else jump(document.getElementById(link.hash.slice(1)), directory.contains(link));
     });
-    for (const control of [search, status, group]) control?.addEventListener('input', filter);
-    root.wireFilter = filter;
+    for (const control of [search, status, group]) control.addEventListener('input', () => filter());
+    picker.addEventListener('change', () => display(visible[picker.selectedIndex]));
+    previous.addEventListener('click', () => display(visible[visible.indexOf(active) - 1]));
+    next.addEventListener('click', () => display(visible[visible.indexOf(active) + 1]));
+    root.classList.add('wire-interactive');
     filter();
     function locateCase() {
       const id = new URLSearchParams(location.hash.slice(1)).get('case');
-      if (id) jump(rows.find(row => row.dataset.wireCase === id));
+      if (id) jump(entries.find(item => item.row.dataset.wireCase === id)?.row);
+      else if (/^#case-\d+$/.test(location.hash)) jump(document.getElementById(location.hash.slice(1)));
     }
     window.addEventListener('hashchange', locateCase);
-    // Wait for long bodies and for the task frame's initial height update.
     window.tvvWireReady.then(() => requestAnimationFrame(() => requestAnimationFrame(locateCase)));
   }
   for (const root of document.querySelectorAll('[data-wire-report]')) {
-    if (!root.wireFilter) overview(root);
+    if (root.wireBound) continue;
+    root.wireBound = true;
+    overview(root);
   }
 })();

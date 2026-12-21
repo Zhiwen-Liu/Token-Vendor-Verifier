@@ -82,9 +82,9 @@ def _observed_value(data):
     return data
 
 
-def _caption(row):
+def _caption(row, *, show_step=True):
     step = row.get('id', '').split('.')[0]
-    prefix = '第 ' + step[4:] + ' 步 · ' if step.startswith('step') and step[4:].isdigit() else ''
+    prefix = '第 ' + step[4:] + ' 步 · ' if show_step and step.startswith('step') and step[4:].isdigit() else ''
     return prefix + (row.get('name') or row.get('id', ''))
 
 
@@ -168,6 +168,9 @@ def behavior_table(case, a, paired, b=None):
     """The standalone report and model export use the exact same saved observations."""
     comparison = case.get('comparison') or {}
     behaviors = list(_key_behaviors((comparison.get('behaviors') or []) if paired else _capture_fields(a)))
+    multi_step = (any(len((side or {}).get('evidence') or []) > 1 for side in (a, b))
+                  or any(row.get('id', '').startswith('step') and not row['id'].startswith('step1.')
+                         for row in behaviors))
     parts = []
     if behaviors:
         title = '行为对比' if paired else '采集到的行为'
@@ -176,7 +179,7 @@ def behavior_table(case, a, paired, b=None):
         parts.extend('<th>' + h + '</th>' for h in headings)
         parts.append('</tr></thead><tbody>')
         for row in behaviors:
-            name = esc(_caption(row))
+            name = esc(_caption(row, show_step=multi_step))
             if row.get('diagnosis'):
                 name += '<small>' + esc(row['diagnosis']) + '</small>'
             parts.append(f'<tr><th scope="row">{name}</th>')
@@ -208,7 +211,7 @@ def behavior_table(case, a, paired, b=None):
             parts.append('<p class="wire-reason">缺少验证依据 · ' + '、'.join(gaps) + '</p>')
     observations = observation_rows(case, a, paired)
     if observations:
-        parts.append(f'<section class="wire-notes"><h4>观察记录 · {len(observations)} 条</h4><ul>')
+        parts.append(f'<details class="wire-notes"><summary>观察记录 · {len(observations)} 条</summary><ul>')
         for note in observations:
             parts.append('<li><strong>' + esc(_caption(note)) + '</strong>')
             if note.get('diagnosis'):
@@ -219,7 +222,7 @@ def behavior_table(case, a, paired, b=None):
             if values:
                 parts.append('<div>' + '　·　'.join(values) + '</div>')
             parts.append('</li>')
-        parts.append('</ul></section>')
+        parts.append('</ul></details>')
     return ''.join(parts)
 
 
@@ -652,6 +655,110 @@ def _issue_text(case, a, status):
     return short(comparison.get('reason') or a.get('reason') or '', 80)
 
 
+def _case_priority(status, level):
+    if status in ('different', 'failed'):
+        return SEVERITY_RANK.get(level, 3)
+    if status in ('inconclusive', 'partial'):
+        return 4
+    return 5 if status == 'not_run' else 6
+
+
+def conclusion_text(case, explanation):
+    """Name the affected fields alongside the saved counts. Never re-grade the report."""
+    comparison = case.get('comparison') or {}
+    if comparison.get('status') != 'different' or not comparison.get('behaviors'):
+        return explanation
+    changed = sorted((r for r in comparison['behaviors'] if r.get('status') == 'different'),
+                     key=lambda r: SEVERITY_RANK.get(r.get('severity'), 3))
+    names = list(dict.fromkeys(row['name'] for row in changed if row.get('name')))
+    if not names:
+        return explanation
+    focus = '、'.join(names[:3]) + (f' 等 {len(names)} 个检查项' if len(names) > 3 else '')
+    return focus + ' · ' + explanation
+
+
+def case_browser(rows, paired):
+    """Screen navigation only. Keep the actual articles in their original order."""
+    items = []
+    for number, (case, a, _) in enumerate(rows, 1):
+        status = case_status(case, a, paired)
+        level = (case.get('comparison') or {}).get('severity') if status == 'different' else None
+        name = (case.get('name') or case['id']).split('] ', 1)[-1]
+        proto = case.get('protocol') or case['id'].split('__')[0]
+        result = SEVERITY_LABELS.get(level) or LABELS[status]
+        items.append((_case_priority(status, level), number, name, PROTOCOLS.get(proto, proto),
+                      level or status, result))
+    items.sort()
+    parts = ['<section class="wire-toolbar wire-screen">'
+             '<input id="search" type="search" placeholder="搜索编号、用例、行为或差异" aria-label="搜索用例">'
+             '<select id="status" aria-label="按结果筛选"><option value="">全部结果</option>']
+    choices = ['consistent', 'different', 'A', 'B', 'inconclusive', 'default'] if paired else ['complete', 'partial', 'failed']
+    choices.extend(key for key in ('C', 'not_run') if any(row[4] == key for row in items))
+    choices.append('observation')
+    labels = {**LABELS, **SEVERITY_LABELS, 'default':'默认行为差异', 'observation':'含观察记录'}
+    for option in choices:
+        parts.append(f'<option value="{option}">{labels[option]}</option>')
+    parts.append('</select><select id="group" aria-label="按能力筛选"><option value="">全部能力</option>'
+                 '<option value="common">基础能力</option><option value="special">厂商专属</option>'
+                 '<option value="advanced">进阶能力</option></select><span id="visible-count" aria-live="polite"></span>'
+                 '</section><div class="wire-layout"><nav class="wire-directory wire-screen" aria-label="用例目录">'
+                 '<div class="wire-directory-head"><strong>用例目录</strong>'
+                 '<button type="button" data-wire-move="prev">上一项</button>'
+                 '<button type="button" data-wire-move="next">下一项</button></div>'
+                 '<select class="wire-mobile-case" aria-label="选择用例"></select><div class="wire-entries">')
+    for _, number, name, protocol, kind, result in items:
+        parts.append(f'<a data-wire-jump href="#case-{number:03}" data-wire-kind="{esc(kind)}">'
+                     f'<span class="wire-idx">#{number:02}</span><strong>{esc(name)}</strong>'
+                     f'<span class="wire-entry-meta">{esc(protocol)}<b>{esc(result)}</b></span></a>')
+    parts.append('</div></nav><section class="case-list">')
+    return ''.join(parts)
+
+
+CASE_BROWSER_END = '</section></div><p id="empty" hidden class="empty">没有匹配的用例。</p>'
+
+
+def case_attrs(number, case, a, paired, explanation, findings):
+    status = case_status(case, a, paired)
+    name = (case.get('name') or case['id']).split('] ', 1)[-1]
+    comparison = case.get('comparison') or {}
+    proto = case.get('protocol') or case['id'].split('__')[0]
+    group = case.get('group') or 'common'
+    behaviors = (comparison.get('behaviors') if paired else a.get('checks')) or []
+    keywords = ' '.join([
+        f'#{number:02}', case['id'], name, _purpose(case), PROTOCOLS.get(proto, proto),
+        {'special':'厂商专属', 'advanced':'进阶能力'}.get(group, '基础能力'),
+        '默认行为' if (comparison if paired else a).get('is_default') else '',
+        LABELS[status], SEVERITY_LABELS.get(comparison.get('severity'), ''), explanation,
+        *(_caption(n) for n in observation_rows(case, a, paired)), *(_caption(n) for n in behaviors),
+        *(str(n['diagnosis']) for n in behaviors if n.get('diagnosis')),
+        _issue_text(case, a, status) if status == 'different' else '',
+        *(f['label']+' '+f['a']+' '+f['b'] for f in findings)
+    ]).lower()
+    return (f'data-wire-case="{esc(case["id"])}" data-wire-title="{esc(name)}" '
+            f'data-status="{esc(status)}" {filter_attrs(case, a, paired)} '
+            f'data-group="{esc(group)}" data-search="{esc(keywords)}"')
+
+
+def _purpose(case):
+    return case.get('purpose') or SCENARIOS.get(case['id'].split('__')[-1], '按当次用例要求检查响应。')
+
+
+def case_purpose(c, a, b):
+    parts = ['<details class="test-purpose"><summary>测了什么</summary><p>' + esc(_purpose(c)) + '</p>']
+    if c.get('doc_ref'):
+        parts.append('<p class="scope">'+esc((c.get('category','')+' · ' if c.get('category') else '')+'官方依据：'+c['doc_ref'])+'</p>')
+    elif c.get('source_row'):
+        source='DeepSeek 报告' if c.get('source_profile')=='deepseek_flash' else 'GLM 报告'
+        parts.append('<p class="scope">'+source+'第 '+esc(c['source_row'])+' 项 · '+esc(c.get('category',''))+'</p>')
+    for note in c.get('notes',[]): parts.append('<p class="scope">'+esc(note)+'</p>')
+    for side, case in (('A', a), ('B', b)):
+        origin = case.get('source') or {}
+        details = ' · '.join(evidence.public_url(origin[k]) if k == 'url' else str(origin[k]) for k in ('provider_name','model','channel','url','task_id') if origin.get(k))
+        if details:
+            parts.append('<p class="scope">' + side + ' 原始来源 · ' + esc(details) + '</p>')
+    return ''.join(parts) + '</details>'
+
+
 def case_overview(rows, paired):
     """Index saved issues by severity while keeping the original case numbers."""
     good, bad, unknown = ('consistent', 'different', 'inconclusive') if paired else ('complete', 'failed', 'partial')
@@ -678,7 +785,7 @@ def case_overview(rows, paired):
         if status == 'different' and comparison.get('is_default'):
             counts['default'] += 1
             first.setdefault('default', number)
-        priority = SEVERITY_RANK.get(severity, 3) if status == bad else 4 if status == unknown else 5
+        priority = _case_priority(status, severity)
         name = (case.get('name') or case['id']).split('] ', 1)[-1]
         protocol = case.get('protocol') or case['id'].split('__')[0]
         reason = _issue_text(case, a, status)
@@ -770,7 +877,8 @@ def render(directory, task):
                  '<button type="button" id="save-archive" hidden class="export-html-btn">存入接口存档</button>'
                  '<select id="qa-task-export" hidden class="export-html-btn" aria-label="导出本任务">'
                  '<option disabled selected value="">导出本任务</option>'
-                 '<option value="html">HTML 完整报告</option><option value="xlsx">Excel 完整数据</option></select>'
+                 '<option value="html">HTML 完整报告</option><option value="xlsx">Excel 完整数据</option>'
+                 '<option value="print">打印全部 / 保存为 PDF</option></select>'
                  '<button type="button" id="print-report" hidden class="export-html-btn">打印全部 / 保存为 PDF</button>'
                  '<button type="button" id="export-html" class="export-html-btn">导出 HTML</button></div></div>')
     parts.append('<div class="targets-compact">')
@@ -838,25 +946,12 @@ def render(directory, task):
         parts.append('<p class="notice">本次以接口存档「'+esc(ref_label)+'」'+(('（采集于 '+esc(ref_date)+'）') if ref_date else '')+'为基准 A，仅实时请求平台 B，已固化当次基准快照以确保历史报告可复现。</p>')
     elif operation == 'record':
         parts.append('<p class="notice">本次为单平台接口存档采集，用于记录该平台各用例的真实行为与原始证据，可供后续对比存档与离线互比复用。</p>')
-    parts.append('<section class="toolbar"><input id="search" type="search" placeholder="搜索用例、行为或差异" aria-label="搜索用例">'
-                 '<select id="status" aria-label="按结果筛选"><option value="">全部结果</option>')
-    choices = ['consistent','different','A','B','inconclusive','default'] if paired else ['complete','partial','failed']
-    if paired and any((c.get('comparison') or {}).get('severity') == 'C' for c,_,_ in rows):
-        choices.append('C')
-    if counts['not_run']:
-        choices.append('not_run')
-    choices.append('observation')
-    labels = {**LABELS, **SEVERITY_LABELS, 'default':'默认行为差异', 'observation':'含观察记录'}
-    for option in choices:
-        parts.append(f'<option value="{option}">{labels[option]}</option>')
-    parts.append('</select>')
-    parts.append('<select id="group" aria-label="按能力筛选"><option value="">全部能力</option><option value="common">基础能力</option><option value="special">厂商专属</option><option value="advanced">进阶能力</option></select><span id="visible-count"></span></section><section class="case-list">')
+    parts.append(case_browser(rows, paired))
     for number,(c,a,b) in enumerate(rows,1):
         s=case_status(c,a,paired); bad=s!='consistent' if paired else s!='complete'
         comparison=c.get('comparison',{}); proto=c.get('protocol') or spec.get('protocol','openai')
         sev=comparison.get('severity') if (paired and s=='different' and comparison.get('severity') in SEVERITY_RANK) else ''
         name=(c.get('name') or c['id']).split('] ',1)[-1]; group={'special':'厂商专属','advanced':'进阶能力'}.get(c.get('group'),'基础能力')
-        scenario=c.get('purpose') or SCENARIOS.get(c['id'].split('__')[-1], '按当次用例要求检查响应。')
         explanation,findings=case_explanation(c,a,b,paired)
         notes = observation_rows(c, a, paired)
         result_badge = severity_badge(sev) if sev else badge(s, COMPARISON_LABELS if paired else LABELS)
@@ -864,26 +959,11 @@ def render(directory, task):
         outcome_badge = '<div class="case-badges">' + result_badge + additional + '</div>'
         if (comparison if paired else a).get('is_default'):
             group += ' · 默认行为'
-        searchable = (comparison.get('behaviors') or []) if paired else (a.get('checks') or [])
-        keywords = ' '.join([name, scenario, group, PROTOCOLS.get(proto,proto), SEVERITY_LABELS.get(sev,''), explanation,
-                             *(_caption(n) for n in notes), *(_caption(n) for n in searchable),
-                             *(f['label']+' '+f['a']+' '+f['b'] for f in findings)]).lower()
-        parts.append(f'<article class="case" id="case-{number:03}" tabindex="-1" data-wire-case="{esc(c["id"])}" '
-                     'data-status="'+esc(s)+'" '+filter_attrs(c,a,paired)+' data-group="'+esc(c.get('group','common'))+'" data-issue="'+str(int(bad))+'" data-search="'+esc(keywords)+'"><header class="case-header"><div class="case-heading"><div class="case-tags">'+esc(group)+' · '+esc(PROTOCOLS.get(proto,proto))+'</div><h3><span class="case-number">'+str(number).zfill(2)+'</span>'+esc(name)+'</h3></div>'+outcome_badge+'</header>'+next(nav)+'<div class="case-body">')
-        parts.append('<div class="test-purpose"><span class="section-label">测了什么</span><p>'+esc(scenario)+'</p>')
-        if c.get('doc_ref'):
-            parts.append('<p class="scope">'+esc((c.get('category','')+' · ' if c.get('category') else '')+'官方依据：'+c['doc_ref'])+'</p>')
-        elif c.get('source_row'):
-            source='DeepSeek 报告' if c.get('source_profile')=='deepseek_flash' else 'GLM 报告'
-            parts.append('<p class="scope">'+source+'第 '+esc(c['source_row'])+' 项 · '+esc(c.get('category',''))+'</p>')
-        for note in c.get('notes',[]): parts.append('<p class="scope">'+esc(note)+'</p>')
-        for side, case in (('A', a), ('B', b)):
-            origin = case.get('source') or {}
-            details = ' · '.join(evidence.public_url(origin[k]) if k == 'url' else str(origin[k]) for k in ('provider_name','model','channel','url','task_id') if origin.get(k))
-            if details:
-                parts.append('<p class="scope">' + side + ' 原始来源 · ' + esc(details) + '</p>')
+        attrs = case_attrs(number, c, a, paired, explanation, findings)
+        parts.append(f'<article class="case" id="case-{number:03}" tabindex="-1" {attrs}><header class="case-header"><div class="case-heading"><div class="case-tags">'+esc(group)+' · '+esc(PROTOCOLS.get(proto,proto))+'</div><h3><span class="case-number">'+str(number).zfill(2)+'</span>'+esc(name)+'</h3></div>'+outcome_badge+'</header>'+next(nav)+'<div class="case-body">')
+        parts.append(case_purpose(c, a, b))
         concl_cls='case-conclusion'+(' has-issues' if bad else '')+(' sev-'+sev.lower() if sev else '')
-        parts.append('</div><div class="'+concl_cls+'"><span class="section-label">'+('对比结论' if paired else '采集状态')+'</span><p>'+esc(explanation)+'</p></div>')
+        parts.append('<div class="'+concl_cls+'"><span class="section-label">'+('对比结论' if paired else '采集状态')+'</span><p>'+esc(conclusion_text(c, explanation))+'</p></div>')
         parts.append(behavior_table(c, a, paired, b))
         if findings and not comparison.get('behaviors'):
             parts.append('<div class="findings"><h4>B 与 A 的具体差异</h4>')
@@ -903,5 +983,5 @@ def render(directory, task):
             if side.get('continuation_note'): detail+=' '+side['continuation_note']
             parts.append('<p class="observation">'+esc(detail)+'</p></section>')
         parts.append('</div>'+checks_table(a,b,comparison,paired)+'</details></div></article>')
-    parts.append('</section><p id="empty" hidden class="empty">没有匹配的用例。</p><footer>仅说明本次用例覆盖的行为。单次测试不代表全部能力或长期稳定性。报告根据已保存的检查和证据生成，查看不会调用模型，也不会修改历史结果。</footer></main><button type="button" id="back-to-top" class="back-top" hidden title="返回顶部" aria-label="返回顶部">↑</button>'+evidence.assets()+'<script>'+Path(__file__).with_name('report.js').read_text()+'</script></body></html>')
+    parts.append(CASE_BROWSER_END + '<footer>仅说明本次用例覆盖的行为。单次测试不代表全部能力或长期稳定性。报告根据已保存的检查和证据生成，查看不会调用模型，也不会修改历史结果。</footer></main><button type="button" id="back-to-top" class="back-top" hidden title="返回顶部" aria-label="返回顶部">↑</button>'+evidence.assets()+evidence.print_assets()+'<script>'+Path(__file__).with_name('report.js').read_text()+'</script></body></html>')
     return ''.join(parts)

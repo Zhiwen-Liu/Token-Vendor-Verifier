@@ -1,0 +1,21 @@
+@media screen {
+  .wire-evidence > [data-wire-inactive] { display:none }
+  .wire-step-tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px }
+  .wire-step-tabs button { min-height:30px; color:#425674; font:inherit; font-size:12px }
+  .wire-step-tabs button[aria-pressed=true] { font-weight:600; color:#204fb3; border-color:#567ed9 }
+  .wire-evidence > .wire-step { margin:0; padding:0; border:0 }
+  .wire-evidence > .wire-step > summary { display:flex; flex-direction:column; gap:7px }
+  .wire-evidence > .wire-step > summary .wire-pair { margin-top:0 }
+  .wire-evidence .wire-open { order:1; padding:6px 0; font-size:13px; font-weight:500 }
+  .wire-evidence .wire-card { min-width:0; background:#f7faff; padding:10px 12px }
+  .wire-evidence .wire-card b { color:#17233b; font:500 14px/1.5 system-ui,sans-serif }
+  .wire-evidence .wire-head strong { font-size:14px }
+  .wire-evidence .wire-card:nth-child(2) { background:#f9f8ff; border-color:#e5e0f6 }
+  .wire-evidence .wire-card:nth-child(2) strong { color:#6549a4 }
+  .wire-evidence .wire-raw { margin:6px 0; padding-top:6px; border-top:1px solid #e2e8f1 }
+  .wire-evidence .wire-raw summary { padding:5px 0 }
+  .wire-evidence pre { max-width:100%; box-sizing:border-box }
+}
+@media screen and (pointer:coarse) {
+  .wire-evidence button,.wire-evidence summary { min-height:44px }
+}

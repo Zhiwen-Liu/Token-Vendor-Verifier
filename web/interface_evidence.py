@@ -34,25 +34,31 @@ def _identity(case, a, paired):
 
 def html_fragment(folder: Path, task: dict) -> str:
     """The outer report supplies target metadata and controls printing all details."""
-    summary, _, rows = _load(folder, task)
+    summary, targets, rows = _load(folder, task)
     if not rows:
         return '<p>未留存接口用例明细。</p>'
     paired = summary.get('operation') != 'record'
     overview, nav = report.case_overview(rows, paired)
-    parts = ['<div data-wire-report>', overview]
+    parts = ['<div data-wire-report>']
+    addresses = []
+    for role, side in zip(evidence.roles(paired), ('a', 'b')):
+        url = evidence.public_url((targets.get(side) or {}).get('url'))
+        if url:
+            addresses.append(f'<div><dt>{role} 地址</dt><dd>{esc(url)}</dd></div>')
+    if addresses:
+        parts.append('<dl class="qr-fields">' + ''.join(addresses) + '</dl>')
+    parts.extend((overview, report.case_browser(rows, paired)))
     for number, (case, a, b) in enumerate(rows, 1):
         status, fields = _identity(case, a, paired)
         explanation, findings = report.case_explanation(case, a, b, paired)
         meta = ' · '.join(filter(None, [fields['协议'], fields['差异等级'] or fields['结果'],
                                        '默认行为' if fields['默认行为'] else '', case['id']]))
-        parts.append(f'<article class="wire-case" id="case-{number:03}" tabindex="-1" '
-                     f'data-wire-case="{esc(case["id"])}" data-status="{esc(status)}" {report.filter_attrs(case, a, paired)}>'
+        attrs = report.case_attrs(number, case, a, paired, explanation, findings)
+        parts.append(f'<article class="wire-case" id="case-{number:03}" tabindex="-1" {attrs}>'
                      f'<h4>{number:02}　{esc(fields["用例"])}</h4>'
                      f'<p class="wire-meta">{esc(meta)}</p>{next(nav)}')
-        if case.get('purpose'):
-            parts.append(f'<p class="wire-meta">{esc(case["purpose"])}</p>')
-        if status in ('inconclusive', 'failed', 'partial', 'not_run') or findings:
-            parts.append(f'<p class="wire-reason">{esc(explanation)}</p>')
+        parts.append(report.case_purpose(case, a, b))
+        parts.append(f'<p class="wire-reason">{esc(report.conclusion_text(case, explanation))}</p>')
         parts.append(report.behavior_table(case, a, paired, b))
         parts.append(evidence.render_steps(a, b, paired, status=status, findings=findings,
                                            show_differences=not (case.get('comparison') or {}).get('behaviors')))
@@ -60,7 +66,7 @@ def html_fragment(folder: Path, task: dict) -> str:
             parts.append('<details class="wire-checks"><summary>查看全部检查项与字段明细</summary>')
             parts.append(report.checks_table(a, b, case.get('comparison') or {}, paired) + '</details>')
         parts.append('</article>')
-    return ''.join(parts) + '</div>' + evidence.assets()
+    return ''.join(parts) + report.CASE_BROWSER_END + '</div>' + evidence.assets()
 
 
 def _record_key(fields, step, attempt, role, target, side, ev):

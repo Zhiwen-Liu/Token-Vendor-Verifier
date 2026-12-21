@@ -184,6 +184,9 @@ def test_consistency_task_and_model_contain_evidence(console):
     for url, query in [(path,params), ('/api/tasks/' + original['id'] + '/export',{})]:
         doc = _download(client, url, query, 'html')
         assert 'wire-case' in doc and '请求体' in doc and '响应头' in doc and 'beta' in doc
+        assert doc.count('aria-label="用例目录"') == 1
+        assert doc.count("addEventListener('beforeprint'") == doc.count("addEventListener('afterprint'") == 1
+        assert '附录 · 完整请求与响应证据' in doc
         sheets = _download(client, url, query, 'xlsx')
         assert {'接口一致性','接口请求明细','接口响应明细'} <= sheets.keys()
         assert '请求体' in sheets['接口请求明细'][0]

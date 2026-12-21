@@ -3,10 +3,12 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from web import interface_archives
 from web.tests.test_assessment_logic import _run, _score
 from web.tests.test_assessment_exports import _add_means
 from web.tests.test_compare_eval import _publish
 from web.tests.test_compare_consistency import inputs, pair
+from web.tests.test_review_regressions import BASIC, STREAM, record
 from web.tests.test_versioned_baselines import console
 
 
@@ -21,6 +23,7 @@ def _download_task(page, menu, task_id, fmt):
     assert download.value.path().stat().st_size > 0
     expect(menu).to_have_value('')
     expect(menu).to_be_enabled()
+    return download.value
 
 
 def _check_heading(page, heading, *controls):
@@ -41,7 +44,7 @@ def _check_heading(page, heading, *controls):
             assert len(set(offsets)) == 1, width
 
 
-def _check_interface_actions(page, frame, task_id):
+def _check_interface_actions(page, frame, task_id, destination):
     results = page.locator('#web-task-results')
     expect(results.get_by_text('在新窗口查看完整报告')).to_have_count(0)
     expect(results.get_by_text('存入接口存档', exact=True)).to_have_count(0)
@@ -60,8 +63,27 @@ def _check_interface_actions(page, frame, task_id):
     expect(panel.locator('[data-task-arc-submit]')).to_have_attribute('data-task-arc-submit', task_id)
     panel.locator('[data-task-arc-cancel]').click()
     expect(panel).to_be_hidden()
-    for fmt in ('html', 'xlsx'):
-        _download_task(page, menu, task_id, fmt)
+    # The exported HTML and spreadsheet are always complete, even if the frame is filtered.
+    frame.locator('[data-wire-filter=different]').click()
+    expect(frame.locator('.wire-directory a[data-wire-jump]:visible')).to_have_count(1)
+    # Keep native print inside the report frame, without exporting the parent dashboard.
+    menu.evaluate("""el => {
+      const nativePrint = window.print;
+      window.print = () => {
+        window.print = nativePrint;
+        window.dispatchEvent(new Event('beforeprint'));
+        el.dataset.printed = document.querySelectorAll('#wire-appendix .wire-appendix-case').length;
+        // Some Chrome print paths return without dispatching afterprint.
+      };
+    }""")
+    menu.select_option('print')
+    expect(menu).to_have_attribute('data-printed', '2')
+    expect(frame.locator('#wire-appendix')).to_have_count(0)
+    expect(menu).to_have_value('')
+    expect(menu).to_be_enabled()
+    expect(frame.locator('.wire-directory a[data-wire-jump]:visible')).to_have_count(1)
+    _download_task(page, menu, task_id, 'html').save_as(destination)
+    _download_task(page, menu, task_id, 'xlsx')
     _check_heading(page, top, save, menu)
 
 
@@ -75,7 +97,10 @@ def test_model_report_and_task_exports(console, tmp_path):
     perf = _run(console, 'perf', provider='供应商 A', channel='12')
     _add_means(store, perf)
     _add_means(store, _run(console, 'perf', official=True))
-    interface = pair(store, *inputs((client,store)))
+    original, supplier = inputs((client, store))
+    stream, _ = record((client, store), 'beta', cases=(STREAM,))
+    interface_archives.import_from_task(store, stream['id'], archive_id=supplier['id'])
+    interface = pair(store, original, supplier)
     errors = []
 
     def intercept(route):
@@ -154,6 +179,10 @@ def test_model_report_and_task_exports(console, tmp_path):
         expect(host.locator('[data-qa-filter=different]')).to_have_attribute('aria-pressed','true')
         host.locator('[data-qa-filter=all]').click()
         host.locator('[data-qa-filter=different]').click()
+        model_html, task_html = tmp_path / 'model.html', tmp_path / 'task.html'
+        with page.expect_download() as download:
+            page.select_option('#qa-export', 'html')
+        download.value.save_as(model_html)
         target = host.locator('[data-qa-case]').first
         case_id = target.get_attribute('data-qa-case')
         target.click()
@@ -163,7 +192,11 @@ def test_model_report_and_task_exports(console, tmp_path):
         expect(issue).to_be_in_viewport()
         issue.locator('a[href="#wire-overview"]').first.click()
         expect(frame.locator('#wire-overview')).to_be_in_viewport()
-        _check_interface_actions(page, frame, interface['id'])
+        catalog = frame.locator('.wire-directory a[data-wire-jump]:visible')
+        expect(catalog).to_have_count(2)
+        catalog.last.click()
+        expect(frame.locator('[data-wire-case]:visible')).to_have_attribute('data-wire-case', STREAM)
+        _check_interface_actions(page, frame, interface['id'], task_html)
         page.click('#qa-return')
         expect(host.locator('[data-qa-filter=different]')).to_have_attribute('aria-pressed','true')
         expect(target).to_be_focused()
@@ -192,5 +225,31 @@ def test_model_report_and_task_exports(console, tmp_path):
         expect(offline.locator('#print-report')).to_be_visible()
         expect(offline.locator('#export-html')).to_be_visible()
         expect(offline.locator('#save-archive:visible, #qa-task-export:visible')).to_have_count(0)
+        for report in (standalone, task_html, model_html):
+            offline.goto(report.as_uri())
+            rows = offline.locator('.wire-directory a[data-wire-jump]:visible')
+            expect(rows).to_have_count(2)
+            details = offline.locator('[data-wire-case]:visible')
+            expect(details).to_have_attribute('data-wire-case', BASIC)
+            rows.last.click()
+            expect(details).to_have_attribute('data-wire-case', STREAM)
+            expect(details.locator('.wire-card:visible')).to_have_count(2)
+            expect(details.locator('.wire-raw[open]')).to_have_count(0)
+            offline.locator('[data-wire-filter=different]').click()
+            expect(rows).to_have_count(1)
+            expect(details).to_have_attribute('data-wire-case', BASIC)
+            offline.emulate_media(media='print')
+            offline.evaluate('window.dispatchEvent(new Event("beforeprint"))')
+            expect(details).to_have_count(2)
+            expect(offline.locator('#wire-appendix .wire-appendix-case')).to_have_count(2)
+            raw = offline.locator('#wire-appendix .wire-raw:not(.wire-times) pre:visible')
+            expect(raw).to_have_count(4)
+            expect(raw.filter(has_text='[DONE]')).to_have_count(2)
+            expect(offline.locator('#wire-appendix :is(.all-checks,.wire-checks) table:visible')).to_have_count(2)
+            offline.evaluate('window.dispatchEvent(new Event("afterprint"))')
+            offline.emulate_media(media='screen')
+            expect(rows).to_have_count(1)
+            expect(details).to_have_attribute('data-wire-case', BASIC)
+            expect(offline.locator('#wire-appendix')).to_have_count(0)
         assert not errors
         browser.close()

@@ -1,0 +1,78 @@
+@media print {
+  @page {
+    size:A4; margin:12mm;
+    @bottom-right { content:counter(page) " / " counter(pages); font-size:8pt; color:#52627d }
+  }
+  #report .hero-actions, #report #blockers, [data-wire-report] .wire-screen,
+  [data-wire-report] #empty, .wire-step .wire-open, #wire-appendix .wire-tabs,
+  #wire-appendix button, #wire-appendix [role=status] { display:none!important }
+  #report, #qr-report {
+    max-width:none; margin:0; padding:0; background:white; font-size:10pt;
+    overflow-wrap:anywhere; print-color-adjust:exact;
+  }
+  #report .hero.compact { padding:3mm }
+  #report .targets-compact { margin:2mm 0 0; padding-top:2mm }
+  #report>footer { font-size:7.5pt; padding:2mm 0; line-height:1.35; break-inside:avoid }
+  #wire-overview { margin:3mm 0; padding:0 }
+  #wire-overview .wire-index { display:block; max-height:none; overflow:visible }
+  #wire-overview .wire-index::before {
+    content:"待核对用例"; display:block; margin:3mm 0 1mm; font-weight:600; break-after:avoid;
+  }
+  [data-wire-report] .case-list, [data-wire-report] [data-wire-case] {
+    display:block; break-inside:auto; overflow:visible; box-shadow:none;
+  }
+  [data-wire-report] [data-wire-case] {
+    border:none; border-top:1px solid #b9c9de; border-radius:0; margin:4mm 0; padding:3mm 0 0;
+  }
+  [data-wire-report] .case-header { padding:0 0 2mm }
+  [data-wire-report] .case-body { padding:0 }
+  [data-wire-report] :is(.test-purpose,.wire-notes) > summary {
+    display:block; list-style:none; font-size:9pt; color:#425674; break-after:avoid;
+  }
+  [data-wire-report] .case-conclusion .section-label { display:inline; margin-right:2mm }
+  [data-wire-report] .case-conclusion p { display:inline }
+  [data-wire-report] .case-conclusion { padding:2mm 3mm }
+  [data-wire-report] .wire-behaviors, [data-wire-report] .wire-evidence { margin:2mm 0 }
+  [data-wire-report] .wire-step { padding:2mm; margin:2mm 0; break-inside:avoid }
+  [data-wire-report] .wire-card { padding:2mm }
+  [data-wire-report] .wire-card b { font-size:9pt }
+  [data-wire-report] .wire-evidence .wire-facts { font-size:8pt; line-height:1.4 }
+  .wire-appendix-ref { font-size:9pt; color:#234c98; text-decoration:none; font-weight:600 }
+  [data-wire-report] :is(h3,h4,.case-header),
+  #wire-appendix :is(h2,h3,h4,summary,.wire-caption) { break-after:avoid }
+  [data-wire-report] :is(tr,.case-conclusion,.wire-reason,.case-header,.test-purpose),
+  #wire-appendix tr { break-inside:avoid }
+
+  #wire-appendix { break-before:page; margin:0; overflow-wrap:anywhere }
+  #wire-appendix h2 { margin:0 0 3mm; font-size:15pt }
+  #wire-appendix h3 {
+    margin:4mm 0 2mm; padding:2mm 0; font-size:12pt; border-bottom:1px solid #b9c9de;
+  }
+  #wire-appendix h3 a { color:inherit; text-decoration:none }
+  #wire-appendix h4 { margin:3mm 0 1mm; font-size:10pt; color:#234c98 }
+  #wire-appendix summary { display:block; list-style:none; font-weight:600; font-size:10pt }
+  #wire-appendix .wire-caption { display:block; padding:0; font-size:9pt; font-weight:600 }
+  #wire-appendix .wire-raw:not(.wire-times) .wire-caption { display:none }
+  #wire-appendix .wire-pair, #wire-appendix .wire-panel {
+    display:block; margin:1mm 0;
+  }
+  #wire-appendix .side-results { margin:2mm 0; break-inside:avoid }
+  #wire-appendix .side-result { padding:2mm; break-inside:avoid }
+  #wire-appendix .side-result>p { margin-top:1mm; font-size:9pt }
+  #wire-appendix :is(.wire-code,.wire-picker,.wire-panel,.wire-raw,.table-scroll,pre) {
+    min-width:0; max-height:none; overflow:visible; break-inside:auto;
+  }
+  #wire-appendix .wire-code { margin:1.5mm 0 }
+  #wire-appendix .wire-code pre {
+    margin:1mm 0; padding:1.5mm 2mm; font:8.5pt/1.4 ui-monospace,monospace;
+    white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-all;
+    color:#17233b; background:white; border:1px solid #d7dfec;
+    orphans:2; widows:2;
+  }
+  #wire-appendix .table-scroll { margin:2mm 0; border:0 }
+  #wire-appendix table { table-layout:fixed; min-width:0; width:100%; border-collapse:collapse; font-size:9pt }
+  #wire-appendix :is(th,td) {
+    padding:1.5mm; vertical-align:top; text-align:left; border-bottom:1px solid #dbe3ef; overflow-wrap:anywhere;
+  }
+  #wire-appendix :is(small,.cell-status) { display:block; font-size:8pt; color:#52627d }
+}

@@ -54,6 +54,8 @@ def test_pair_wire_and_exports_are_safe_complete_and_read_only(tmp_path):
         assert html.index('对照响应摘要') < html.index('请求 URL · POST')
         assert '</pre><script>bad()' not in html and '&lt;script&gt;bad()' in html
     assert 'beforeprint' in standalone and 'afterprint' in standalone and 'beforeprint' not in combined
+    assert '对照 A 地址</dt><dd>https://a.fixture/v1</dd>' in combined
+    assert '实测 B 地址</dt><dd>https://b.fixture/v1</dd>' in combined
     assert list(sheets) == ['接口一致性', '接口请求明细', '接口响应明细']
     assert [json.loads(row['请求体']) for row in sheets['接口请求明细']] == [seen['a'], seen['b']]
     assert [json.loads(row['响应头'])['X-Request-ID'] for row in sheets['接口响应明细']] == ['request-a', 'request-b']
@@ -190,6 +192,13 @@ def test_problem_index_keeps_original_numbers_and_ungraded_cases(tmp_path):
         assert '请求超时' in overview and '<slow>' not in overview
         assert re.findall(r'class="wire-issue-link" data-wire-jump href="#case-(\d+)"', overview) == [
             '004','002','005','003','006']
+        directory = html.split('<div class="wire-entries">', 1)[1].split('</div>', 1)[0]
+        assert re.findall(r'data-wire-jump href="#case-(\d+)"', directory) == [
+            '004','002','005','003','006','001']
+        assert re.findall(r'<article [^>]*id="case-(\d+)"', html) == [
+            '001','002','003','004','005','006']
+        assert 'data-wire-title="&lt;slow&gt;"' in html and '<slow>' not in html
+        assert 'data-group="common"' in html and html.count('id="search"') == 1
         assert 'data-wire-case="openai__missing"' in html
         assert '下一项不一致' in html and '上一项不一致' in html
         assert html.index('id="wire-overview"') < html.index('data-wire-case=')
@@ -240,6 +249,9 @@ def test_behavior_summary_observations_defaults_and_sse_in_both_exports(tmp_path
         assert '首片 113.0 ms' in html and '末片 354.0 ms' in html
         assert '正文分片到达分布' in html and '相邻间隔' in html
         assert 'data-default="1" data-observations="1"' in html
+        assert '默认行为' in re.search(r'data-search="([^"]*)"', html).group(1)
+        assert '推理开关 · ' in html
+        assert '<details class="test-purpose">' in html and '<details class="wire-notes">' in html
         assert '<details class="wire-raw wire-times">' in html
     sheets = excel_sheets(tmp_path, TASK)
     row = sheets['接口一致性'][0]

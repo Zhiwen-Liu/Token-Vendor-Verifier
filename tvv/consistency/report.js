@@ -1,11 +1,11 @@
 (()=>{
- const root=document.getElementById('report'),rows=[...document.querySelectorAll('.case')];
+ const root=document.getElementById('report');
  function height(){if(window.parent!==window)window.parent.postMessage({type:'tvv-report-height',height:Math.ceil(root.getBoundingClientRect().height)+16},'*');}
  document.querySelectorAll('time').forEach(t=>{const date=new Date(t.textContent);if(!Number.isNaN(date.getTime()))t.textContent=date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' 北京时间';});
  document.addEventListener('toggle',height,true);new ResizeObserver(height).observe(root);height();
  const printButton=document.getElementById('print-report');
  printButton.hidden=window.parent!==window;
- printButton.addEventListener('click',async()=>{await window.tvvWireReady;window.print();});
+ printButton.addEventListener('click',window.tvvPrintReport);
  const htmlButton=document.getElementById('export-html');
  if(window.parent!==window){
    const save=document.getElementById('save-archive'),menu=document.getElementById('qa-task-export');
@@ -25,26 +25,16 @@
    menu.addEventListener('change',()=>{
      const format=menu.value;
      menu.value='';
+     if(format==='print')return window.tvvPrintReport();
      menu.disabled=true;
      window.parent.postMessage({type:'tvv-report-export',format},'*');
    });
    window.parent.postMessage({type:'tvv-report-ready'},'*');
  }
- let closed;
- window.addEventListener('beforeprint',()=>{
-   if(closed)return;
-   closed=[...root.querySelectorAll('details:not([open])')];
-   closed.forEach(detail=>{detail.open=true;});
-   rows.forEach(row=>{row.hidden=false;});
-   document.getElementById('empty').hidden=true;
- });
- window.addEventListener('afterprint',()=>{
-   if(!closed)return;
-   closed.forEach(detail=>{detail.open=false;});
-   closed=null;
-   root.wireFilter();
- });
- function downloadSelfHtml(){const html='<!doctype html>\n'+document.documentElement.outerHTML;const blob=new Blob([html],{type:'text/html;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(document.title||'interface-report').replace(/[\\/:*?"<>|]/g,'_')+'.html';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+ function downloadSelfHtml(){
+   // Re-parsing literal CRs as HTML would turn recorded SSE CRLFs into LFs.
+   const html='<!doctype html>\n'+document.documentElement.outerHTML.replace(/\r/g,'&#13;');
+   const blob=new Blob([html],{type:'text/html;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(document.title||'interface-report').replace(/[\\/:*?"<>|]/g,'_')+'.html';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
  htmlButton.addEventListener('click',()=>{
    if(!['http:','https:'].includes(location.protocol))return downloadSelfHtml();
    const u=new URL(location.href);u.searchParams.set('download','1');

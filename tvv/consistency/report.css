@@ -62,3 +62,30 @@
   #retest-task{grid-column:1/-1}
   #qa-task-export{width:100%;text-align:center}
 }
+@media screen {
+  #report{padding:14px 16px}
+  #report .hero.compact{padding:12px 16px}
+  .targets-compact{margin:9px 0 0;padding-top:9px}
+  .target-compact:only-child{grid-column:1/-1}
+  .target-compact{padding:7px 10px}
+  .target-role+.target-role{margin-left:0}
+  #blockers{margin:8px 2px}
+  #blockers .blockers-head{margin:0;font-size:13px}
+  #report .notice{margin:8px 0;font-size:12px}
+  .case-header{padding:12px 16px}
+  .case-heading{min-width:0}
+  .case-tags{margin-bottom:2px}
+  .case>.wire-nav{margin:8px 16px 0}
+  .case-body{padding:8px 16px 14px}
+  .case-conclusion{display:flex;align-items:baseline;gap:10px;padding:8px 12px}
+  .case-conclusion .section-label{flex-shrink:0;margin:0}
+  .case-conclusion p{margin:0}
+}
+@media screen and (max-width:700px){
+  #report{padding:8px}
+  .targets-compact{grid-template-columns:minmax(0,1fr)}
+  .case-header,.case-body{padding:10px}
+  .case>.wire-nav{margin-inline:10px}
+  .case-conclusion{display:block}
+  .case-badges{max-width:100%}
+}

@@ -147,10 +147,21 @@ def roles(paired):
     return ('对照 A', '实测 B') if paired else ('采集对象',)
 
 
-def assets():
-    css = Path(__file__).with_suffix('.css').read_text(encoding='utf-8')
-    js = Path(__file__).with_suffix('.js').read_text(encoding='utf-8')
+def _assets(*names):
+    def bundle(ext):
+        return '\n'.join(Path(__file__).with_name(f'{name}.{ext}').read_text(encoding='utf-8')
+                         for name in names)
+    css, js = bundle('css'), bundle('js')
     return f'<style>{css}</style><script>{js}</script>'
+
+
+def assets():
+    return _assets('evidence', 'steps')
+
+
+def print_assets():
+    # Bind once, after the full document (including other assessment sections).
+    return _assets('print')
 
 
 def _code(title, text, *, kind=''):
@@ -288,9 +299,22 @@ def _card(ev, role, scale):
 
 def render_steps(a, b, paired, *, status='', findings=(), show_differences=True):
     parts = ['<div class="wire-evidence">']
+    labels = roles(paired)
+    behavior = a.get('behavior_kind') or b.get('behavior_kind')
     for step, occurrence, exchanges in records(a, b, paired):
-        labels = roles(paired)
         title = f'步骤 {step}' + (' · ' + occurrence if occurrence != '主记录' else '')
+        tab = f'步骤 {step}'
+        if occurrence != '主记录':
+            tab += ' · 回退请求'
+        elif behavior == 'prefix_cache_probe':
+            tab = '首发' if step == 1 else f'热请求 {step - 1}'
+        elif behavior == 'max_tokens_limit':
+            # Use only a limit actually recorded on all sides.
+            keys = ('max_tokens', 'max_completion_tokens', 'max_output_tokens')
+            caps = [next((req[k] for k in keys if k in req), None)
+                    for req in (ev.get('request') or {} for ev in exchanges)]
+            if all(type(v) is int and v == caps[0] for v in caps):
+                tab += f' · 上限 {caps[0]}'
         relevant = []
         if occurrence == '主记录':
             for finding in findings:
@@ -298,7 +322,9 @@ def render_steps(a, b, paired, *, status='', findings=(), show_differences=True)
                 if f'step{step}' in step_ids or (not step_ids and step == 1):
                     relevant.append(finding)
         issue = ' wire-issue' if relevant or (not findings and status in ('different', 'failed', 'partial') and occurrence == '主记录') else ''
-        parts.append(f'<details class="wire-step{issue}"><summary><span class="wire-open">{title} · 查看原始请求与响应</span>')
+        parts.append(f'<details class="wire-step{issue}" data-wire-step-label="{escape(title)}" '
+                     f'data-wire-step-tab="{escape(tab)}"><summary>'
+                     f'<span class="wire-open">{escape(title)} · 查看原始请求与响应</span>')
         scale = max((ms for ev in exchanges for ms in _event_times(ev, 'content_ms')), default=0)
         parts.append('<span class="wire-pair">' + ''.join(_card(ev, role, scale) for ev, role in zip(exchanges, labels)) + '</span>')
         for f in relevant if show_differences else ():
