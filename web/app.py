@@ -5,15 +5,11 @@ import copy
 from datetime import datetime, timedelta, timezone
 import fcntl
 import html
-import io
 import json
-import math
 import os
 from pathlib import Path
-import queue
 import re
 import shutil
-import signal
 import sqlite3
 import subprocess
 import tarfile
@@ -36,7 +32,8 @@ from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
 from . import archive_versions, baseline_restore, baselines, perf_measurements, __version__
 from .upstream import OfficialUpdates
-from . import retest, targets
+from . import job_process, retest, targets
+from .scheduler import Scheduler
 
 
 PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)',
@@ -731,16 +728,7 @@ def publish_artifacts(workspace, target, secrets):
         shutil.rmtree(backup, ignore_errors=True)
 
 
-class Runner:
-    def __init__(self, store):
-        self.store, self.jobs = store, queue.Queue()
-        self.stop_event = threading.Event()
-        self.cancel_event = threading.Event()
-        self.control_lock = threading.RLock()
-        self.process = None
-        self.current_task_id = None
-        self.paused = False
-
+class Runner(Scheduler):
     def sync_archive(self, task, secrets):
         try:
             result = interface_archives.sync_from_task_if_configured(self.store, task, list(secrets.values()))
@@ -754,65 +742,18 @@ class Runner:
             self.store.task_update(task['id'], archive_result=info,
                                    archive_error='部分证据不可用，请检查后重新转存' if info['invalid_skipped'] else '')
 
-    def start(self):
-        for row in self.store.rows("SELECT id FROM tasks WHERE status='running'"):
-            task = self.store.task(row['id'], private=True)
-            folder = self.store.directory / 'tasks' / row['id']
-            if (folder / 'work').exists():
-                try:
-                    redacted = _redact_secrets(task)
-                    publish_artifacts(folder / 'work', folder / 'artifacts', redacted)
-                    self.sync_archive(task, redacted)
-                except Exception:
-                    pass
-        self.store.execute("UPDATE tasks SET status='interrupted',finished=?,error=? WHERE status='running'", (now(), "服务重启，原任务已中断；已采集证据保留，请在历史任务查看可用的恢复操作"))
-        for t in self.store.rows("SELECT id FROM tasks WHERE status='queued' ORDER BY created"):
-            self.jobs.put(t['id'])
-        self.thread = threading.Thread(target=self.work, daemon=True)
-        self.thread.start()
-
-    def close(self):
-        self.stop_event.set()
-        with self.control_lock:
-            proc = self.process
-            was_paused = self.paused
-            self.paused = False
-        if proc and proc.poll() is None:
-            if was_paused:
-                try:
-                    os.killpg(proc.pid, signal.SIGCONT)
-                except (OSError, ProcessLookupError):
-                    pass
+    def recover_artifacts(self, task_id, folder):
+        if (folder / 'work').exists():
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except (OSError, ProcessLookupError):
-                pass
-        self.jobs.put(None)
-        self.thread.join(timeout=10)
-        with self.control_lock:
-            proc = self.process
-        if proc and proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (OSError, ProcessLookupError):
-                pass
-            self.thread.join(timeout=5)
+                task = self.store.task(task_id, private=True)
+                redacted = _redact_secrets(task)
+                publish_artifacts(folder / 'work', folder / 'artifacts', redacted)
+                self.sync_archive(task, redacted)
+            except Exception:
+                self.store.task_update(task_id, recovery_error='中断任务的结果未完整恢复，请检查任务目录')
 
-    def work(self):
-        while not self.stop_event.is_set():
-            task_id = self.jobs.get()
-            if task_id is None:
-                break
-            self.run(task_id)
-
-    def run(self, task_id):
-        with self.control_lock:
-            claimed = self.store.execute("UPDATE tasks SET status='running',started=?,finished=NULL,error='',exit_code=NULL WHERE id=? AND status='queued'", (now(), task_id))
-            if claimed.rowcount != 1:
-                return
-            task = self.store.task(task_id, private=True)
-            self.current_task_id = task_id
-            self.cancel_event.clear()
+    def execute_task(self, task_id, run):
+        task = self.store.task(task_id, private=True)
         folder = self.store.directory / 'tasks' / task_id
         workspace = folder / 'work'
         is_resume = workspace.exists() and (workspace / 'eval').exists()
@@ -820,6 +761,13 @@ class Runner:
         status, error, code = 'failed', '', None
         redact_secrets = _redact_secrets(task)
         try:
+            if self.preflight:
+                resolved_url = self.preflight(task, run.cancel)
+                if resolved_url:
+                    task['resolved_url'] = resolved_url
+                    self.store.task_update(task_id, resolved_url=resolved_url)
+            if run.cancel.is_set():
+                return
             cmd, env = engine.prepare_run(task, workspace, task['secrets'])
             if is_resume and task['spec']['mode'] == 'eval':
                 result_root = workspace / 'eval' / 'results'
@@ -856,15 +804,21 @@ class Runner:
             with (folder / 'run.log').open('a' if is_resume else 'w') as log:
                 if is_resume:
                     log.write('\n\n--- 续跑恢复 ---\n\n')
-                with self.control_lock:
-                    if self.cancel_event.is_set() or self.stop_event.is_set():
-                        status, error = 'interrupted', '任务已取消或服务已关闭'
+                with self.gate:
+                    self.wait_for_capacity(run.cancel)
+                    if run.cancel.is_set() or self.stopping.is_set():
                         return
-                    self.process = subprocess.Popen(cmd, cwd=workspace, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True)
-                for line in self.process.stdout:
+                    job_process.prepare(folder, env)
+                    proc = subprocess.Popen(cmd, cwd=workspace, env=env, stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, text=True, errors='replace',
+                                            start_new_session=True)
+                    self.launched(run, proc)
+                    job_process.remember(folder, proc)
+                for line in proc.stdout:
                     log.write(redact(line, redact_secrets))
                     log.flush()
-                code = self.process.wait()
+                code = proc.wait()
+                job_process.ensure_exited(proc)
             publish_artifacts(workspace, folder / 'artifacts', redact_secrets)
             if task['spec']['mode'] == 'consistency':
                 self.sync_archive(task, redact_secrets)
@@ -883,93 +837,31 @@ class Runner:
                 has_summary = (artifacts_dir / 'consistency/summary.json').is_file()
             if not has_summary:
                 status, error = 'failed', '框架未生成结果摘要，请查看运行日志'
-            if self.stop_event.is_set():
-                status, error = 'interrupted', '服务关闭导致任务中断'
-            if self.cancel_event.is_set():
-                status, error = 'interrupted', '任务已被用户终止'
             if status == 'failed' and not error:
                 error = '框架执行失败，请查看运行日志'
         except Exception as exc:
-            error = redact(str(exc), redact_secrets)
+            status = 'failed'
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            error = redact(str(detail), redact_secrets)[:1000] or '执行失败，请检查环境与配置'
+            if run.process:
+                if run.process.poll() is None:
+                    job_process.terminate(run.process, run.paused)
+                run.process.wait()
+                job_process.ensure_exited(run.process)
         finally:
+            (folder / 'process.json').unlink(missing_ok=True)
+            if self.stopping.is_set():
+                status, error = 'interrupted', '服务关闭导致任务中断'
+            elif run.cancel.is_set():
+                status, error = 'interrupted', '任务已被用户终止'
+            elif run.starting:
+                error = '启动失败，' + error
+                self.store.task_update(task_id, startup_failed=True)
             if status == 'succeeded' or (task['spec']['mode'] != 'eval' and (folder / 'artifacts').exists()):
                 shutil.rmtree(workspace, ignore_errors=True)
-            with self.control_lock:
-                self.process = None
-                self.current_task_id = None
-                self.paused = False
-                self.store.execute('UPDATE tasks SET status=?,finished=?,error=?,exit_code=? WHERE id=?', (status, now(), error, code, task_id))
-
-    def stop_task(self, task_id):
-        with self.control_lock:
-            if self.current_task_id == task_id:
-                self.cancel_event.set()
-                proc = self.process
-                if proc and proc.poll() is None:
-                    try:
-                        if self.paused:
-                            os.killpg(proc.pid, signal.SIGCONT)
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    except (OSError, ProcessLookupError):
-                        pass
-                    def _escalate(target_proc):
-                        try:
-                            target_proc.wait(timeout=8)
-                        except subprocess.TimeoutExpired:
-                            try:
-                                os.killpg(target_proc.pid, signal.SIGKILL)
-                            except (OSError, ProcessLookupError):
-                                pass
-                    threading.Thread(target=_escalate, args=(proc,), daemon=True).start()
-                self.paused = False
-                return True
-            changed = self.store.execute(
-                "UPDATE tasks SET status='interrupted',finished=?,error='任务已被用户取消' WHERE id=? AND status='queued'",
-                (now(), task_id))
-            return changed.rowcount == 1
-
-    def pause_task(self, task_id):
-        with self.control_lock:
-            if self.current_task_id != task_id or not self.process or self.process.poll() is not None:
-                return False
-            if self.store.task(task_id)['spec']['mode'] == 'consistency':
-                return False
-            if self.paused:
-                return True
-            try:
-                os.killpg(self.process.pid, signal.SIGSTOP)
-                self.paused = True
-                return True
-            except (OSError, ProcessLookupError):
-                return False
-
-    def resume_task(self, task_id):
-        with self.control_lock:
-            if self.current_task_id != task_id or not self.process or self.process.poll() is not None:
-                return False
-            if not self.paused:
-                return True
-            try:
-                os.killpg(self.process.pid, signal.SIGCONT)
-                self.paused = False
-                return True
-            except (OSError, ProcessLookupError):
-                return False
-
-    def resume_interrupted(self, task_id):
-        """Resume an interrupted task using --use-cache with existing workspace."""
-        task = self.store.task(task_id, private=True)
-        if task['status'] != 'interrupted':
-            return False
-        folder = self.store.directory / 'tasks' / task_id
-        workspace = folder / 'work'
-        if not workspace.exists():
-            return False
-        changed = self.store.execute("UPDATE tasks SET status='queued',error='',finished=NULL,exit_code=NULL WHERE id=? AND status='interrupted'", (task_id,))
-        if changed.rowcount != 1:
-            return False
-        self.jobs.put(task_id)
-        return True
+            with self.gate:
+                self.store.execute('UPDATE tasks SET status=?,finished=?,error=?,exit_code=? WHERE id=?',
+                                   (status, now(), error, code, task_id))
 
 
 def create_app(data_dir=None, run_jobs=True):
@@ -979,10 +871,11 @@ def create_app(data_dir=None, run_jobs=True):
     except Exception:
         store.db.close()
         raise
-    runner = Runner(store)
     operation_gate = threading.RLock()
+    runner = Runner(store, operation_gate)
     environment = Environment(store.directory, operation_gate, lambda: bool(store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")))
 
+    runner.busy = environment.busy
     store.initialize_baselines(Path(__file__).parent / 'static' / 'baseline.json')
     store.updates = {mode: OfficialUpdates(store.directory, mode) for mode in ('eval', 'perf')}
 
@@ -996,9 +889,9 @@ def create_app(data_dir=None, run_jobs=True):
                 runner.start()
             yield
         finally:
-            environment.close()
             if run_jobs and hasattr(runner, 'thread'):
                 runner.close()
+            environment.close()
             lease.close()
             store.db.close()
 
@@ -1283,7 +1176,8 @@ def create_app(data_dir=None, run_jobs=True):
     @app.post('/api/objects/{object_id}/models')
     def discover_models(object_id: str, data: ModelsInput):
         obj, secrets = resolve_object(object_id)
-        return {'models': targets.discover(obj['url'], secrets.get('api_key', ''), data.channel)}
+        with runner.manual_probe():
+            return {'models': targets.discover(obj['url'], secrets.get('api_key', ''), data.channel)}
 
     @app.get('/api/objects')
     def objects():
@@ -1351,7 +1245,8 @@ def create_app(data_dir=None, run_jobs=True):
         obj, secrets = resolve_object(data.object_id, data.replay_id, data.side)
         raw_key = secrets.get('api_key', '')
         effective_key = engine.apply_channel(raw_key, data.channel)
-        res = connectivity.check(engine.protocol_base_url(obj, data.protocol), model, data.protocol, effective_key)
+        with runner.manual_probe():
+            res = connectivity.check(engine.protocol_base_url(obj, data.protocol), model, data.protocol, effective_key)
         if res.get('message'):
             res['message'] = redact(res['message'], {'api_key': raw_key, 'effective': effective_key})
         return res
@@ -1369,7 +1264,8 @@ def create_app(data_dir=None, run_jobs=True):
         key = data.api_key
         if key is None and data.replay_id:
             key = store.task(data.replay_id, private=True)['secrets'].get('judge_api_key', '')
-        return judge_check({'judge-model': data.model, 'judge-url': data.url}, key)
+        with runner.manual_probe():
+            return judge_check({'judge-model': data.model, 'judge-url': data.url}, key)
 
     def environment_spec(data):
         raw = data.model_dump()
@@ -1388,7 +1284,8 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.post('/api/environment/check', status_code=202)
     def check_environment(data: EnvironmentInput):
-        return environment.start(environment_spec(data), scope=data.scope)
+        with runner.manual_probe(environment=True):
+            return environment.start(environment_spec(data), scope=data.scope)
 
     @app.post('/api/environment/prepare', status_code=202)
     def prepare_environment(data: EnvironmentInput):
@@ -1432,11 +1329,7 @@ def create_app(data_dir=None, run_jobs=True):
         from .system_stats import collect_all, collect_light
         if light:
             return collect_light()
-        pids = []
-        with runner.control_lock:
-            current = runner.process
-            if current and current.poll() is None:
-                pids.append((current.pid, '测试任务'))
+        pids = [(pid, '测试任务 #' + tid[:8]) for tid, pid in runner.active_pids().items()]
         if environment.process and hasattr(environment.process, 'pid'):
             try:
                 if environment.process.poll() is None:
@@ -1454,12 +1347,20 @@ def create_app(data_dir=None, run_jobs=True):
                         pass
         return collect_all(active_pids=pids)
 
-    def validate_start(spec, obj, secrets, target_b=None):
+    def validate_start(spec, obj, secrets, target_b=None, *, cancel=None):
+        # Submission is offline. The scheduler owns the slot before any model request.
+        def check_stop():
+            if cancel is not None:
+                runner.wait_for_capacity(cancel)
+
+        check_stop()
+        if cancel is None and environment.busy():
+            raise HTTPException(409, '环境操作正在进行，请结束后再开始测试')
         raw_key_a = secrets.get('api_key', '')
         effective_key_a = engine.apply_channel(raw_key_a, spec.get('options', {}).get('channel'))
         if spec['mode'] == 'consistency':
-            if environment.busy(): raise HTTPException(409, '环境操作正在进行，请结束后再开始测试')
-            if not interface.readiness()['ready']: raise HTTPException(409, '接口模块依赖版本不符，请按 web/requirements.txt 准备网页环境')
+            if not interface.readiness()['ready']:
+                raise HTTPException(409, '接口模块依赖版本不符，请按 web/requirements.txt 准备网页环境')
             op_now = spec.get('options', {}).get('operation', 'direct')
             label_a = '待测平台 B' if op_now == 'compare' else ('采集平台' if op_now == 'record' else '平台 A')
             targets = [(label_a, obj, spec['model'], effective_key_a, raw_key_a)]
@@ -1467,8 +1368,11 @@ def create_app(data_dir=None, run_jobs=True):
                 raw_key_b = secrets.get('api_key_b', '')
                 effective_key_b = engine.apply_channel(raw_key_b, (spec.get('target_b') or {}).get('channel'))
                 targets.append(('平台 B', target_b, spec['target_b']['model'], effective_key_b, raw_key_b))
+            if cancel is None:
+                return
             for label, target, model, key, raw_key in targets:
                 for protocol in interface.plan(spec)['protocols']:
+                    check_stop()
                     connection = connectivity.check(engine.protocol_base_url(target, protocol), model, protocol, key)
                     if not connection['ready']:
                         safe_msg = redact(connection.get('message', ''), {'raw': raw_key, 'eff': key})
@@ -1482,30 +1386,49 @@ def create_app(data_dir=None, run_jobs=True):
         missing = engine.missing_perf_data(spec)
         if missing:
             raise HTTPException(409, '压测数据尚未下载：' + '、'.join(missing) + '。请按 WEB_README.md 下载对应 Git LFS 数据')
-        if environment.busy() or not environment.validated(spec):
-            raise HTTPException(409, '请先完成运行环境和当前数据的检查；依赖变更后重查环境，数据检查超过 5 分钟后重查数据')
+        if cancel is None:
+            active = store.rows("SELECT 1 FROM tasks WHERE status IN ('queued','running') LIMIT 1")
+            if not active and not environment.validated(spec):
+                raise HTTPException(409, '请先完成运行环境和当前数据的检查，依赖变更后重查环境，数据检查超过 5 分钟后重查数据')
+            return
+        environment.validate_for_run(spec, cancel)
+        check_stop()
         connection = connectivity.check(engine.protocol_base_url(obj, spec['protocol']), spec['model'], spec['protocol'], effective_key_a)
         if not connection['ready']:
             safe_msg = redact(connection.get('message', ''), {'raw': raw_key_a, 'eff': effective_key_a})
             raise HTTPException(409, '开始前连通性检查失败：' + safe_msg)
         if needs_judge:
+            check_stop()
             judge = judge_check(spec['options'], secrets['judge_api_key'])
             if not judge['ready']:
                 raise HTTPException(409, '裁判模型连通性检查失败，任务未启动：' + judge['message'])
         return connection.get('url')
 
     def enqueue(data, source=None, retry_of=None):
-        # A preparation cannot start between preflight validation and task creation.
+        # Do not let environment maintenance start while saving an incoming task.
         with operation_gate:
             return enqueue_checked(data, source, retry_of=retry_of)
 
-    def require_idle():
-        active = store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")
-        if active:
-            raise HTTPException(409, '已有测试任务正在进行（' + active[0]['id'][:8] + '），请等待结束后再开始测试')
+    def validate_queued(task, cancel):
+        # Use only private copies saved on submission, even after a restart.
+        folder = store.directory / 'tasks' / task['id']
+        if task.get('baseline_ref'):
+            baselines.frozen(store, task)
+        if task.get('retest_of'):
+            retest.load_snapshot(store, task)
+        if task.get('reference_identity') or task.get('reference_digest'):
+            path = folder / 'reference.json'
+            if not path.is_file() or path.is_symlink():
+                raise ValueError('接口对照快照缺失')
+            reference = json.loads(path.read_text())
+            if (reference.get('identity') != task.get('reference_identity')
+                    or task.get('reference_digest') and baselines.digest(reference) != task['reference_digest']):
+                raise ValueError('接口对照快照校验失败')
+        return validate_start(task['spec'], task['object'], task['secrets'], task.get('target_b'), cancel=cancel)
+
+    runner.preflight = validate_queued
 
     def enqueue_checked(data, source=None, retry_of=None):
-        require_idle()
         if source and store.task(source).get('retest_of'):
             raise ValueError('复测仅保留所选范围，请从原始任务重放或复测')
         spec = normalize_task(data)
@@ -1586,8 +1509,8 @@ def create_app(data_dir=None, run_jobs=True):
 
     def submit_locked(spec, obj, secrets, extra, *, source=None, retry_of=None, target_b=None,
                       reference=None, baseline=None, frozen_retest=None):
-        """Only called under operation_gate after the single-task check."""
-        resolved_url = validate_start(spec, obj, secrets, target_b)
+        """Persist the full input before making the task visible to the dispatcher."""
+        validate_start(spec, obj, secrets, target_b)
         task_id = uuid.uuid4().hex
         provenance = baselines.provenance(spec)
         payload = {**extra, 'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
@@ -1598,23 +1521,23 @@ def create_app(data_dir=None, run_jobs=True):
             baselines.save_snapshot(store.directory / 'tasks' / task_id, payload, baseline)
         if reference is not None and reference.get('identity'):
             payload['reference_identity'] = reference['identity']
-        if resolved_url and spec['mode'] in ('perf', 'eval'):
-            payload['resolved_url'] = resolved_url
         if target_b is not None:
             payload['target_b'] = target_b
         if reference is not None:
             folder = store.directory / 'tasks' / task_id
             folder.mkdir(parents=True, exist_ok=True)
             (folder / 'reference.json').write_text(json.dumps(reference, ensure_ascii=False))
+            payload['reference_digest'] = baselines.digest(reference)
         created = now()
         with store.lock, store.db:
             store.db.execute('INSERT INTO tasks(id,payload,secrets,status,created) VALUES(?,?,?,?,?)',
                              (task_id, json.dumps(payload), store.encrypt(secrets), 'queued', created))
             if not source and frozen_retest is None:
                 targets.remember(store.db, spec, created)
-        if run_jobs:
-            runner.jobs.put(task_id)
-        return store.task(task_id)
+        task = store.task(task_id)
+        runner.annotate([task])
+        runner.wake.set()
+        return task
 
     @app.post('/api/tasks', status_code=201)
     def start_task(data: TaskInput):
@@ -1639,7 +1562,6 @@ def create_app(data_dir=None, run_jobs=True):
     @app.post('/api/tasks/{task_id}/retest', status_code=201)
     def start_retest(task_id: str, data: retest.Selection):
         with operation_gate:
-            require_idle()
             run, extra, frozen = retest.prepare(store, store.task(task_id), data)
             return submit_locked(run['spec'], run['object'], run['secrets'], extra,
                                  baseline=run.get('baseline'), reference=run.get('reference'), frozen_retest=frozen)
@@ -1735,15 +1657,15 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.get('/api/tasks')
     def tasks():
-        result = []
-        for task in store.all_tasks():
+        with operation_gate:
+            result = store.all_tasks()
+            runner.annotate(result)
+        for task in result:
             folder = store.directory / 'tasks' / task['id']
             if task['status'] in ('queued', 'running'):
                 task['progress'] = task_progress(task, folder)
-            task['paused'] = runner.paused and runner.current_task_id == task['id']
             task['can_continue'] = task['status'] == 'interrupted' and task.get('spec', {}).get('mode') == 'eval' and (folder / 'work').exists()
             task['can_retry_failed'] = not task.get('retest_of') and retryable_failed(task, folder)
-            result.append(task)
         return result
 
     def task_folder(task_id):
@@ -1778,10 +1700,11 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.get('/api/tasks/{task_id}')
     def task_detail(task_id: str):
-        task = store.task(task_id)
+        with operation_gate:
+            task = store.task(task_id)
+            runner.annotate([task])
         folder = task_folder(task_id)
         task['progress'] = task_progress(task, folder)
-        task['paused'] = runner.paused and runner.current_task_id == task_id
         task['can_continue'] = task['status'] == 'interrupted' and task.get('spec', {}).get('mode') == 'eval' and (folder / 'work').exists()
         task['can_retry_failed'] = not task.get('retest_of') and retryable_failed(task, folder)
         if task.get('retest_of') and task['status'] not in ('queued', 'running'):
@@ -1931,7 +1854,10 @@ def create_app(data_dir=None, run_jobs=True):
             task = store.task(task_id)
             if task['status'] in ('queued', 'running'):
                 raise HTTPException(409, '任务仍在运行，结束后可删除')
-            if any(t.get('retest_of') == task_id for t in store.all_tasks()):
+            history = store.all_tasks()
+            if any(t.get('retry_of') == task_id and t['status'] in ('queued','running') for t in history):
+                raise HTTPException(409, '补跑任务仍需读取当前结果，请先结束补跑')
+            if any(t.get('retest_of') == task_id for t in history):
                 raise HTTPException(409, '该任务有关联的复测报告，请先单独删除复测任务')
             folder = task_folder(task_id)
             if folder.exists():
@@ -1942,11 +1868,19 @@ def create_app(data_dir=None, run_jobs=True):
             return {'deleted': True}
 
 
+    @app.post('/api/tasks/{task_id}/cancel')
+    def cancel_queued_task(task_id: str):
+        return runner.cancel_queued(task_id)
+
     @app.post('/api/tasks/{task_id}/stop')
     def stop_task(task_id: str):
         task = store.task(task_id)
-        if task['status'] not in ('queued', 'running'):
-            raise HTTPException(409, '任务不在运行或排队状态')
+        if task['status'] == 'queued':
+            # Older clients use stop for queued jobs. Never stop a job that
+            # already won the race with a queue cancellation.
+            return runner.cancel_queued(task_id)
+        if task['status'] != 'running':
+            raise HTTPException(409, '任务不在运行状态')
         if runner.stop_task(task_id):
             return {'stopped': True}
         raise HTTPException(409, '未能终止任务')
@@ -1956,7 +1890,7 @@ def create_app(data_dir=None, run_jobs=True):
         task = store.task(task_id)
         if task['status'] != 'running':
             raise HTTPException(409, '任务不在运行状态')
-        if runner.pause_task(task_id):
+        if runner.set_paused(task_id, True):
             return {'paused': True}
         raise HTTPException(409, '未能暂停任务')
 
@@ -1965,16 +1899,13 @@ def create_app(data_dir=None, run_jobs=True):
         task = store.task(task_id)
         if task['status'] != 'running':
             raise HTTPException(409, '任务不在运行状态')
-        if runner.resume_task(task_id):
+        if runner.set_paused(task_id, False):
             return {'resumed': True}
         raise HTTPException(409, '未能恢复任务')
 
     @app.post('/api/tasks/{task_id}/continue')
     def continue_task(task_id: str):
         with operation_gate:
-            active = store.rows("SELECT id FROM tasks WHERE status IN ('queued','running') LIMIT 1")
-            if active:
-                raise HTTPException(409, '已有测试任务正在进行，请等待结束后再继续')
             task = store.task(task_id, private=True)
             if task['status'] != 'interrupted':
                 raise HTTPException(409, '只有已中断的任务可以继续')

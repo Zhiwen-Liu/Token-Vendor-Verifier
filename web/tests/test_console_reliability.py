@@ -30,13 +30,11 @@ def test_cancelled_or_deleted_queue_entries_never_launch(tmp_path, monkeypatch):
         runner, store = app.state.runner, app.state.store
         add_task(store, 'cancelled')
         add_task(store, 'deleted')
-        assert runner.stop_task('cancelled')
+        assert runner.cancel_queued('cancelled')['cancelled']
         store.execute('DELETE FROM tasks WHERE id=?', ('deleted',))
         monkeypatch.setattr(engine, 'prepare_run', lambda *a: pytest.fail('cancelled work must not start'))
-        for name in ('cancelled', 'deleted', 'cancelled', None):
-            runner.jobs.put(name)
-        runner.work()
-        assert store.task('cancelled')['status'] == 'interrupted'
+        runner.dispatch()
+        assert not runner.running and not store.all_tasks()
 
 
 def test_resume_preserves_predictions_and_uses_native_cache_argument(tmp_path, monkeypatch):
@@ -60,6 +58,7 @@ def test_resume_preserves_predictions_and_uses_native_cache_argument(tmp_path, m
                 (run_dir / 'all_eval_summary.json').write_text('{"results":[]}')
             def wait(self): return 0
         monkeypatch.setattr('web.app.subprocess.Popen', Process)
+        monkeypatch.setattr(runner, 'preflight', lambda *args: None)
         assert runner.resume_interrupted('resume')
         runner.run('resume')
         assert store.task('resume')['status'] == 'succeeded'
@@ -75,9 +74,11 @@ def test_continue_reuses_start_gate_and_preflight(tmp_path, monkeypatch):
         add_task(store, 'resume', 'interrupted')
         (store.directory / 'tasks/resume/work').mkdir(parents=True)
         add_task(store, 'active', 'running')
-        assert client.post('/api/tasks/resume/continue').status_code == 409
-        store.execute("UPDATE tasks SET status='succeeded' WHERE id='active'")
         monkeypatch.setattr(engine, 'readiness', lambda: {'ready': True})
+        assert client.post('/api/tasks/resume/continue').status_code == 200
+        assert client.post('/api/tasks/resume/cancel').json()['restored']
+        assert store.task('resume')['status'] == 'interrupted'
+        store.execute("UPDATE tasks SET status='succeeded' WHERE id='active'")
         monkeypatch.setattr(env, 'busy', lambda: True)
         assert client.post('/api/tasks/resume/continue').status_code == 409
         monkeypatch.setattr(env, 'busy', lambda: False)
@@ -87,7 +88,7 @@ def test_continue_reuses_start_gate_and_preflight(tmp_path, monkeypatch):
         monkeypatch.setattr('web.connectivity.check', lambda *a: {'ready': True})
         assert client.post('/api/tasks/resume/continue').status_code == 200
         assert client.post('/api/tasks/resume/continue').status_code == 409
-        assert app.state.runner.jobs.qsize() == 1
+        assert [t['id'] for t in app.state.runner._pending()] == ['resume']
 
 
 def test_baseline_special_names_batch_undo_and_empty_restart(tmp_path):

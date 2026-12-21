@@ -26,12 +26,19 @@ def _download_task(page, menu, task_id, fmt):
 def _check_heading(page, heading, *controls):
     for width in (320, 390, 1366):
         page.set_viewport_size(dict(width=width, height=930))
+        if len(controls) > 1:
+            # The sandboxed frame can paint a resize after its parent. Wait for
+            # its viewport to catch up before measuring this breakpoint.
+            target = page.locator('#interface-report-frame').evaluate('el => el.clientWidth')
+            frame = heading.element_handle().owner_frame()
+            frame.wait_for_function('width => innerWidth === width', arg=target)
         for control in controls:
             expect(control).to_be_visible()
         assert heading.evaluate('el => el.scrollWidth <= el.clientWidth'), width
         if len(controls) > 1:
             # Keep the archive and export actions together even when the verdict wraps.
-            assert len({control.evaluate('el => el.offsetTop') for control in controls}) == 1, width
+            offsets = heading.evaluate("el => ['save-archive','qa-task-export'].map(id => el.querySelector('#'+id).offsetTop)")
+            assert len(set(offsets)) == 1, width
 
 
 def _check_interface_actions(page, frame, task_id):

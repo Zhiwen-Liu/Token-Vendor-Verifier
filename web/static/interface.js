@@ -1587,9 +1587,9 @@ window.TVVInterface = function({
 
   function startNoteText() {
     if (op === 'offline_compare') return '纯本地 0 Token 离线对比，不占用运行队列，立即生成可保存和导出的完整报告。';
-    if (op === 'compare') return '开始前仅对平台 B 执行连通性检查，平台 A 直接使用已固化接口存档，不发请求。';
-    if (op === 'record') return '开始后会检查连通性并请求模型，消耗 Token。任务结束后可在详情查看存档写入结果。';
-    return '开始前复用现有运行环境与连通性检查；本次直接并发请求平台 A、B，只执行勾选用例。';
+    if (op === 'compare') return '轮到本任务时只检查并请求平台 B，平台 A 沿用提交时的存档快照。';
+    if (op === 'record') return '轮到本任务时检查连通性并请求模型，消耗 Token。任务结束后可在详情查看存档写入结果。';
+    return '轮到本任务时先检查连通性，再并发请求平台 A、B，只执行勾选用例。';
   }
 
   function connectionTargets(liveA) {

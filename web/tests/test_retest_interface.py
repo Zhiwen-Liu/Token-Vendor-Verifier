@@ -1,6 +1,7 @@
 """Supplier-only rechecks use the parent task's frozen counterpart and credentials."""
 import asyncio
 import json
+import threading
 
 import pytest
 
@@ -51,9 +52,11 @@ def _submit(client, task, monkeypatch, expected):
     assert modified.status_code == 422 and not calls
     response = client.post(url, json=selection)
     assert response.status_code == 201, response.text
-    assert calls == [expected]
+    assert not calls
     assert 'secret-for' not in response.text
     child = response.json()
+    client.app.state.runner.preflight(client.app.state.store.task(child['id'], private=True), threading.Event())
+    assert calls == [expected]
     assert child['retest_of'] == task['id'] and child['retest_ids'] == [BASIC]
     assert not child.get('target_b') and child['spec']['options']['operation'] == 'compare'
     return child

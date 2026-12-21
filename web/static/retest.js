@@ -1,5 +1,5 @@
 // One picker for original reports and model assessments. The server owns the run configuration.
-window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,statusNames,ensureReady,onCreated,renderHistory,showError}) {
+window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureReady,onCreated,renderHistory,showError}) {
   const dialog = q('#rt-dialog'), expanded = new Set();
   const modes = {consistency:'接口一致性',eval:'效果测试',perf:'性能测试'};
   const units = {consistency:'个用例',eval:'个数据集',perf:'个场景'};
@@ -100,7 +100,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,statusNames,ensur
     button.textContent = '正在检查…';
     let task;
     try {
-      if (plan.mode !== 'consistency') await ensureReady(await api(path+'/environment','POST',selection));
+      if (plan.mode !== 'consistency') await ensureReady(() => api(path+'/environment','POST',selection));
       button.textContent = '正在创建…';
       task = await api(path,'POST',selection);
     } catch (err) {
@@ -139,12 +139,12 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,statusNames,ensur
     if (searching) return matches;
     const parents = new Set(list.map(t => t.id));
     return list.filter(t => !parents.has(t.retest_of)).flatMap(t =>
-      expanded.has(t.id) ? [t,...related(t.id)] : [t]);
+      [t,...(expanded.has(t.id) ? related(t.id) : related(t.id).filter(taskQueue.active))]);
   }
   function marker(t, searching) {
     if (t.retest_of) return `<span class="rt-child">↳ 复测 · 原任务 ${short(t.retest_of)}</span>`;
-    const count = related(t.id).length;
-    if (!count || searching) return '';
+    const children = related(t.id), count = children.length;
+    if (searching || !children.some(c=>!taskQueue.active(c))) return '';
     const shown = expanded.has(t.id);
     return `<button type="button" class="rt-toggle" data-rt-toggle="${h(t.id)}" aria-expanded="${shown}">${shown?'▾':'▸'} 复测记录（${count}）</button>`;
   }
@@ -200,7 +200,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,statusNames,ensur
       const children = related(t.id);
       if (!children.length) return '';
       return `<details class="rt-records"><summary>复测记录（${children.length}）<span class="th-small">每次均与原任务对比</span></summary>${
-        children.map(c => `<div class="rt-row"><span>${h(displayDate(c.created))} · ${short(c.id)} · ${c.retest_ids.length} ${units[c.spec.mode]} · ${h(statusNames[c.status] || c.status)}</span>${view(c.id,'查看复测')}</div>`).join('')}</details>`;
+        children.map(c => `<div class="rt-row"><span>${h(displayDate(c.created))} · ${short(c.id)} · ${c.retest_ids.length} ${units[c.spec.mode]} · ${h(taskQueue.label(c))}</span>${view(c.id,'查看复测')}</div>`).join('')}</details>`;
     }
     const {rows=[],mode} = t.retest_comparison || {};
     const ranks = new Set(rows.flatMap(r => (r.metrics || []).map(m => m.rank)));

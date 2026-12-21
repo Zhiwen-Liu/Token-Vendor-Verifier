@@ -76,10 +76,21 @@ def test_start_requires_fresh_environment_and_successful_live_request(tmp_path, 
         env.groups['environment'] = {'status': 'completed', 'ready': True, 'requirements': ['core'], 'stamp': dependency_stamp()}
         env.groups['data'] = {'status': 'completed', 'ready': True, 'fingerprint': fingerprint(SPEC), 'finished': time.time(), 'stamp': dependency_stamp()}
         r = client.post('/api/tasks', json=body)
-        assert r.status_code == 409 and '401' in r.text
-        assert calls[-1][-1] == 'saved-key'
-        assert client.get('/api/tasks').json() == []
+        assert r.status_code == 201 and r.json()['status'] == 'queued' and calls == []
+        # Waiting can outlive the interactive five-minute check. Dispatch
+        # renews it offline before making the first real connectivity check.
         env.groups['data']['finished'] = time.time() - 301
+        checked = []
+        stub_probe(monkeypatch, lambda *args: checked.append(args) or {'ready': True, 'detail': 'ok'})
+        tid = r.json()['id']
+        app.state.runner.run(tid)
+        assert checked == [('data', 'arxivmath', {})]
+        assert calls[-1][-1] == 'saved-key'
+        failed, = client.get('/api/tasks').json()
+        assert failed['id'] == tid and failed['status'] == 'failed' and failed['startup_failed']
+        assert '401' in failed['error'] and 'saved-key' not in failed['error']
+        assert not (tmp_path / 'tasks' / tid / 'work').exists()
+        # The task-specific check did not renew the UI's expired check.
         assert client.post('/api/tasks', json=body).status_code == 409
         assert len(calls) == 1
 

@@ -1,10 +1,11 @@
-"""System resource monitoring via /proc — no third-party dependencies."""
+"""System resource monitoring via /proc or macOS Mach counters."""
 from __future__ import annotations
 
 import os
 import platform
 import re
 import subprocess
+import sys
 import threading
 import time
 
@@ -29,7 +30,29 @@ _cpu_cache = {'result': {'total_percent': 0, 'cores': [], 'count': 0}, 'prev': N
 _cpu_sampler_started = False
 
 
+def _mach_stats(flavor):
+    """Read CPU or VM counters without running a separate top process on macOS."""
+    import ctypes
+    try:
+        lib = ctypes.CDLL(None)
+        task = ctypes.c_uint.in_dll(lib, 'mach_task_self_')
+        host = lib.mach_host_self()
+        try:
+            values = (ctypes.c_uint * 32)()
+            count = ctypes.c_uint(len(values))
+            if lib.host_statistics(host, flavor, values, ctypes.byref(count)) == 0:
+                return values[:count.value]
+        finally:
+            lib.mach_port_deallocate(task, host)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return []
+
+
 def _parse_stat():
+    if sys.platform == 'darwin':
+        ticks = _mach_stats(3)  # HOST_CPU_LOAD_INFO, CPU_STATE_IDLE = 2
+        return {'cpu': (ticks[2], sum(ticks))} if len(ticks) == 4 else {}
     lines = _read('/proc/stat').splitlines()
     result = {}
     for line in lines:
@@ -56,7 +79,7 @@ def _cpu_sampler():
                 out[name] = round(100 * (1 - idle_d / total_d), 1) if total_d > 0 else 0.0
         total = out.pop('cpu', 0.0)
         cores = [out[k] for k in sorted(out.keys(), key=lambda x: int(x.replace('cpu', '')))]
-        _cpu_cache['result'] = {'total_percent': total, 'cores': cores, 'count': len(cores)}
+        _cpu_cache['result'] = {'total_percent': total, 'cores': cores, 'count': len(cores) or os.cpu_count() or 0}
         prev = cur
 
 
@@ -72,16 +95,23 @@ def cpu_percent(interval=None):
 
 def memory_info():
     data = {}
-    for line in _read('/proc/meminfo').splitlines():
-        m = re.match(r'(\w+):\s+(\d+)', line)
-        if m:
-            data[m.group(1)] = int(m.group(2)) * 1024
+    if sys.platform == 'darwin':
+        vm = _mach_stats(2)  # HOST_VM_INFO, inactive pages are reclaimable.
+        if len(vm) >= 3:
+            page = os.sysconf('SC_PAGE_SIZE')
+            data.update(MemTotal=os.sysconf('SC_PHYS_PAGES') * page, MemFree=vm[0] * page,
+                        MemAvailable=(vm[0] + vm[2]) * page)
+    else:
+        for line in _read('/proc/meminfo').splitlines():
+            m = re.match(r'(\w+):\s+(\d+)', line)
+            if m:
+                data[m.group(1)] = int(m.group(2)) * 1024
     total = data.get('MemTotal', 0)
     free = data.get('MemFree', 0)
-    available = data.get('MemAvailable', 0)
     buffers = data.get('Buffers', 0)
     cached = data.get('Cached', 0)
-    used = total - free - buffers - cached
+    available = data.get('MemAvailable', free + buffers + cached)
+    used = total - available
     swap_total = data.get('SwapTotal', 0)
     swap_free = data.get('SwapFree', 0)
     return {'total': total, 'used': max(used, 0), 'free': free,

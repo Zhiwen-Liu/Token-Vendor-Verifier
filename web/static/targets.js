@@ -1,6 +1,6 @@
 // Keep the request ID distinct from its local classification, even on the two live sides.
 window.TVVTargets = function ({q, state, api, targetB}) {
-  let reloadId = 0;
+  let reloadId = 0, exclusive = false;
   let prefs = {standards: [], routes: []};
   const canonical = name => prefs.standards.find(m => m.toLowerCase() === name.toLowerCase());
   const byId = id => state.connections.find(o => o.id === id);
@@ -21,7 +21,7 @@ window.TVVTargets = function ({q, state, api, targetB}) {
     const route = () => routes().find(r => r.channel === normalized());
     const history = () => route()?.models || [];
     const supplier = () => route()?.provider_name || (normalized() ? '' : getObject()?.name || '');
-    let previous, lastChannel = '', fetched = [], generation = 0;
+    let previous, lastChannel = '', fetched = [], generation = 0, fetching = false;
     const group = document.createElement('small');
     group.className = 'tvv-group';
     standard.parentElement.append(group);
@@ -106,6 +106,13 @@ window.TVVTargets = function ({q, state, api, targetB}) {
       list();
       search.focus();
     }
+    function updateDiscovery() {
+      const valid = !normalized() || /^[0-9A-Za-z_.:-]{1,128}$/.test(normalized());
+      discover.disabled = exclusive || fetching || !previous || !!state.replay || !valid;
+      discover.title = exclusive ? '性能压测独占运行，可手动输入模型' :
+        state.replay ? '重放沿用原任务端点，可直接输入请求模型' : '使用当前对象和渠道获取候选列表';
+      return valid;
+    }
     function restore({reset = false} = {}) {
       const current = getObject()?.id || '';
       if (reset && previous !== undefined && current !== previous) {
@@ -118,11 +125,9 @@ window.TVVTargets = function ({q, state, api, targetB}) {
       fetched = [];
       close();
       message('');
-      const validChannel = !normalized() || /^[0-9A-Za-z_.:-]{1,128}$/.test(normalized());
-      discover.disabled = !current || !!state.replay || !validChannel;
-      if (!validChannel) message('请检查渠道号，最多 128 位，支持字母、数字和 - _ . :');
+      fetching = false;
+      if (!updateDiscovery()) message('请检查渠道号，最多 128 位，支持字母、数字和 - _ . :');
       discover.textContent = '获取模型列表';
-      discover.title = state.replay ? '重放沿用原任务端点，可直接输入请求模型' : '使用当前对象和渠道获取候选列表';
       q('#channels-' + side).replaceChildren(...routes().filter(r => r.channel)
         .map(r => new Option(r.provider_name, r.channel)));
       q('#standards-' + side).replaceChildren(...prefs.standards.map(s => new Option(s, s)));
@@ -138,7 +143,8 @@ window.TVVTargets = function ({q, state, api, targetB}) {
       const current = getObject();
       if (!current || state.replay) return;
       const seq = ++generation;
-      discover.disabled = true;
+      fetching = true;
+      updateDiscovery();
       close();
       message('正在获取模型列表…');
       try {
@@ -151,7 +157,10 @@ window.TVVTargets = function ({q, state, api, targetB}) {
       } catch (error) {
         if (seq === generation) message(error.message);
       } finally {
-        if (seq === generation) discover.disabled = false;
+        if (seq === generation) {
+          fetching = false;
+          updateDiscovery();
+        }
       }
     };
     search.oninput = list;
@@ -183,7 +192,7 @@ window.TVVTargets = function ({q, state, api, targetB}) {
       restore();
     });
     channel.addEventListener('change', () => { channel.value = normalized(); });
-    return {restore};
+    return {restore,updateDiscovery};
   }
 
   const a = config('a', () => state.replay?.object || byId(state.connectionId), q('#th-model'),
@@ -192,6 +201,12 @@ window.TVVTargets = function ({q, state, api, targetB}) {
     q('#interface-standard-b'), q('#interface-provider-b'), q('#interface-channel-b'));
   return {
     a, b,
+    setExclusive(value) {
+      if (exclusive === value) return;
+      exclusive = value;
+      a.updateDiscovery();
+      b.updateDiscovery();
+    },
     async reload() {
       const id = ++reloadId;
       const response = await api('/targets');

@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 import json
 import shutil
+import threading
 
 import httpx
 import pytest
@@ -435,7 +436,9 @@ def test_console_reference_snapshot_survives_deletion_and_checks_conditions(tmp_
         snapshot = json.loads((dest / 'reference.json').read_text())
         assert snapshot['identity']['provider_name'] == '智谱原厂'
         assert task['spec']['options']['provider-name'] == '候选-B'
-        assert client.post('/api/tasks', json=body).status_code == 409
+        second = client.post('/api/tasks', json=body)
+        assert second.status_code == 201 and second.json()['queue_position'] == 2
+        assert client.post('/api/tasks/' + second.json()['id'] + '/cancel').json()['cancelled']
         artifacts = dest / 'artifacts/consistency'
         artifacts.mkdir(parents=True)
         shutil.copy2(dest / 'reference.json', artifacts / 'reference.json')
@@ -443,6 +446,7 @@ def test_console_reference_snapshot_survives_deletion_and_checks_conditions(tmp_
         assert client.delete('/api/tasks/' + record['id']).status_code == 200
         replay = client.post('/api/tasks/' + task['id'] + '/replay', json=body)
         assert replay.status_code == 201, replay.text
+        app.state.runner.preflight(store.task(replay.json()['id'], private=True), threading.Event())
         store.execute("UPDATE tasks SET status='interrupted' WHERE id=?", (replay.json()['id'],))
         body['options']['output-tokens'] = '1024'
         rejected = client.post('/api/tasks/' + task['id'] + '/replay', json=body)
@@ -528,6 +532,8 @@ def test_existing_connectivity_is_reused_once_per_protocol(tmp_path, monkeypatch
                    'case_ids': ['openai__basic_chat', 'openai__stream_basic'], 'options': {'operation': 'record'}}
         result = client.post('/api/tasks', json=payload)
         assert result.status_code == 201, result.text
+        assert result.json()['status'] == 'queued' and not calls
+        app.state.runner.preflight(app.state.store.task(result.json()['id'], private=True), threading.Event())
         assert calls == ['openai']
         assert result.json()['spec']['protocols'] == ['openai']
 

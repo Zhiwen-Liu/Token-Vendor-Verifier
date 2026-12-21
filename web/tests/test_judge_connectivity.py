@@ -1,4 +1,5 @@
 import json
+import threading
 
 from web.tests.auth_helpers import AuthenticatedClient as TestClient, create_app
 import httpx
@@ -80,16 +81,25 @@ def test_task_start_rechecks_judge_and_rejects_failed_judge(tmp_path, monkeypatc
         obj = client.post('/api/objects', json={'name': 'target', 'url': 'https://target.example/v1', 'api_key': 'target-secret'}).json()
         body = {'object_id': obj['id'], 'model': 'target-model', 'mode': 'eval', 'options': {'judge-model': 'my-judge', 'judge-url': 'https://judge.example/v1'}, 'judge_api_key': 'judge-secret', **selection}
         assert client.post('/api/judge-connectivity', json={'model': 'my-judge', 'url': 'https://judge.example/v1', 'api_key': 'judge-secret'}).json()['ready']
+        result = client.post('/api/tasks', json=body)
+        following = client.post('/api/tasks', json=body)
+        assert result.status_code == following.status_code == 201
+        assert 'judge-secret' not in result.text + following.text
+        assert len(calls) == 1  # only the explicit, manual judge check
         judge_ready[0] = False
-        result = client.post('/api/tasks', json=body)
-        assert result.status_code == 409 and '裁判模型连通性检查失败' in result.text
-        assert client.get('/api/tasks').json() == []
-        assert calls[-2:] == [('https://target.example/v1', 'target-model', 'openai', 'target-secret'), ('https://judge.example/v1', 'my-judge', 'openai', 'judge-secret')]
+        tid = result.json()['id']
+        app.state.runner.run(tid)
+        failed = client.get('/api/tasks/' + tid).json()
+        assert failed['status'] == 'failed' and failed['startup_failed']
+        assert '裁判模型连通性检查失败' in failed['error']
+        expected = [('https://target.example/v1', 'target-model', 'openai', 'target-secret'),
+                    ('https://judge.example/v1', 'my-judge', 'openai', 'judge-secret')]
+        assert calls[1:] == expected
         judge_ready[0] = True
-        result = client.post('/api/tasks', json=body)
-        assert result.status_code == 201
-        assert 'judge-secret' not in result.text
-        assert app.state.store.task(result.json()['id'], private=True)['secrets']['judge_api_key'] == 'judge-secret'
+        queued = app.state.store.task(following.json()['id'], private=True)
+        assert queued['status'] == 'queued' and queued['secrets']['judge_api_key'] == 'judge-secret'
+        app.state.runner.preflight(queued, threading.Event())
+        assert calls[3:] == expected
 
 
 def test_non_judge_task_does_not_call_judge(tmp_path, monkeypatch):
@@ -100,8 +110,10 @@ def test_non_judge_task_does_not_call_judge(tmp_path, monkeypatch):
     with TestClient(create_app(tmp_path, run_jobs=False), headers=HEADERS) as client:
         obj = client.post('/api/objects', json={'name': 'target', 'url': 'https://target.example/v1'}).json()
         result = client.post('/api/tasks', json={'object_id': obj['id'], 'model': 'target', 'mode': 'eval', 'datasets': ['arxivmath'], 'options': {'judge-model': 'unused'}, 'judge_api_key': 'unused'})
-        assert result.status_code == 201 and len(calls) == 1
-        assert calls[0][1] == 'target'
+        assert result.status_code == 201 and not calls
+        queued = client.app.state.store.task(result.json()['id'], private=True)
+        client.app.state.runner.preflight(queued, threading.Event())
+        assert len(calls) == 1 and calls[0][1] == 'target'
 
 
 def test_judge_defaults_follow_framework_file(tmp_path, monkeypatch):

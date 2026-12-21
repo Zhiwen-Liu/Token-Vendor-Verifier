@@ -183,14 +183,19 @@ def _score(value, unit):
     return '—' if value is None else f'{value:g}{unit}'
 
 
-def comparison(store, child):
-    """Compare only to the pinned parent, never to an earlier retest."""
+def load_snapshot(store, child):
     path = store.directory / 'tasks' / child['id'] / 'retest-source.json'
     if path.is_symlink() or not path.is_file():
         raise ValueError('原任务复测快照缺失')
     source = json.loads(path.read_text())
     if baselines.digest(source) != child['retest_digest']:
         raise ValueError('原任务复测快照校验失败')
+    return source
+
+
+def comparison(store, child):
+    """Compare only to the pinned parent, never to an earlier retest."""
+    source = load_snapshot(store, child)
     mode = child['spec']['mode']
     if mode == 'consistency':
         fresh = {row['id']: row for row in retest_interface.outcomes(store, child)}

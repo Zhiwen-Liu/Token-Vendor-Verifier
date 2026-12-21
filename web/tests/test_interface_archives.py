@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import gzip
 import json
+import threading
 
 import httpx
 import pytest
@@ -161,6 +162,9 @@ def test_compare_archive_option_a_soft_expiry_sync_b_and_from_direct_task(tmp_pa
             'options': {'operation': 'direct', 'profile': 'zhipu', 'provider-name': '官方A'},
         }
         td = client.post('/api/tasks', json=direct_body).json()
+        assert td['status'] == 'queued' and not conn_calls
+        app.state.runner.preflight(store.task(td['id'], private=True), threading.Event())
+        assert [call[0] for call in conn_calls] == [obj_a['url'], obj_b['url']]
         fd = store.directory / 'tasks' / td['id']
         asyncio.run(execute_pair(
             td['spec'], obj_a, obj_b, ('sk-secret-a-12345', 'sk-secret-b-67890'),
@@ -216,9 +220,11 @@ def test_compare_archive_option_a_soft_expiry_sync_b_and_from_direct_task(tmp_pa
 
         tc = client.post('/api/tasks', json=cmp_ok)
         assert tc.status_code == 201, tc.text
+        cmp_task = tc.json()
+        assert cmp_task['status'] == 'queued' and not conn_calls
+        app.state.runner.preflight(store.task(cmp_task['id'], private=True), threading.Event())
         # Connectivity checked ONLY for Platform B (never Platform A!).
         assert len(conn_calls) == 1 and conn_calls[0][0] == 'http://b.example/v1'
-        cmp_task = tc.json()
         fc = store.directory / 'tasks' / cmp_task['id']
         ref_snap = json.loads((fc / 'reference.json').read_text(encoding='utf-8'))
         asyncio.run(execute(cmp_task['spec'], obj_b['url'], '', fc / 'work/consistency/results', reference=ref_snap, transport=transport('openai')))

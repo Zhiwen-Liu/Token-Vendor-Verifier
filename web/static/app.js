@@ -271,7 +271,7 @@
       q('#th-selection-detail').textContent=chosen.length===1?base+' · '+(r||chosen[0].repeats)+' 轮 · 并发 '+(b||chosen[0].batch):base+' · '+(r?r+' 轮':'轮次按各数据集默认')+' · '+(b?'并发 '+b:'并发按各数据集默认');
     }
   }
-  const statusNames={queued:'等待运行',running:'运行中',paused:'已暂停',succeeded:'执行完成',partial:'部分完成',early_stopped:'达到阈值早停',failed:'执行失败',interrupted:'已中断'};
+  const statusNames={queued:'排队中',running:'运行中',paused:'已暂停',succeeded:'执行完成',partial:'部分完成',early_stopped:'达到阈值早停',failed:'执行失败',interrupted:'已中断'};
   let tasks=[],currentTask=null,loadingTask=false,tasksRequest=null,tasksKnown=false;
   let environmentJob=null,environmentBusy=false,starting=false,environmentSelection={},connectionSelection='',judgeSelection='';
   let environmentFlowScopes=new Set();
@@ -281,7 +281,8 @@
   const displayDate=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—';
   const comparison=window.TVVComparisons({q,api,state,displayDate,renderStages,viewTask,renderHistory,showError,
     current:()=>currentTask,tasks:()=>tasks});
-  const retest=window.TVVRetest({root,q,api,esc,displayDate,tasks:()=>tasks,statusNames,ensureReady,renderHistory,showError,
+  const taskQueue=window.TVVTaskQueue({q,esc,tasks:()=>tasks,statusNames,taskModelLabel,taskTargetSummary,providerExtra,duration,formatBytes});
+  const retest=window.TVVRetest({root,q,api,esc,displayDate,tasks:()=>tasks,taskQueue,ensureReady,renderHistory,showError,
     onCreated:async(task,trigger)=>{
       state.taskTab='results';
       assessment.trackRetest(task.id,trigger);
@@ -289,9 +290,13 @@
       await loadTasks();
     }});
   const assessment=window.TVVAssessment({q,api,state,displayDate,esc,viewTask,showError,retest,tasks:()=>tasks});
-  const activeTask=()=>tasks.find(t=>['queued','running'].includes(t.status));
+  const hasActiveTasks=()=>tasks.some(taskQueue.active);
+  const performanceRunning=()=>tasks.some(t=>t.status==='running'&&t.spec.mode==='perf');
   function duration(seconds){const n=Math.max(0,Math.floor(seconds||0));return (n>=3600?Math.floor(n/3600)+' 小时 ':'')+(n>=60?Math.floor(n%3600/60)+' 分 ':'')+(n%60)+' 秒';}
   function taskProgressMarkup(task,compact=false){
+    if(task.status==='queued')return taskQueue.waiting(task,compact);
+    if(task.starting)return '<div class="th-small">'+esc(task.startup_wait||'正在执行启动前检查…')+'</div>';
+    if(task.startup_failed)return compact?'':'<div class="th-small">启动前检查未通过，请查看上方原因。</div>';
     const p=task.progress||{stage:statusNames[task.status],percent:task.status==='succeeded'?100:null,active:['queued','running'].includes(task.status)};
     const count=p.total?`${p.completed} / ${p.total} ${p.unit}`:'';
     const percent=p.percent===null||p.percent===undefined?null:p.percent;
@@ -319,8 +324,10 @@
     return t.object.name;
   }
   function renderTaskAvailability(){
-    const task=activeTask();q('#web-active-task').hidden=!task;
-    if(task){q('#web-active-task-name').textContent=taskModelLabel(task)+' · '+taskTargetSummary(task)+' · '+task.id.slice(0,8);q('#web-active-task-progress').innerHTML=taskProgressMarkup(task);}
+    taskQueue.render();
+    q('#web-queue-note').textContent=performanceRunning()
+      ?'性能压测独占运行，已暂停手动检查。可以继续提交，新任务将按顺序等待。'
+      :'可以继续提交，任务按顺序启动，性能压测独占运行。全部任务结束后可以准备或清理环境。';
     environmentButtons();
   }
   function feedback(message,kind='success'){
@@ -349,7 +356,7 @@
     const text=await response.text();
     let data={};
     try{data=text?JSON.parse(text):{};}catch{if(!response.ok)throw new Error('服务响应异常（HTTP '+response.status+'）');throw new Error('服务返回了非 JSON 响应');}
-    if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail||('HTTP '+response.status)));
+    if(!response.ok)throw Object.assign(new Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail||('HTTP '+response.status))),{status:response.status});
     return data;
   }
   function save(){
@@ -476,7 +483,7 @@
     qa('.th-readiness-group').forEach(el=>el.hidden=isInterface);
     q('#web-cleanup-confirm').hidden=true;
     q('#th-protocol').parentElement.querySelector('.th-default').textContent=defaultRules['th-protocol'];
-    q('#web-start-note').textContent=isInterface?interfaceUI.startNoteText():'已就绪后可直接开始测试，无需再次准备。开始前复用有效检查并验证服务连通性；发现缺失项时由你选择准备，不会自动安装或下载。';
+    q('#web-start-note').textContent=isInterface?interfaceUI.startNoteText():'提交后按顺序自动执行。运行前核对环境、数据和模型连通性，不会自动安装或下载。';
     renderConnections();renderDatasets();update();renderStages();
   }
   async function loadObjects(){state.connections=await api('/objects');state.connectionsLoaded=true;if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';await targetUI.reload();connectionSelection='';q('#web-connection-result').textContent='尚未检查';renderConnections();renderStages();update();}
@@ -507,7 +514,7 @@
     const eligible=tasks.filter(t=>t.spec.mode==='consistency'&&!['queued','running'].includes(t.status)&&interfaceUI.supportsArchive(t));
     const select=q('#web-arc-task');
     select.replaceChildren(...eligible.map(t=>new Option([
-      taskModelLabel(t),taskTargetSummary(t),displayDate(t.created),statusNames[t.status]||t.status,'#'+t.id.slice(0,8)
+      taskModelLabel(t),taskTargetSummary(t),displayDate(t.created),taskQueue.label(t),'#'+t.id.slice(0,8)
     ].join(' · '),t.id)));
     select.disabled=q('#web-arc-transfer').disabled=!eligible.length;
     if(!eligible.length)select.add(new Option('暂无可导入任务',''));
@@ -564,18 +571,11 @@
           }
         }
         const dsTags=dsNames.map(n=>'<span class="th-dataset-tag">'+esc(n)+'</span>').join('');
-        const displayStatus=t.paused?'已暂停':(statusNames[t.status]||t.status);
-        const statusKey=t.paused?'paused':t.status;
-        const statusBadge='<span class="th-task-badge" data-status="'+esc(statusKey)+'">'+esc(displayStatus)+'</span>';
-        const progress=t.progress?taskProgressMarkup(t,true):'';
-        const isActive=['queued','running'].includes(t.status);
-        const pauseBtn=t.spec.mode!=='consistency'&&t.status==='running'&&!t.paused?'<button type="button" class="th-task-action" data-pause-task="'+t.id+'">暂停</button>':'';
-        const resumeBtn=t.paused?'<button type="button" class="th-task-action" data-resume-task="'+t.id+'">恢复</button>':'';
-        const continueBtn=t.can_continue?'<button type="button" class="th-task-action" data-continue-task="'+t.id+'">继续</button>':'';
-        const retryFailedBtn=t.can_retry_failed?'<button type="button" class="th-task-action" data-retry-failed="'+t.id+'">补跑失败</button>':'';
+        const statusBadge=taskQueue.badge(t);
+        const isActive=taskQueue.active(t);
+        const progress=isActive?taskProgressMarkup(t,true):'';
         const importBtn=t.spec.mode!=='consistency'&&t.status==='succeeded'?'<button type="button" class="th-task-action" data-import-task="'+t.id+'">导入实测基线</button>':'';
-        const stopBtn=isActive?'<button type="button" class="th-task-action th-task-delete" data-stop-task="'+t.id+'">终止</button>':'';
-        const deleteBtn='<button type="button" class="th-task-action th-task-delete" data-delete-task="'+t.id+'"'+(isActive?' disabled':'')+'>删除</button>';
+        const deleteBtn=isActive?'':'<button type="button" class="th-task-action th-task-delete" data-delete-task="'+t.id+'">删除</button>';
         const extraA=providerExtra(t.spec.options?.['provider-name'],t.object?.name,t.spec?.model);
         const sideLabel=(name,extra,ch)=>esc(name)+(extra?'<span class="th-small">（'+esc(extra)+'）</span>':'')+(ch?' <span class="th-dataset-tag">渠道 '+esc(ch)+'</span>':'');
         let targetLine='';
@@ -589,8 +589,10 @@
           targetLine='<div class="th-task-pair"><span class="th-side-tag is-obj">对象</span><span>'+sideLabel(t.object.name,extraA,t.spec.options?.channel)+'</span></div>';
         }
         const taskCell='<div class="th-task-head"><strong class="th-task-model">'+esc(taskModelLabel(t))+'</strong><span class="th-task-id">#'+esc(t.id.slice(0,8))+'</span></div>'+targetLine+retest.marker(t,!!search);
-        const replayBtn=t.retest_of?'':'<button type="button" class="th-task-action" data-replay-task="'+t.id+'">重放</button>';
-        return '<tr><td>'+taskCell+'</td><td><div class="th-dataset-tags" style="margin-top:0">'+dsTags+'</div></td><td>'+statusBadge+progress+'</td><td><small class="th-note">'+esc(displayDate(t.created))+(t.finished?'<br>'+esc(displayDate(t.finished)):'')+'</small></td><td><div class="th-task-actions"><button type="button" class="th-task-action" data-view-task="'+t.id+'">查看结果</button>'+replayBtn+continueBtn+retryFailedBtn+importBtn+pauseBtn+resumeBtn+stopBtn+deleteBtn+'</div></td></tr>';
+        const replayBtn=t.retest_of||isActive?'':'<button type="button" class="th-task-action" data-replay-task="'+t.id+'">重放</button>';
+        const viewBtn='<button type="button" class="th-task-action" data-view-task="'+t.id+'">'+(isActive||t.startup_failed?'查看任务':'查看结果')+'</button>';
+        const timing=t.queued_resume?'<br>续跑入队 '+esc(displayDate(t.queued_at)):t.finished?'<br>'+esc(displayDate(t.finished)):'';
+        return '<tr><td>'+taskCell+'</td><td><div class="th-dataset-tags" style="margin-top:0">'+dsTags+'</div></td><td>'+statusBadge+progress+'</td><td><small class="th-note">'+esc(displayDate(t.created))+timing+'</small></td><td><div class="th-task-actions">'+viewBtn+replayBtn+taskQueue.actions(t)+importBtn+deleteBtn+'</div></td></tr>';
       }).join(''):'<tr><td colspan="5">'+esc(emptyMsg)+'</td></tr>';
     comparison.history(filtered);
     if(focusedBatch)qa('[data-compare-task]').find(n=>n.dataset.compareTask===focusedBatch)?.focus({preventScroll:true});
@@ -634,17 +636,16 @@
       if(state.mode==='consistency'&&interfaceUI.operation()==='offline_compare'){
         buttonBusy(b,true,'正在离线对比…');
         const task=await interfaceUI.startOfflineCompare();
-        state.replay=null;await viewTask(task.id);await loadTasks();save();feedback('离线对比已完成（0 请求）');
+        state.replay=null;state.taskTab='results';await viewTask(task.id);await loadTasks();save();feedback('离线对比已完成（0 请求）');
         return;
       }
       await loadTasks();
-      if(activeTask())throw new Error('已有测试任务正在进行，请等待结束后再开始测试');
       if(['custom','measured'].includes(body.baseline)&&!body.baseline_model)throw new Error('请选择参考模型');
       if(body.baseline==='perf_measured'&&!body.baseline_model)throw new Error('请选择本地实测参考对象');
       if(body.baseline==='missing'||body.baseline==='')throw new Error('请选择有效的参考基线');
       targetUI.validate(body);
       buttonBusy(b,true,'正在检查就绪状态…');
-      const ready=body.mode==='consistency'?{environment:true,data:true}:await api('/environment/readiness','POST',environmentBody());
+      const ready=body.mode==='consistency'||hasActiveTasks()?{environment:true,data:true}:await api('/environment/readiness','POST',environmentBody());
       if(!ready.environment||!ready.data){
         environmentFlowScopes=new Set();
         for(const scope of ['environment','data']){
@@ -684,7 +685,7 @@
         if(!confirm(err.message+'\n继续测试并允许混合来源？'))return;
         body.options['allow-mixed']='1'; task=await submit();
       }
-      state.replay=null;
+      state.replay=null;state.taskTab='results';
       targetUI.reload().catch(showError);
       if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';q('#web-judge-key').value='';judgeSelection='';q('#web-judge-connection-result').textContent='尚未检查';await viewTask(task.id);await loadTasks();save();feedback('测试任务已创建，可查看运行状态');
     }finally{starting=false;buttonBusy(b,false);environmentButtons();loadTasks().catch(showError);}
@@ -711,23 +712,27 @@
     const busy=environmentBusy||environmentJob?.status==='running';
     const action=environmentBusy?environmentAction:environmentJob?.action;
     const activeScope=environmentBusy?environmentScope:environmentJob?.scope;
+    const exclusive=performanceRunning(),active=hasActiveTasks();
+    targetUI.setExclusive(exclusive);
+    for(const b of qa('[data-evalscope-version]'))b.disabled=active||busy||starting;
+    for(const b of qa('#web-check-connection,#web-check-judge-connection'))b.disabled=exclusive||pendingButtons.has(b.id);
     for(const scope of ['environment','data']){
       for(const name of ['check','prepare','clean']){
         const b=q('#web-'+name+'-'+scope);
-        const active=activeScope===scope&&action===name;
-        buttonBusy(b,busy&&active,{check:'检查中…',prepare:'准备中…',clean:'清理中…'}[name]);
-        b.disabled=busy||starting;
+        const current=activeScope===scope&&action===name;
+        buttonBusy(b,busy&&current,{check:'检查中…',prepare:'准备中…',clean:'清理中…'}[name]);
+        b.disabled=busy||starting||(name==='check'?exclusive:active);
       }
       const stopBtn=q('#web-stop-'+scope);
       if(stopBtn){stopBtn.hidden=!(busy&&activeScope===scope);stopBtn.disabled=false;}
     }
     const isOffline=state.mode==='consistency'&&interfaceUI.operation()==='offline_compare';
-    q('#web-start').disabled=isOffline?starting:(busy||starting||!tasksKnown||!!activeTask());
+    q('#web-start').disabled=isOffline?starting:(busy||starting||!tasksKnown);
     if(!starting){
       const idleLabel=state.mode==='consistency'?interfaceUI.startButtonLabel():'开始测试';
-      buttonText(q('#web-start'),isOffline?idleLabel:(!tasksKnown?'正在确认任务状态…':activeTask()?'等待当前任务结束':idleLabel));
+      buttonText(q('#web-start'),isOffline||tasksKnown?idleLabel:'正在确认任务状态…');
     }
-    q('#web-confirm-cleanup').disabled=busy||starting||!cleanupPlan?.items.length;
+    q('#web-confirm-cleanup').disabled=busy||starting||active||!cleanupPlan?.items.length;
   }
   function renderEnvironment(){
     environmentButtons();
@@ -838,6 +843,9 @@
     return ensureReady(checkBody);
   }
   async function ensureReady(checkBody){
+    await loadTasks();
+    if(hasActiveTasks())return;
+    if(typeof checkBody==='function')checkBody=await checkBody();
     const ready=await api('/environment/readiness','POST',checkBody);
     for(const scope of ['environment','data']){
       if(ready[scope])continue;
@@ -923,24 +931,19 @@
     const hasSummary=t.eval_results.length>0||t.perf_results.length>0;
     const modeLabel=t.spec.mode==='consistency'?'接口一致性':t.spec.mode==='eval'?'效果评测':'性能压测';
     q('#web-task-title').textContent=taskModelLabel(t)+' · '+taskTargetSummary(t)+' · '+modeLabel+(t.retest_of?' · 复测':'');
-    q('#web-task-meta').textContent='#'+t.id.slice(0,8)+' · '+(t.target_b?'A '+t.object.name+' / B '+t.target_b.name:'对象 '+t.object.name)+' · 创建于 '+displayDate(t.created)+(t.finished?' · 结束于 '+displayDate(t.finished):'');
-    q('#web-task-status').textContent=t.paused?'已暂停':(statusNames[t.status]||t.status);const issue=[t.error,t.archive_error&&'存档写入异常，可从本任务重新转存。'+t.archive_error].filter(Boolean).join(' · ');
+    const timing=t.queued_resume?' · 续跑提交于 '+displayDate(t.queued_at):t.finished?' · 结束于 '+displayDate(t.finished):'';
+    q('#web-task-meta').textContent='#'+t.id.slice(0,8)+' · '+(t.target_b?'A '+t.object.name+' / B '+t.target_b.name:'对象 '+t.object.name)+' · 创建于 '+displayDate(t.created)+timing;
+    const controls='<span id="web-task-status">'+taskQueue.badge(t)+'</span>'+taskQueue.actions(t,true);
+    const actionBar=q('#web-task-actions');
+    if(actionBar.innerHTML!==controls)actionBar.innerHTML=controls;
+    const issue=t.queued_resume?'':[t.error,t.archive_error&&'存档写入异常，可从本任务重新转存。'+t.archive_error].filter(Boolean).join(' · ');
     q('#web-task-error').hidden=!issue;q('#web-task-error').textContent=issue;
-    const stopEl=q('#web-task-stop');if(stopEl)stopEl.remove();
-    const pauseEl=q('#web-task-pause');if(pauseEl)pauseEl.remove();
-    const contEl=q('#web-task-continue');if(contEl)contEl.remove();
-    const retryEl=q('#web-task-retry-failed');if(retryEl)retryEl.remove();
-    const container=q('#web-task-status').parentElement;
-    if(['queued','running'].includes(t.status)){
-      if(t.spec.mode!=='consistency'&&t.status==='running'&&!t.paused){const pb=document.createElement('button');pb.type='button';pb.className='th-link-button';pb.id='web-task-pause';pb.dataset.pauseTask=t.id;pb.textContent='暂停';pb.style.marginLeft='12px';container.appendChild(pb);}
-      if(t.paused){const rb=document.createElement('button');rb.type='button';rb.className='th-link-button';rb.id='web-task-pause';rb.dataset.resumeTask=t.id;rb.textContent='恢复';rb.style.marginLeft='12px';container.appendChild(rb);}
-      const sb=document.createElement('button');sb.type='button';sb.className='th-link-button th-task-delete';sb.id='web-task-stop';sb.dataset.stopTask=t.id;sb.textContent='终止';sb.style.marginLeft='8px';container.appendChild(sb);
-    }
-    if(t.can_continue){const cb=document.createElement('button');cb.type='button';cb.className='th-link-button';cb.id='web-task-continue';cb.dataset.continueTask=t.id;cb.textContent='继续执行';cb.style.marginLeft='12px';container.appendChild(cb);}
-    if(t.can_retry_failed){const rb=document.createElement('button');rb.type='button';rb.className='th-link-button';rb.id='web-task-retry-failed';rb.dataset.retryFailed=t.id;rb.textContent='补跑失败样本';rb.style.marginLeft='8px';container.appendChild(rb);}
     q('#web-task-progress').innerHTML=taskProgressMarkup(t);
-    for(const tab of ['results','config','reports'])q('#web-task-'+tab).hidden=state.taskTab!==tab;
-    qa('[data-task-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.taskTab===state.taskTab)));
+    const waiting=t.status==='queued'||t.starting||(t.startup_failed&&!hasSummary&&!t.interface_results);
+    const selectedTab=waiting&&state.taskTab==='results'?'config':state.taskTab;
+    q('[data-task-tab="results"]').hidden=waiting;
+    for(const tab of ['results','config','reports'])q('#web-task-'+tab).hidden=selectedTab!==tab;
+    qa('[data-task-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.taskTab===selectedTab)));
     let results=t.spec.mode==='consistency'?interfaceUI.results(t,state.reportCase):'';
     if(t.eval_results.length){
       const blRow=id=>t.baseline_rows?.find(b=>b.dataset_id===id);
@@ -1144,9 +1147,27 @@
     q('#web-artifacts').innerHTML=files.join('')||'<p class="th-note">报告尚未生成。</p>';
   }
   let lastTaskRenderStatus=null,lastResultsMarkup='',pendingTaskRefresh=false;
+  function leaveCancelledTask(id){
+    if(state.taskId!==id)return;
+    state.taskId='';currentTask=null;
+    if(state.stage===4){
+      state.stage=3;
+      renderStages();
+      q('[data-history-view="tasks"]').click();
+    }
+  }
+  async function cancelQueued(id){
+    const result=await api('/tasks/'+id+'/cancel','POST');
+    leaveCancelledTask(id);
+    // A list request started before cancellation may still contain the removed task.
+    if(tasksRequest)await tasksRequest;
+    await loadTasks();
+    feedback(result.restored?'已取消续跑，原中断记录已保留':'已取消排队');
+  }
   async function viewTask(id,caseId=''){
     state.reportCase=caseId;
     state.taskId=id;state.stage=4;lastTaskRenderStatus=null;lastResultsMarkup='';
+    q('#web-task-actions').replaceChildren();
     const logEl=q('#web-task-log');
     if(logEl){delete logEl.dataset.lastLog;logEl.textContent='正在加载运行日志…';logEl.scrollTop=0;}
     renderStages();q('#web-task-title').textContent='正在加载任务…';
@@ -1158,7 +1179,8 @@
     if(!state.taskId)return;
     if(loadingTask){pendingTaskRefresh=true;return;}
     loadingTask=true;
-    try{const id=state.taskId;const [task,log]=await Promise.all([api('/tasks/'+id),api('/tasks/'+id+'/logs')]);if(id===state.taskId){
+    const id=state.taskId;
+    try{const [task,log]=await Promise.all([api('/tasks/'+id),api('/tasks/'+id+'/logs')]);if(id===state.taskId){
       const prevStatus=currentTask?.status;
       const statusChanged=!currentTask||currentTask.status!==task.status||lastTaskRenderStatus!==task.status;
       currentTask=task;
@@ -1168,7 +1190,13 @@
       state.historyTab=task.spec.mode==='consistency'?'consistency':task.spec.mode==='perf'?'perf':'eval';
       if(statusChanged||['queued','running'].includes(task.status)){renderTask();lastTaskRenderStatus=task.status;}
       renderLogView(q('#web-task-log'),log.text||'等待运行日志…',['queued','running'].includes(task.status));
-    }}finally{
+    }}catch(err){
+      if(id!==state.taskId)return;
+      if(err.status!==404)throw err;
+      leaveCancelledTask(id);
+      await loadTasks();
+      feedback('任务已移除','warning');
+    }finally{
       loadingTask=false;
       if(pendingTaskRefresh){pendingTaskRefresh=false;refreshTask().catch(()=>{});}
     }
@@ -1192,7 +1220,7 @@
       if(b.id==='th-cancel-delete-object'){pendingDeleteId='';q('#th-delete-object-confirm').hidden=true;return;}
       if(b.id==='th-confirm-delete-object'){await withButton(b,'删除中…',deleteConnection);return;}
       if(b.id==='web-start'){await startTask();return;}
-      if(b.id==='web-view-active-task'){const task=activeTask();if(task)await viewTask(task.id);return;}
+      if(b.dataset.liveTask){state.taskTab='results';await viewTask(b.dataset.liveTask);return;}
       if(b.id==='web-check-connection'){await withButton(b,'检查中…',checkConnection);return;}
       if(b.id==='web-check-judge-connection'){await withButton(b,'检查中…',checkJudgeConnection);return;}
       for(const scope of ['environment','data']){
@@ -1229,7 +1257,7 @@
         return;
       }
       if(b.dataset.evalscopeVersion){
-        if(environmentBusy||starting||activeTask())throw new Error('请等待当前测试或环境操作完成');
+        if(environmentBusy||starting||hasActiveTasks())throw new Error('请等待当前测试或环境操作完成');
         const version=b.dataset.evalscopeVersion;
         if(confirm('确认将评测环境切换为 EvalScope '+version+'？此操作会安装依赖，并使环境和数据检查结果失效。')){
           await withButton(b,'准备版本中…',()=>runEnvironment(true,'environment',false,version));
@@ -1239,11 +1267,12 @@
       if(b.dataset.skipItem){await api('/environment/stop-item','POST',{item_id:b.dataset.skipItem});return;}
       if(b.dataset.replayTask){await withButton(b,'载入中…',()=>replayTask(b.dataset.replayTask));return;}
       if(b.dataset.deleteTask){if(confirm('确定删除此任务及其报告？'))await withButton(b,'删除中…',async()=>{await api('/tasks/'+b.dataset.deleteTask,'DELETE');await loadTasks();feedback('任务及报告已删除');});return;}
-      if(b.dataset.stopTask){if(confirm('确定终止此任务？'))await withButton(b,'终止中…',async()=>{await api('/tasks/'+b.dataset.stopTask+'/stop','POST');await loadTasks();feedback('任务已终止','warning');});return;}
+      if(b.dataset.cancelTask){await withButton(b,'取消中…',()=>cancelQueued(b.dataset.cancelTask));return;}
+      if(b.dataset.stopTask){if(confirm('确定终止此任务？'))await withButton(b,'终止中…',async()=>{await api('/tasks/'+b.dataset.stopTask+'/stop','POST');await loadTasks();feedback('已请求终止任务','warning');});return;}
       if(b.dataset.pauseTask){await withButton(b,'暂停中…',async()=>{await api('/tasks/'+b.dataset.pauseTask+'/pause','POST');await loadTasks();feedback('任务已暂停');});return;}
       if(b.dataset.resumeTask){await withButton(b,'恢复中…',async()=>{await api('/tasks/'+b.dataset.resumeTask+'/resume','POST');await loadTasks();feedback('任务已恢复');});return;}
-      if(b.dataset.continueTask){await withButton(b,'检查并续跑…',async()=>{const detail=await api('/tasks/'+b.dataset.continueTask);await ensureEvalReadyForTask(detail);await api('/tasks/'+b.dataset.continueTask+'/continue','POST');await loadTasks();if(state.taskId===b.dataset.continueTask)await refreshTask();feedback('任务已恢复执行');});return;}
-      if(b.dataset.retryFailed){await withButton(b,'检查并创建…',async()=>{const detail=await api('/tasks/'+b.dataset.retryFailed);const failedDs=[...new Set((detail.eval_results||[]).filter(r=>(r.skipped_count||0)>0&&r.dataset).map(r=>r.dataset))];if(failedDs.length)await ensureEvalReadyForTask(detail,failedDs);const created=await api('/tasks/'+b.dataset.retryFailed+'/retry-failed','POST');await loadTasks();if(created?.id)await viewTask(created.id);feedback('已创建补跑任务，将只重跑失败样本，已成功的直接复用');});return;}
+      if(b.dataset.continueTask){await withButton(b,'检查并续跑…',async()=>{const detail=await api('/tasks/'+b.dataset.continueTask);await ensureEvalReadyForTask(detail);await api('/tasks/'+b.dataset.continueTask+'/continue','POST');await loadTasks();state.taskTab='results';await viewTask(b.dataset.continueTask);feedback('已提交续跑任务');});return;}
+      if(b.dataset.retryFailed){await withButton(b,'检查并创建…',async()=>{const detail=await api('/tasks/'+b.dataset.retryFailed);const failedDs=[...new Set((detail.eval_results||[]).filter(r=>(r.skipped_count||0)>0&&r.dataset).map(r=>r.dataset))];if(failedDs.length)await ensureEvalReadyForTask(detail,failedDs);const created=await api('/tasks/'+b.dataset.retryFailed+'/retry-failed','POST');await loadTasks();if(created?.id){state.taskTab='results';await viewTask(created.id);}feedback('已创建补跑任务，将只重跑失败样本，已成功的直接复用');});return;}
       if(b.dataset.importTask){references.importTask(b);return;}
       if(b.dataset.blTab){switchBaselineTab(b.dataset.blTab);return;}
       if(b.dataset.taskTab){state.taskTab=b.dataset.taskTab;lastTaskRenderStatus=null;renderTask();if(state.taskTab==='reports'&&currentTask&&['queued','running'].includes(currentTask.status)){const logEl=q('#web-task-log');if(logEl)logEl.scrollTop=logEl.scrollHeight;}return;}

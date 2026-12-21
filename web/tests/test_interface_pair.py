@@ -1,6 +1,7 @@
 """Direct comparison: independent sides, truthful outcomes, preserved evidence."""
 import asyncio
 import json
+import threading
 
 import httpx
 import pytest
@@ -142,12 +143,15 @@ def test_pair_web_connectivity_replay_and_report(tmp_path, monkeypatch):
         assert created.status_code == 201, created.text
         task = created.json()
         folder = app.state.store.directory / 'tasks' / task['id']
-        assert [(v[0], v[1], v[2], v[3]) for v in calls] == [
+        assert task['status'] == 'queued' and not calls
+        private = app.state.store.task(task['id'], private=True)
+        app.state.runner.preflight(private, threading.Event())
+        expected = [
             (a['url'], 'glm-5.3-flash', 'openai', 'secret-A'),
             (b['url'], 'glm-5.3-flash-b', 'openai', 'secret-B'),
         ]
+        assert calls == expected
         assert 'secret-' not in created.text
-        private = app.state.store.task(task['id'], private=True)
         command, env = engine.prepare_run(task, folder / 'work', private['secrets'])
         assert env['TVV_INTERFACE_KEY'] == 'secret-A' and env['TVV_INTERFACE_KEY_B'] == 'secret-B'
         assert 'secret-' not in (folder / 'work/consistency/input.json').read_text()
@@ -168,9 +172,13 @@ def test_pair_web_connectivity_replay_and_report(tmp_path, monkeypatch):
         calls.clear()
         check = client.post('/api/connectivity', json={'object_id': b['id'], 'model': 'glm-5.3-flash-b', 'protocol': 'openai', 'side': 'b', 'replay_id': task['id']})
         assert check.status_code == 200 and calls == [(b['url'], 'glm-5.3-flash-b', 'openai', 'secret-B')]
+        calls.clear()
         replay = client.post('/api/tasks/' + task['id'] + '/replay', json=payload)
         assert replay.status_code == 201, replay.text
         assert replay.json()['target_b'] == task['target_b']
-        assert app.state.store.task(replay.json()['id'], private=True)['secrets']['api_key_b'] == 'secret-B'
+        replay_task = app.state.store.task(replay.json()['id'], private=True)
+        assert replay_task['secrets']['api_key_b'] == 'secret-B' and not calls
+        app.state.runner.preflight(replay_task, threading.Event())
+        assert calls == expected
     with TestClient(app) as guest:
         assert guest.get('/api/tasks/' + task['id'] + '/interface-report').status_code == 401

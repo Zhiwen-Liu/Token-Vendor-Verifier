@@ -1,5 +1,6 @@
 """Use a local fake EvalScope CLI to exercise the actual private retest driver."""
 import subprocess
+import threading
 
 import pytest
 
@@ -122,6 +123,8 @@ def test_perf_retest_api_only_validates_and_submits_selected_scenes(console, mon
     assert created.status_code == 201, created.text
     child = created.json()
     assert 'fixture-key' not in created.text
+    assert child['status'] == 'queued' and not calls
+    client.app.state.runner.preflight(store.task(child['id'], private=True), threading.Event())
     assert calls == [('https://supplier.example/v1', 'sample', 'openai', 'fixture-key-12')]
     assert child['retest_of'] == tid and child['retest_ids'] == body['ids']
     assert child['retest_scenes'] == [scene('1k', 8, 4), scene('32k', 1, 4)]

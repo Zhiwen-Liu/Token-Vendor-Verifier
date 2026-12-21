@@ -1,0 +1,37 @@
+#tvv-concept .tq-header,#tvv-concept #web-task-actions{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap
+}
+#tvv-concept .tq-header{justify-content:space-between}
+#tvv-concept #web-active-task{padding-block:12px}
+#tvv-concept #web-active-task-progress{max-height:340px;overflow:auto}
+#tvv-concept .tq-line{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(90px,auto) minmax(0,.9fr);
+  align-items:center;justify-items:start;column-gap:14px;row-gap:4px;
+  margin-top:8px;padding-top:8px;border-top:1px solid var(--th-line)
+}
+#tvv-concept .tq-line .th-task-action,#tvv-concept #web-sys-tasks .th-task-action{
+  text-align:left;font-size:13px;font-weight:600;padding:0;overflow-wrap:anywhere;white-space:normal
+}
+#tvv-concept .tq-line .th-task-action:hover,#tvv-concept #web-sys-tasks .th-task-action:hover{text-decoration:underline}
+#tvv-concept #web-sys-tasks{margin-top:10px;max-height:400px}
+#tvv-concept #web-sys-tasks td:first-child,#tvv-concept #web-sys-tasks td:last-child{
+  min-width:185px;white-space:normal;text-align:left
+}
+#tvv-concept .tq-queue dl{
+  display:grid;grid-template-columns:minmax(100px,1fr) minmax(140px,1fr) minmax(0,3fr);
+  gap:10px;margin-block:12px
+}
+#tvv-concept .tq-queue dt{color:var(--th-muted);font-size:12px}
+#tvv-concept .tq-queue dd{margin:4px 0 0;font-weight:550}
+#tvv-concept .tq-summary{min-width:140px;max-width:300px;white-space:normal;margin-top:5px}
+#tvv-concept #web-active-task .th-task-badge[data-status=queued],
+#tvv-concept #web-sys-tasks .th-task-badge[data-status=queued],
+#tvv-concept #web-task-status .th-task-badge[data-status=queued],
+#tvv-concept #web-history-rows .th-task-badge[data-status=queued]{background:#fff3df;color:#805718}
+#tvv-concept #web-task-status{font-weight:600}
+@media(max-width:660px){
+  #tvv-concept .tq-line{grid-template-columns:minmax(0,1fr) auto}
+  #tvv-concept .tq-line>:last-child,#tvv-concept .tq-queue dl>div:last-child{grid-column:1/-1}
+  #tvv-concept .tq-queue dl{grid-template-columns:1fr 1fr}
+  #tvv-concept #web-task-actions{width:100%;gap:7px}
+}

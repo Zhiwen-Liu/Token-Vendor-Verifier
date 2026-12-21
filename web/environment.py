@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -31,6 +32,15 @@ def _sanitize_key(key):
     return re.sub(r'[^a-zA-Z0-9_-]', '_', key)
 
 
+def _launch_probe(args, env, output):
+    # Python preexec_fn can deadlock after a fork from a multithreaded server.
+    # Let the OS utility adjust priority before exec, keeping the same process group.
+    nice = shutil.which('nice')
+    command = [nice, '-n', '10', *args] if nice else args
+    return subprocess.Popen(command, cwd=engine.ROOT, env=env, stdin=subprocess.DEVNULL,
+                            stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+
+
 class WorkerContext:
     """Encapsulates a single check/prepare item's subprocess execution."""
 
@@ -45,18 +55,9 @@ class WorkerContext:
         if self.cancelled.is_set() or self.env.stopping.is_set():
             return False
         effective_idle = idle_timeout or min(timeout, 300)
-        def _lower_priority():
-            try:
-                os.nice(10)
-            except OSError:
-                pass
         with self.log_path.open('w+') as output:
             try:
-                self.process = subprocess.Popen(
-                    args, cwd=engine.ROOT,
-                    env=cmd_env or engine.engine_env(self.env.directory.parent),
-                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                    start_new_session=True, preexec_fn=_lower_priority)
+                self.process = _launch_probe(args, cmd_env or engine.engine_env(self.env.directory.parent), output)
             except OSError as exc:
                 self.env.log(f'[{self.item_key}] {exc}\n')
                 return False
@@ -204,8 +205,9 @@ def tokenizers(spec):
 
 
 class Environment:
-    def __init__(self, directory, gate, tasks_active):
-        self.directory = Path(directory) / 'environment'
+    def __init__(self, directory, gate, tasks_active, *, check_dir=None):
+        self.directory = Path(directory) / 'environment' if check_dir is None else Path(check_dir)
+        self.policy_path = Path(directory) / 'environment' / 'evalscope-version.json'
         self.directory.mkdir(parents=True, exist_ok=True)
         self.gate, self.tasks_active = gate, tasks_active
         self.lock = threading.RLock()
@@ -322,13 +324,50 @@ class Environment:
     def validated(self, spec):
         return all(self.readiness(spec).values()) and self.system_ready(spec)
 
+    def validate_for_run(self, spec, cancel_event=None):
+        """Refresh expired checks for a claimed task, without touching the interactive job.
+
+        Queued/running tasks exclude installation and cleanup via the operation gate.
+        Don't hold that gate during the probes: cancellation and submissions must
+        remain available while a large dataset loads.
+        """
+        if spec['mode'] == 'consistency':
+            return
+        if cancel_event is not None and cancel_event.is_set():
+            raise ValueError('启动检查已取消')
+        if self.validated(spec):
+            return
+        stamp = dependency_stamp()
+        ready = self.readiness(spec)
+        runtime = runtime_spec(spec)
+        # A sibling of environment/ keeps the same engine data root and version
+        # policy, but isolates probe output, logs and process handles per task.
+        with tempfile.TemporaryDirectory(dir=self.directory.parent, prefix='queue-check-') as scratch:
+            check = Environment(self.directory.parent, self.gate, self.tasks_active, check_dir=scratch)
+            if cancel_event is not None:
+                check.stopping = cancel_event
+            for scope, label in (('environment', '运行环境'), ('data', '数据集与 Tokenizer')):
+                if ready[scope]:
+                    continue
+                check.current = {'scope': scope, 'items': [], 'log': '', 'ready': False}
+                check.work(runtime, prepare=False)
+                if check.stopping.is_set():
+                    raise ValueError('启动检查已取消')
+                if not check.current['ready'] or not check.current['items']:
+                    issue = next((i for i in check.current['items']
+                                  if i['state'] in ('missing', 'manual', 'blocked')), None)
+                    detail = f"{issue['label']} · {issue['detail']}" if issue else '请在测试配置中重新检查'
+                    raise ValueError(f'{label}检查失败，{detail}')
+        if stamp != dependency_stamp() or not self.system_ready(spec):
+            raise ValueError('运行环境在启动检查期间发生变化，请在测试配置中重新检查')
+
     def system_ready(self, spec):
         required = dependency_requirements(spec) & {'java', 'docker'}
         env = engine.engine_env(self.directory.parent)
         return all(inspect_component(component, env)['ready'] for component in sorted(required))
 
     def version_policy(self):
-        path = self.directory / 'evalscope-version.json'
+        path = self.policy_path
         if path.is_file():
             version = json.loads(path.read_text()).get('version')
             if version in ('1.9.0', '1.9.1'):
@@ -370,8 +409,7 @@ class Environment:
                 self.persist()
                 return self.snapshot()
             if evalscope_version is not None:
-                policy = self.directory / 'evalscope-version.json'
-                policy.write_text(json.dumps({'version': evalscope_version}))
+                self.policy_path.write_text(json.dumps({'version': evalscope_version}))
                 self.groups['environment'] = None
                 self.groups['data'] = None
             job_id = uuid.uuid4().hex
@@ -483,16 +521,10 @@ class Environment:
         if self.stopping.is_set():
             raise RuntimeError('服务已关闭')
         effective_idle = idle_timeout or min(timeout, 300)
-        def _lower_priority():
-            try:
-                os.nice(10)
-            except OSError:
-                pass
         path = self.directory / 'command.log'
         with path.open('w+') as output:
             try:
-                self.process = subprocess.Popen(args, cwd=engine.ROOT, env=env or engine.engine_env(self.directory.parent), stdin=subprocess.DEVNULL,
-                                                stdout=output, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=_lower_priority)
+                self.process = _launch_probe(args, env or engine.engine_env(self.directory.parent), output)
             except OSError as exc:
                 self.log(str(exc) + '\n')
                 return False
@@ -875,7 +907,6 @@ class Environment:
                 self.workers.pop(key, None)
 
     def collect_docker_images(self, dataset_name, options, worker=None):
-        key = 'docker_images_collect:' + dataset_name
         path = self.directory / f'docker-images-{_sanitize_key(dataset_name)}.json'
         path.unlink(missing_ok=True)
         cmd = [str(engine.engine_python()), str(engine.ROOT / 'web/docker_images_probe.py'),

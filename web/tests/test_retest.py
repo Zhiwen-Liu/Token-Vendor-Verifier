@@ -5,7 +5,6 @@ import sys
 import pytest
 
 from web import connectivity, engine
-from web.app import Runner
 from web.tests.test_assessment_logic import _run, _score
 from web.tests.test_compare_eval import _publish
 from web.tests.test_versioned_baselines import console
@@ -76,8 +75,7 @@ def test_eval_retest_uses_original_supplier_and_judge_and_runs_whole_datasets(co
     assert res.status_code == 201, res.text
     child = res.json()
     cid = child['id']
-    assert calls == [(supplier['url'], 'ep-42', 'openai', 'fixture-gateway-token-12'),
-                     (options['judge-url'], 'fixture-judge', 'openai', 'fixture-judge-token')]
+    assert child['status'] == 'queued' and not calls
     assert child['object'] == parent['object']
     assert child['spec'] == dict(parent['spec'], datasets=ids, all=False)
     assert child['retest_of'] == tid and child['retest_ids'] == ids
@@ -112,7 +110,9 @@ out = Path('eval/results/run_02')
         return [sys.executable, '-c', script, payload, *cmd[2:]], env
 
     monkeypatch.setattr(engine, 'prepare_run', offline)
-    Runner(store).run(cid)
+    client.app.state.runner.run(cid)
+    assert calls == [(supplier['url'], 'ep-42', 'openai', 'fixture-gateway-token-12'),
+                     (options['judge-url'], 'fixture-judge', 'openai', 'fixture-judge-token')]
     detail = client.get('/api/tasks/' + cid).json()
     assert detail['status'] == 'succeeded', detail.get('error')
     assert [r['id'] for r in detail['retest_comparison']['rows']] == ids
@@ -138,7 +138,8 @@ def test_eval_retest_rejects_non_supplier_active_task_and_invalid_selection(cons
             assert client.post(path, json=dict(selection, **overrides)).status_code == 422
     store.execute("UPDATE tasks SET status='running' WHERE id=?", (tid,))
     assert client.get(_url(tid)).status_code == 422
-    assert client.post(_url(tid), json=selection).status_code == 409
+    blocked = client.post(_url(tid), json=selection)
+    assert blocked.status_code == 422 and '任务结束后才能复测' in blocked.text
     assert len(store.all_tasks()) == 2
 
 

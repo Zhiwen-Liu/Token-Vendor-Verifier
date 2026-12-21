@@ -11,12 +11,14 @@ import pytest
 from web.app import publish_artifacts, redact
 from web import connectivity, engine
 from web.environment import Environment
+from web.scheduler_resources import ResourceGuard
 
 HEADERS = {'X-TVV-Request': '1'}
 
 
 @pytest.fixture
 def preflight_passes(monkeypatch):
+    monkeypatch.setattr(ResourceGuard, 'sample', lambda self: '')
     monkeypatch.setattr(Environment, 'validated', lambda self, spec: True)
     monkeypatch.setattr(connectivity, 'check', lambda *args: {'ready': True, 'message': 'fixture success'})
 
@@ -101,23 +103,23 @@ def test_defaults_registry_and_protocol_validation(client):
 
 
 @pytest.mark.parametrize('active,finished', [('queued', 'succeeded'), ('running', 'failed'), ('running', 'interrupted')])
-def test_active_task_blocks_start_and_replay_before_model_request(client, monkeypatch, active, finished):
+def test_active_task_queues_start_and_replay_before_model_request(client, monkeypatch, active, finished):
     c, store = client
     obj = add_object(c)
     request = spec(obj)
     original = c.post('/api/tasks', json=request).json()
     store.execute('UPDATE tasks SET status=? WHERE id=?', (active, original['id']))
-    monkeypatch.setattr(connectivity, 'check', lambda *args: pytest.fail('blocked submission must not call model'))
+    monkeypatch.setattr(connectivity, 'check', lambda *args: pytest.fail('queued submission must not call model'))
     for path in ['/api/tasks', '/api/tasks/' + original['id'] + '/replay']:
         response = c.post(path, json=request)
-        assert response.status_code == 409 and '等待结束' in response.text
-    assert len(c.get('/api/tasks').json()) == 1
+        assert response.status_code == 201 and response.json()['status'] == 'queued'
+    assert len(c.get('/api/tasks').json()) == 3
     store.execute('UPDATE tasks SET status=? WHERE id=?', (finished, original['id']))
     monkeypatch.setattr(connectivity, 'check', lambda *args: {'ready': True})
     assert c.post('/api/tasks', json=request).status_code == 201
 
 
-def test_simultaneous_starts_create_exactly_one_task(client, monkeypatch):
+def test_simultaneous_submissions_create_two_ordered_jobs(client, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     c, store = client
@@ -134,8 +136,9 @@ def test_simultaneous_starts_create_exactly_one_task(client, monkeypatch):
         return c.post('/api/tasks', json=request).status_code
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(start) for _ in range(2)]
-        assert sorted(f.result(timeout=5) for f in futures) == [201, 409]
-    assert calls == [1] and len(store.rows('SELECT id FROM tasks')) == 1
+        assert sorted(f.result(timeout=5) for f in futures) == [201, 201]
+    assert calls == [] and len(store.rows('SELECT id FROM tasks')) == 2
+    assert [t['queue_position'] for t in c.get('/api/tasks').json()] == [2, 1]
 
 
 def test_invalid_and_browser_cross_site_requests_do_not_leak_keys(client):
