@@ -49,14 +49,14 @@ def submit(console, mode='eval', model='glm-5.4', replay=None, **fields):
     return tid
 
 
-def test_eval_baseline_page_and_picker_exclude_legacy_references():
+def test_baseline_management_is_separate_from_task_inputs():
     static = Path(__file__).resolve().parents[1] / 'static'
     html = (static / 'index.html').read_text(encoding='utf-8')
     assert re.findall(r'data-eval-source="([^"]+)"', html) == ['official', 'measured']
     assert all(f'id="{control}"' not in html for control in ('ev-other', 'ev-copy', 'ev-add', 'official-copy', 'web-perf-bl-add'))
     assert all(f'id="{control}"' in html for control in ('ev-update', 'ev-import', 'ev-history', 'pf-history', 'pf-import'))
-    picker = (static / 'baselines.js').read_text(encoding='utf-8')
-    assert "option('measured'" in picker and "option('other'" not in picker
+    assert all(name not in html for name in ('reference-picker', 'reference-controls', 'pf-coverage', 'th-admission-ratio'))
+    assert 'perf-coverage.js' not in html
 
 
 def test_bundled_versions_match_framework_and_are_independent(console):
@@ -118,7 +118,7 @@ def test_frozen_reports_replay_latest_prior_and_none(console, mode):
 
 def test_corrupt_snapshot_cannot_fall_back_silently(console):
     client, store, _ = console
-    tid = submit(console)
+    tid = submit(console, baseline='latest')
     (store.directory/'tasks'/tid/'baseline.json').write_text('{}')
     url = '/api/tasks/'+tid+'/report'
     assert client.get(url).status_code == 422

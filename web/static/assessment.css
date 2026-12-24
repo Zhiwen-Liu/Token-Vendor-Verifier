@@ -1,4 +1,4 @@
-#tvv-concept #qa-models { font-size:13px; overflow-wrap:anywhere }
+#tvv-concept #qa-models { font-size:13px; overflow-wrap:anywhere; container-type:inline-size }
 #tvv-concept #qa-models[aria-busy=true] { opacity:.6 }
 #tvv-concept .qa-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
 #tvv-concept .qa-row h3:first-child, #tvv-concept .qa-identity { margin-right:auto }
@@ -25,16 +25,52 @@
 #tvv-concept #qa-models a { text-decoration:none }
 #tvv-concept #qa-models .th-table-wrap { margin-top:12px }
 #tvv-concept #qa-models table { table-layout:auto; font-variant-numeric:tabular-nums }
-#tvv-concept #qa-models th { background:var(--th-bg); white-space:nowrap; padding:9px 12px }
-#tvv-concept #qa-models td { padding:13px 12px; text-align:left; color:var(--th-text); border-bottom:1px solid var(--th-line); white-space:nowrap }
-#tvv-concept #qa-models td:first-child { white-space:normal; min-width:115px }
-#tvv-concept #qa-models tr:last-child td { border-bottom:0 }
+#tvv-concept #qa-models .th-table-wrap th { background:var(--th-bg); white-space:nowrap; padding:9px 12px }
+#tvv-concept #qa-models .th-table-wrap td { padding:13px 12px; text-align:left; color:var(--th-text); border-bottom:1px solid var(--th-line); white-space:nowrap }
+#tvv-concept #qa-models .th-table-wrap td:first-child { white-space:normal; min-width:115px }
+#tvv-concept #qa-models .th-table-wrap tr:last-child td { border-bottom:0 }
 #tvv-concept #qa-models small { display:block; color:var(--th-muted); margin-top:4px; font-size:12px; white-space:normal; max-width:220px }
 #tvv-concept #qa-models summary { cursor:pointer; color:var(--th-accent) }
 #tvv-concept .qa-badge { display:inline-block; font-size:12px; font-weight:500; padding:3px 7px; border-radius:5px; background:var(--th-bg); color:var(--th-muted); white-space:nowrap }
-#tvv-concept .qa-badge.good { color:#116647; background:#e4f6ee }
-#tvv-concept .qa-badge.warn { color:#85500c; background:#fff2d8 }
-#tvv-concept .qa-badge.bad { color:#ac2828; background:#fff0ef }
+#tvv-concept .qa-badge.good { color:light-dark(#116647,#92efd0); background:light-dark(#e4f6ee,#164035) }
+#tvv-concept .qa-badge.warn { color:light-dark(#85500c,#ffdca5); background:light-dark(#fff2d8,#503716) }
+#tvv-concept .qa-badge.bad { color:light-dark(#ac2828,#ffbfbf); background:light-dark(#fff0ef,#55272a) }
+#tvv-concept #qa-models .qa-assessment { border-top:3px solid var(--th-accent) }
+#tvv-concept .qa-tabs { display:flex; gap:clamp(12px,3vw,28px); border-bottom:1px solid var(--th-line); margin-bottom:16px }
+#tvv-concept .qa-tabs button { border:0; border-bottom:3px solid transparent; color:var(--th-muted); background:none; font-size:14px; font-weight:550; padding:8px 0 10px }
+#tvv-concept .qa-tabs [aria-pressed=true] { color:var(--th-accent); border-color:currentColor }
+#tvv-concept .qa-tabs button:disabled { opacity:.55 }
+#tvv-concept .qa-pickers { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:12px 24px; margin-bottom:12px }
+#tvv-concept .qa-batch-title { justify-content:space-between; margin-bottom:5px }
+#tvv-concept .qa-batch-title label { font-weight:600; color:var(--th-text) }
+#tvv-concept .qa-batch-title button,#tvv-concept .qa-grades td small button,#tvv-concept #qa-metrics th small button { padding:3px 0; border:0; background:none; font-size:12px }
+#tvv-concept .qa-pickers .qa-source { margin:5px 0 0 }
+#tvv-concept .qa-pickers select { font-size:13px; text-overflow:ellipsis }
+#tvv-concept .qa-pickers select:disabled { color:var(--th-muted); background-color:var(--th-bg) }
+#tvv-concept .qa-adopt { display:flex; align-items:center; gap:8px; padding:8px 11px; margin:12px 0; background:var(--th-bg); border-radius:7px; cursor:pointer }
+#tvv-concept .qa-adopt:has(:checked) { color:var(--th-accent); background:var(--th-tint) }
+#tvv-concept .qa-adopt input { margin:0 }
+#tvv-concept .qa-delta { color:var(--th-accent); font-weight:550 }
+#tvv-concept .qa-extra { margin-top:12px }
+#tvv-concept .qa-retest { margin-top:14px; padding-top:14px; border-top:1px solid var(--th-line) }
+#tvv-concept .qa-diffs { margin-top:18px }
+#tvv-concept #qa-models .qa-diffs .th-table-wrap td { white-space:normal; max-width:340px }
+#tvv-concept #qa-models .qa-grades .th-table-wrap td:last-child { white-space:normal }
+#tvv-concept #qa-models .qa-grades tr:has([data-inspect]) { background:var(--th-tint) }
+@container (max-width:740px) {
+  #tvv-concept .qa-tabs button { font-size:13px }
+  #tvv-concept #qa-models :is(.qa-grades,.qa-diffs) .th-table-wrap :is(table,tbody) { display:block }
+  #tvv-concept #qa-models :is(.qa-grades,.qa-diffs) .th-table-wrap thead { display:none }
+  #tvv-concept #qa-models :is(.qa-grades,.qa-diffs) .th-table-wrap tr { display:block; padding:9px; border-top:1px solid var(--th-line) }
+  #tvv-concept #qa-models :is(.qa-grades,.qa-diffs) .th-table-wrap td { display:block; text-align:right; padding:3px 0; border:0; white-space:normal; max-width:none; min-width:0 }
+  #tvv-concept #qa-models :is(.qa-grades,.qa-diffs) .th-table-wrap td:first-child { text-align:left; font-weight:600; margin-bottom:3px }
+  #tvv-concept #qa-models :is(.qa-grades,.qa-diffs) .th-table-wrap td:not(:first-child)::before { content:attr(data-label); float:left; text-align:left; color:var(--th-muted); margin-right:14px; font-size:12px }
+  #tvv-concept #qa-models :is(.qa-grades,.qa-diffs) .th-table-wrap td small { max-width:none; clear:both }
+}
+@media(pointer:coarse) {
+  #tvv-concept .qa-adopt { min-height:44px }
+  #tvv-concept .qa-pickers select { font-size:16px }
+}
 @media(max-width:640px) {
   #tvv-concept #qa-cases td:last-child, #tvv-concept #qa-cases th:last-child { position:sticky; right:0; padding-inline:6px }
   #tvv-concept #qa-cases td:last-child { background:var(--th-panel); box-shadow:-1px 0 var(--th-line) }

@@ -75,8 +75,8 @@ def add(client):
     ).json()['id']
 
 
-def submit(client, obj, model, mode='eval'):
-    body = dict(object_id=obj, model=model, mode=mode)
+def submit(client, obj, model, mode='eval', **kwargs):
+    body = dict(object_id=obj, model=model, mode=mode, **kwargs)
     if mode == 'eval':
         body['datasets'] = ['arxivmath']
     elif mode == 'perf':
@@ -189,7 +189,7 @@ def test_restart_recovers_waiters_only_and_rejects_damaged_snapshot(setup):
         oid = add(c)
         perf = submit(c, oid, 'running', 'perf')
         wait_ready(store, perf)
-        bad = submit(c, oid, 'broken')
+        bad = submit(c, oid, 'broken', baseline='latest')
         (store.directory / 'tasks' / bad / 'baseline.json').write_text('{}')
         first = submit(c, oid, 'next')
         second = submit(c, oid, 'last')

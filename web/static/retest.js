@@ -29,8 +29,8 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
     return !!target && !target.is_official && t.archive_classification?.source_kind !== 'official'
       && t.spec.options?.['sync-archive-source-kind'] !== 'official' && t.spec.options?.['sync-archive-tag'] !== 'official';
   }
-  function button(t) {
-    return can(t) ? `<button type="button" class="th-save-button" data-retest="${h(t.id)}">发起复测</button>` : '';
+  function button(t, referenceId='') {
+    return can(t) ? `<button type="button" class="th-save-button" data-retest="${h(t.id)}" data-rt-reference="${h(referenceId)}">发起复测</button>` : '';
   }
 
   function picker(p) {
@@ -48,7 +48,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
         <small>${modes[p.mode]} · 原任务 ${short(p.task_id)} · 仅复测供应商</small></div>
       <p class="th-note">${note[p.mode]}</p>
       <div class="rt-row rt-picker"><h3>复测范围</h3><div class="rt-actions">
-        <button type="button" data-rt-pick="issues">选择异常项</button>
+        ${p.mode==='perf'?'':'<button type="button" data-rt-pick="issues">选择异常项</button>'}
         <button type="button" data-rt-pick="all">全选</button>
         <button type="button" data-rt-pick="none">清空</button>
       </div></div>
@@ -79,7 +79,8 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
     body.textContent = '正在读取原任务…';
     dialog.showModal();
     try {
-      const data = await api('/tasks/'+encodeURIComponent(id)+'/retest');
+      const reference=from?.dataset.rtReference;
+      const data = await api('/tasks/'+encodeURIComponent(id)+'/retest'+(reference?'?reference_id='+encodeURIComponent(reference):''));
       if (token !== seq || !dialog.open) return;
       plan = data;
       body.innerHTML = picker(data);
@@ -93,6 +94,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
     if (!plan || busy || !ids.length) return;
     const path = '/tasks/'+encodeURIComponent(plan.task_id)+'/retest';
     const selection = {ids, revision:plan.revision};
+    if(plan.reference_id) selection.reference_id = plan.reference_id;
     const error = q('#rt-error'), button = q('#rt-start');
     const controls = [...dialog.querySelectorAll('button:enabled,input:enabled')];
     busy = true;
@@ -164,7 +166,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
   function metrics(row) {
     const val = n => n == null ? '—' : h(+n.toFixed(6));
     return `<details><summary>指标详情</summary><div class="th-table-wrap" tabindex="0"><table>
-      <thead><tr><th>指标</th><th>口径</th><th>原厂边界</th><th>原任务</th><th>本次复测</th><th>变化</th></tr></thead><tbody>${
+      <thead><tr><th>指标</th><th>口径</th><th>当时原厂</th><th>原任务</th><th>本次复测</th><th>变化</th></tr></thead><tbody>${
       row.metrics.map(m => `<tr data-rt-metric="${h(m.rank)}"${['平均值','阶段值'].includes(m.rank)?'':' hidden'}>
         <td>${h(m.name)} ${h(m.unit)}</td><td>${h(m.rank)}</td><td>${val(m.reference)}</td>
         <td>${val(m.before)}</td><td>${val(m.after)}</td><td>${h(m.change)}</td></tr>`).join('')}</tbody></table></div></details>`;
@@ -179,7 +181,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
   function resultRows(mode, rows) {
     const isEval = mode === 'eval';
     const columns = isEval ? ['数据集','原厂','原任务','本次复测','变化','当前判定'] :
-      [mode === 'perf' ? '输入 × 并发' : '接口用例','原任务','本次复测','变化'];
+      [mode === 'perf' ? '输入 × 并发' : '接口用例','原任务','本次复测',mode === 'perf'?'成功率变化':'变化'];
     const cls = isEval ? 'rt-grid rt-eval' : 'rt-grid';
     const head = `<div class="${cls} rt-head">${columns.map(c=>`<span>${c}</span>`).join('')}</div>`;
     return head + rows.map(row => {

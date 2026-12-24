@@ -10,6 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 from tvv.consistency.runner import execute
 from web import interface_archives
 from web.tests.retest_browser import _complete_interface
+from web.tests.test_assessment_logic import _run
 from web.tests.test_compare_consistency import inputs, pair
 from web.tests.test_compare_eval import _publish
 from web.tests.test_interface import transport
@@ -227,6 +228,19 @@ def _check_interface(page, layout, *, direct, child, official, offline, vendor, 
 def test_comparison_workspace(console):
     client, store, _ = console
     original, earliest, old, other, second, latest = seed(console)
+    # Two isolated single-scene runs can still show differences in settings
+    # and values even when concurrency, sample count and warm-up change.
+    extra = []
+    for official, n, ok, parallel, ttft in ((False, 60, 59, 8, 620), (True, 500, 500, 1, 500)):
+        tid = _run(console, 'perf', official=official, provider='原厂对照' if official else '供应商 C')
+        extra.append(tid)
+        folder = next((store.directory / 'tasks' / tid / 'artifacts').rglob('benchmark_summary.json')).parent
+        (folder / 'benchmark_summary.json').write_text(json.dumps({
+            'Total Requests': n, 'Success Requests': ok, 'Concurrency': parallel, 'TTFT (ms)': ttft}))
+        folder.rename(folder.with_name(f'parallel_{parallel}_number_{n}'))
+        execution = store.task(tid)['execution']
+        execution['buckets']['32k']['warmup'] = 8 if official else 4
+        store.task_update(tid, execution=execution)
     interface = _seed_interface(console)
     before = store.db.total_changes
     errors = []
@@ -289,12 +303,15 @@ def test_comparison_workspace(console):
         expect(checkbox(latest)).not_to_be_checked()
         checkbox(latest).check()
         checkbox(other).check()
+        host.get_by_label('差值对照',exact=True).select_option(original)
         layout('selection')
         host.get_by_text('开始对比').click()
         expect(table.locator('tbody tr')).to_have_count(4)
         expect(table).to_contain_text('+0.35')
         expect(table).to_contain_text('−1.10')
-        expect(table).to_contain_text('裁判不同')
+        expect(host.locator('.cmp-config')).to_contain_text('裁判模型')
+        expect(host.locator('.cmp-config')).to_contain_text('judge-2')
+        expect(table).to_contain_text('0.00 个百分点')
         layout('eval')
         table.get_by_text('88.55%').click()
         expect(host.locator('.cmp-info')).to_be_visible()
@@ -308,9 +325,9 @@ def test_comparison_workspace(console):
         expect(checkbox(old)).to_have_count(0)
         host.get_by_text('取消调整',exact=False).click()
         expect(table.locator('tbody tr')).to_have_count(4)
-        host.get_by_label('对照',exact=True).select_option(old)
+        host.get_by_label('差值对照',exact=True).select_option(old)
         expect(table).to_contain_text('+1.45')
-        host.get_by_label('对照',exact=True).select_option('')
+        host.get_by_label('差值对照',exact=True).select_option('')
         expect(table.locator('.cmp-reference')).to_have_count(0)
         host.get_by_text('选择数据集',exact=False).first.click()
         host.get_by_label('HLE',exact=True).uncheck()
@@ -318,7 +335,7 @@ def test_comparison_workspace(console):
         page.keyboard.press('Escape')
         expect(host.locator('.cmp-options')).to_have_count(0)
         upstream = host.locator('option[value^="upstream:"]').get_attribute('value')
-        host.get_by_label('对照',exact=True).select_option(upstream)
+        host.get_by_label('差值对照',exact=True).select_option(upstream)
         expect(table).to_contain_text('腾讯上游参考')
         expect(table.locator('thead th')).to_have_count(2)
         host.get_by_text('返回历史',exact=False).click()
@@ -327,6 +344,7 @@ def test_comparison_workspace(console):
         page.click('#cmp-task')
         expect(checkbox(old)).to_be_disabled()
         checkbox(latest).check()
+        host.get_by_label('差值对照',exact=True).select_option(original)
         # Simulate an artifact changing in another session. A retry must
         # explicitly reload the catalog and never submit a replacement on its own.
         _publish(store, latest, dict(dataset='mmlu_pro', score=.899, num_samples=100,
@@ -344,29 +362,52 @@ def test_comparison_workspace(console):
         expect(loc('#web-task-meta')).to_contain_text(old[:8])
         page.click('[data-stage="3"]')
         page.click('[data-history-tab="perf"]')
+        for tid in extra:
+            loc(f'[data-compare-task="{tid}"]').check()
+        page.click('#cmp-selected')
+        expect(host.get_by_label('差值对照',exact=True)).to_have_value(extra[1])
+        expect(table).to_contain_text('+24.00%')
+        expect(table).to_contain_text('并发 8')
+        expect(table).to_contain_text('并发 1')
+        expect(host.locator('.cmp-config')).to_contain_text('预热请求数')
+        expect(host.locator('.cmp-config')).to_contain_text('计划请求数')
+        expect(host.locator('[aria-label="请求统计"] tbody tr',has_text='供应商 C').locator('td')).to_have_text(
+            ['60', '60', '59', '98.33%'])
+        host.get_by_text('选择指标',exact=False).first.click()
+        host.get_by_label('成功率',exact=True).check()
+        expect(table).to_contain_text('−1.67 个百分点')
+        host.get_by_text('返回历史',exact=False).click()
+        page.click('#cmp-clear')
         for row in loc('#web-history-rows [data-compare-task]').all():
-            row.check()
+            if row.get_attribute('data-compare-task') not in extra:
+                row.check()
         page.click('#cmp-selected')
         levels = host.get_by_role('group',name='统计口径')
         expect(levels.get_by_role('button',name='平均值')).to_have_attribute('aria-pressed','true')
         a = table.locator('tbody tr',has_text='供应商 A').locator('td')
         b = table.locator('tbody tr',has_text='供应商 B').locator('td')
-        expect(a).to_have_text(['2.35','10.50','105.75','82.00'])
-        expect(b).to_have_text(['2.35','10.50','未记录','81.00'])
+        host.get_by_label('差值对照',exact=True).select_option(
+            host.locator('option',has_text='供应商 A').first.get_attribute('value'))
+        expect(table.locator('.cmp-reference')).to_contain_text('供应商 A')
+        expect(b.last).to_contain_text('−1.22%')
+        expect(host.locator('[aria-label="请求统计"]')).to_contain_text('成功请求')
+        host.get_by_label('差值对照',exact=True).select_option('')
+        expect(a).to_have_text(['2350.00','10.50','105.75','82.00'])
+        expect(b).to_have_text(['2350.00','10.50','未留存','81.00'])
         levels.get_by_role('button',name='P95').click()
-        expect(b).to_have_text(['4.00','12.00','112.00','81.00'])
+        expect(b).to_have_text(['4000.00','12.00','112.00','81.00'])
         levels.get_by_role('button',name='P99').click()
-        expect(a).to_have_text(['5.00','14.00','122.00','82.00'])
+        expect(a).to_have_text(['5000.00','14.00','122.00','82.00'])
         host.get_by_text('选择指标',exact=False).first.click()
         host.get_by_label('ITL',exact=True).check()
         host.get_by_label('端到端延迟',exact=True).check()
         host.get_by_label('成功率',exact=True).check()
         expect(table).to_contain_text('21.00')
         levels.get_by_role('button',name='平均值').click()
-        expect(a).to_have_text(['2.35','10.50','105.75','82.00','18.50','8.75','100.00%'])
+        expect(a).to_have_text(['2350.00','10.50','105.75','82.00','18.50','8.75','100.00%'])
         layout('perf')
         levels.get_by_role('button',name='P99').click()
-        expect(a).to_have_text(['5.00','14.00','122.00','82.00','21.00','未记录','100.00%'])
+        expect(a).to_have_text(['5000.00','14.00','122.00','82.00','21.00','未留存','100.00%'])
         host.get_by_label('压测场景').select_option('32k:8')
         expect(table).to_contain_text('未测')
         expect(table).to_contain_text('P99')

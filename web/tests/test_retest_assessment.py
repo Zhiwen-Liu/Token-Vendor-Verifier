@@ -4,7 +4,7 @@ import json
 
 from tvv.consistency.runner import execute
 from web import assessment, assessment_api
-from web.tests.test_assessment_exports import _download, _model
+from web.tests.test_assessment_exports import _download, _model, _records
 from web.tests.test_assessment_logic import _metric, _run, _score, _scores, _stats, _target
 from web.tests.test_compare_consistency import direct_report
 from web.tests.test_compare_eval import _publish
@@ -62,6 +62,7 @@ def test_per_dataset_retests_keep_prior_valid_and_export_correct_samples(console
     html = _download(client, url, params, 'html')
     book = _download(client, url, params, 'xlsx')
     for text in (html, str(book)):
+        assert a['failed_retest_reason'] == '评测失败' and a['failed_retest_reason'] in text
         assert 'fresh-a' in text and 'keep-b' in text
         assert 'old-a' not in text and 'unrelated' not in text
         assert child in text and failed in text
@@ -70,8 +71,16 @@ def test_per_dataset_retests_keep_prior_valid_and_export_correct_samples(console
         'fresh-a':child, 'keep-b':parent}
     raw = _download(client, f'/api/tasks/{parent}/export', {}, 'html')
     assert 'old-a' in raw and 'fresh-a' not in raw and child not in raw
+    _, original_params, original = _model(client, target, eval=parent, eval_retests=False)
+    assert original['sections']['eval']['retest_count'] == 1
+    for fmt in ('html', 'xlsx'):
+        report = str(_download(client, url, original_params, fmt))
+        assert 'old-a' in report and 'keep-b' in report and 'fresh-a' not in report
+        assert child not in report and failed not in report
+    assert client.get(url, params=dict(params, eval_retests=False)).status_code == 409
     path.write_text('dataset,sample_id,score\narxivmath,1,0\n')
     assert client.get(url, params=params).status_code == 409
+    assert client.get(url, params=original_params).status_code == 200
 
 
 def test_latest_valid_can_be_worse_and_ignores_unselected_or_incompatible_rows(console):
@@ -107,7 +116,7 @@ def test_task_comparison_uses_frozen_tolerance_and_reference_and_degrades_gracef
     path = f'/api/tasks/{tid}/export'
     for fmt in ('html', 'xlsx'):
         doc = str(_download(client, path, {}, fmt))
-        assert '复测对比' in doc and parent in doc and '80%' in doc and '低于原厂' in doc
+        assert '复测对比' in doc and parent in doc and ref in doc and '80%' in doc and '低于原厂' in doc
     (store.directory / 'tasks' / tid / 'retest-source.json').write_text('{}')
     doc = _download(client, path, {}, 'html')
     assert '无法核验原任务快照' in doc and '77.00%' in doc
@@ -174,16 +183,28 @@ def test_performance_replaces_whole_selected_stage_and_pins_child_report(console
     sheets = _download(client, url, params, 'xlsx')
     for name in ('性能测试明细', '性能评估'):
         assert tid in str(sheets[name]) and invalid in str(sheets[name])
+    _, unmerged, _ = _model(client, target, perf=parent, perf_retests=False)
+    for fmt in ('html', 'xlsx'):
+        contents = _download(client, url, unmerged, fmt)
+        assert tid not in str(contents) and invalid not in str(contents)
+        if fmt == 'xlsx':
+            for sheet_name in ('性能测试明细', '性能评估'):
+                values = {r['指标']: float(r['实测']) for r in _records(contents, sheet_name)
+                          if r['场景'] == '32k' and r['统计口径'] == 'P50' and r['指标'] in ('TTFT', '单流 TPS')}
+                assert values == {'TTFT': 2000, '单流 TPS': 65}
     task = f'/api/tasks/{tid}/export'
     html = _download(client, task, {}, 'html')
     assert '复测场景' in html and '32K × 并发 1' in html and '1K × 并发 8' not in html
+    assert '成功率变化' in html and ref in html
     sheet = _download(client, task, {}, 'xlsx')['复测指标']
     rows = [dict(zip(sheet[0], r)) for r in sheet[1:]]
     metric, = (r for r in rows if r['指标'] == '单流 TPS' and r['统计口径'] == 'P50')
-    assert [float(metric[k]) for k in ('原厂边界', '原任务', '本次复测')] == [80, 65, 60]
+    assert [float(metric[k]) for k in ('当时原厂', '原任务', '本次复测')] == [80, 65, 60]
+    assert not any(label in html or label in str(sheet) for label in ('原厂边界', '建议复测', '已恢复'))
     source = json.loads((store.directory / 'tasks' / tid / 'retest-source.json').read_text())
     stage, = assessment.retest_result(store, store.task(tid), source)['data']['stages']
-    assert _metric(stage, 'tps')['status'] == '建议复测'
+    assert _metric(stage, 'tps')['status'] == '实测'
+    assert _metric(stage, 'tps')['delta'] == -25
 
 
 def test_interface_model_preserves_original_evidence_and_child_export_has_comparison(console):

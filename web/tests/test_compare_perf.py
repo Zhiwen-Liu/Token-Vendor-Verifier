@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from web import compare_perf
+from web import assessment, compare_perf
 from tvv.perf.scripts.gen_perf_dashboard import compute_stats
 from web.tests.test_perf_measurements import _import, _stage
 from web.tests.test_perf_recovery import artifacts, SAVED
@@ -180,6 +180,121 @@ def test_partial_tasks_only_offer_completed_successful_scenarios(console, status
         ('1k', 1, 68), ('32k', 1, 90)}
     store.execute("UPDATE tasks SET status='running' WHERE id=?", (tid,))
     assert _catalog(store) == []
+
+
+def test_independent_live_measurements_use_work_only_while_running(console, monkeypatch):
+    client, store, _ = console
+    tid = submit(console, 'perf')
+    root = store.directory / 'tasks' / tid
+    live = root / 'work/perf/results/perf-32k-20261217-1200/model/parallel_1_number_4'
+    live.mkdir(parents=True)
+    (live / 'benchmark_summary.json').write_text(json.dumps({
+        'Total Requests': 4, 'Success Requests': 4, 'Concurrency': 1, 'debug': 'ignored-payload'}))
+    store.execute("UPDATE tasks SET status='running' WHERE id=?", (tid,))
+    (live / 'benchmark_data.db').touch()
+    monkeypatch.setattr('tvv.perf.scripts.gen_perf_dashboard.load_rows', lambda _: [
+        dict(success=1, first_chunk_latency=x, latency=x + 1, completion_tokens=10 * x,
+             inter_token_latencies=[x / 1000], time_per_output_token=.01 * x)
+        for x in (1, 2, 3, 4)])
+    url = '/api/tasks/' + tid
+    row, = client.get(url).json()['measurement']['stages']
+    assert (row['planned'], row['sent'], row['success_count']) == (4, 4, 4)
+    assert row['ttft']['平均值'] == row['ttft']['P50'] == 2.5
+    assert row['ttft']['P95'] == 3.85 and row['tps']['平均值'] == row['tps']['P50'] == 25
+    assert 'ignored-payload' not in json.dumps(row)
+    # A cached item from another scene or a previous request count is not evidence.
+    task = store.task(tid)
+    cached, = client.get(url).json()['perf_results']
+    for patch in ({'Concurrency': 8}, {'bucket': '1k'}, {'Success Requests': 3}, {'Total Requests': 5}):
+        task['perf_results'] = [{**cached, **patch}]
+        row, = compare_perf.single(root, task)['stages']
+        assert row['tps']['平均值'] is row['ttft']['P95'] is None
+    (live / 'benchmark_stream_stats.json').write_text(json.dumps(dict(total=4, success=4, rate_p50=52)))
+    row, = client.get(url).json()['measurement']['stages']
+    assert row['tps']['P50'] == 52 and row['ttft']['P95'] is None
+    store.execute("UPDATE tasks SET status='succeeded' WHERE id=?", (tid,))
+    row, = client.get(url).json()['measurement']['stages']
+    assert row['tps']['P50'] == 90  # published artifacts, never stale work
+
+
+@pytest.mark.parametrize('link', ['work', 'work/perf', 'work/perf/results'])
+def test_live_stage_root_rejects_links(console, tmp_path, link):
+    client, store, _ = console
+    tid = submit(console, 'perf')
+    root = store.directory / 'tasks' / tid
+    path = root / link
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(tmp_path / 'outside')
+    external = root / 'work/perf/results/perf-32k-20261217-1200/model/parallel_1_number_4'
+    (tmp_path / 'outside').mkdir()
+    external.mkdir(parents=True)
+    (external / 'benchmark_summary.json').write_text(json.dumps({
+        'Total Requests': 4, 'Success Requests': 4, 'Concurrency': 1, 'TTFT (ms)': 7351}))
+    store.execute("UPDATE tasks SET status='running' WHERE id=?", (tid,))
+    assert compare_perf.result_root(root, store.task(tid)) is None
+    detail = client.get('/api/tasks/' + tid).json()
+    assert detail['perf_results'] == []
+    assert all(s['sent'] is None and s['ttft']['平均值'] is None for s in detail['measurement']['stages'])
+
+
+def test_event_path_and_frozen_counts_match_across_reports_and_saved_measurements(console):
+    client, store, _ = console
+    tid = submit(console, 'perf')
+    plan = [dict(bucket='32k', parallel=1, number=500), dict(bucket='64k', parallel=8, number=60)]
+    store.task_update(tid, execution=dict(stages=plan))
+    assert _load(store)['planned'] == 4  # stage path wins over old saved options
+    raw, missing = assessment.raw(store, store.task(tid))['data']['stages']
+    assert (raw['planned'], raw['total'], raw['success_count']) == (4, 4, 4)
+    assert (missing['bucket'], missing['parallel'], missing['state']) == ('64k', 8, 'not_run')
+    assert (missing['planned'], missing['total'], missing['success_count']) == (60, None, None)
+    assert all(m['value'] is None for m in missing['metrics'])
+    stage = _stage(store, tid, 1, success=3)
+    stage = stage.rename(stage.with_name('legacy_stage'))
+    assert _load(store)['planned'] == 500
+    event = dict(bucket='32k', parallel=1, planned=4, actual=4, success=3, state='completed')
+    store.task_update(tid, perf_stages=[event])
+    _import(client, tid)
+    for published in (True, False):
+        if not published:
+            (stage / 'benchmark_summary.json').unlink()
+        row = _load(store)
+        assert (row['planned'], row['sent'], row['success_count'], row['success']) == (4, 4, 3, 75)
+    assert client.delete('/api/tasks/' + tid).status_code == 200
+    row = _load(store)
+    assert row['planned'] is row['sent'] is row['success_count'] is row['success'] is None
+    assert row['tps']['P50'] == 100  # archived percentiles are still usable
+
+
+def test_zero_success_retains_counts_but_no_placeholder_metrics(console):
+    client, store, _ = console
+    tid = submit(console, 'perf')
+    stage = _stage(store, tid, 1, success=0)
+    (stage / 'benchmark_summary.json').write_text(json.dumps({
+        'Concurrency': 1, 'Total Requests': 4, 'Success Requests': 0, 'TTFT (ms)': 0,
+        'Output Throughput (tok/s)': 0, 'Total Throughput (tok/s)': 0, 'Req Throughput (req/s)': 0}))
+    (stage / 'benchmark_percentile.json').write_text('[{"Percentiles":"95%","TPOT (ms)":0}]')
+    raw, = assessment.raw(store, store.task(tid))['data']['stages']
+    assert not raw['eligible']
+    assert [(m['id'], m['value']) for m in raw['metrics'] if m['value'] is not None] == [('success', 0)]
+    row, = client.get('/api/tasks/' + tid).json()['measurement']['stages']
+    assert row['success'] == row['success_count'] == 0 and row['sent'] == 4
+    assert all(row[k] is None for k in ('input', 'output', 'total', 'requests'))
+    assert row['ttft']['平均值'] is row['tpot']['P95'] is row['tps']['P50'] is None
+
+
+def test_retest_keeps_selected_scenes_and_rejects_conflicting_counts(console):
+    _, store, _ = console
+    tid = submit(console, 'perf')
+    _stage(store, tid, 8)  # not part of this retest
+    store.task_update(tid, retest_of='parent', retest_ids=['32k:1'])
+    assert _load(store)['parallel'] == 1
+    event = dict(bucket='32k', parallel=1, planned=4, state='completed')
+    store.task_update(tid, perf_stages=[event])
+    assert _load(store)['success_count'] == 4  # legacy event without final counts
+    store.task_update(tid, perf_stages=[dict(event, planned=60, actual=6, success=2)])
+    raw, = assessment.raw(store, store.task(tid))['data']['stages']
+    assert (raw['planned'], raw['total'], raw['success_count']) == (60, 6, 2)
+    assert raw['state'] == 'incomplete' and not raw['eligible']
 
 
 def test_ambiguous_and_empty_tasks_cannot_be_selected(console):

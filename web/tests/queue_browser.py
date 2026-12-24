@@ -34,7 +34,7 @@ def _check_queued(page, obj, perf):
     expect(page.locator('#request-a .tvv-discover')).to_be_disabled()
     page.fill('#th-model', 'glm-5.4')
     page.check('[data-dataset="arxivmath"]')
-    page.select_option('#reference-picker', 'none')
+    expect(page.locator('#reference-picker')).to_have_count(0)
     first = _enqueue(page)
     expect(page.locator('#web-task-progress')).to_contain_text('独占')
     page.click('[data-stage="2"]')

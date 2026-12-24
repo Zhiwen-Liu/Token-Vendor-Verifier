@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from typing import Literal
 
-from . import compare_perf, comparisons, connectivity, engine, interface, interface_archives
+from . import compare_eval, compare_perf, comparisons, connectivity, engine, interface, interface_archives, measurements
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
@@ -46,7 +46,7 @@ _PERF_ENRICH_CACHE_LOCK = threading.Lock()
 
 
 def _iter_perf_summaries(root: Path) -> list[Path]:
-    if not root.exists():
+    if not root.exists() or root.is_symlink():
         return []
     candidates = sorted(
         root.glob('**/benchmark_summary.json'),
@@ -57,9 +57,9 @@ def _iter_perf_summaries(root: Path) -> list[Path]:
     for p in candidates:
         try:
             resolved = p.resolve()
-        except OSError:
-            resolved = p
-        if resolved in seen:
+        except (OSError, RuntimeError):
+            continue
+        if not resolved.is_relative_to(root.resolve()) or p.is_symlink() or resolved in seen:
             continue
         seen.add(resolved)
         unique.append(p)
@@ -94,7 +94,7 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
 
     stats = None
     stats_path = summary_path.parent / 'benchmark_stream_stats.json'
-    if stats_path.is_file():
+    if not stats_path.is_symlink() and stats_path.is_file():
         try:
             loaded = json.loads(stats_path.read_text(encoding='utf-8'), parse_constant=lambda _: None)
             if isinstance(loaded, dict) and loaded.get('total', 0) > 0:
@@ -103,7 +103,7 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
             stats = None
     if stats is None:
         db_path = summary_path.parent / 'benchmark_data.db'
-        if db_path.is_file():
+        if not db_path.is_symlink() and db_path.is_file():
             try:
                 from tvv.perf.scripts import gen_perf_dashboard
                 rows = gen_perf_dashboard.load_rows(str(db_path))
@@ -112,6 +112,9 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
             except Exception:
                 stats = None
 
+    if task.get('independent'):
+        stats = compare_perf._aligned_stats(stats, compare_perf._count(perf.get('Success Requests')),
+                                            compare_perf._count(perf.get('Total Requests'))) or None
     has_db = stats is not None
     # Keep the native stage fields intact for baseline imports and SLA checks.
     means = compare_perf.averages(perf, stats)
@@ -132,6 +135,9 @@ def _enrich_perf_result(summary_path: Path, root: Path, perf: dict, task: dict) 
             sp['P95 TTFT (s)'] = round(float(stats['ttft_p95']), 4)
         if sp:
             item['stream_percentiles'] = sp
+
+    if task.get('independent') and not task.get('perf_reference'):
+        return item
 
     try:
         from tvv.perf.scripts import sla_eval
@@ -216,21 +222,14 @@ def _perf_sort_key(item: dict) -> tuple[int, int]:
 
 def _load_perf_results(folder: Path, task: dict) -> list[dict]:
     """Load perf stage results from published artifacts, or live from work/perf/results while running."""
-    artifacts_root = folder / 'artifacts'
-    work_perf_root = folder / 'work' / 'perf' / 'results'
-    is_live = task.get('status') in ('queued', 'running')
-    if is_live and work_perf_root.exists():
-        scan_root = work_perf_root
-        summary_paths = _iter_perf_summaries(work_perf_root)
-    else:
-        scan_root = artifacts_root
-        summary_paths = _iter_perf_summaries(artifacts_root)
-        if not summary_paths and work_perf_root.exists():
-            scan_root = work_perf_root
-            summary_paths = _iter_perf_summaries(work_perf_root)
+    scan_root = compare_perf.result_root(folder, task)
+    if scan_root is None:
+        return []
+    summary_paths = _iter_perf_summaries(scan_root)
 
     opts = task.get('spec', {}).get('options', {})
     adm_sig = (
+        task.get('independent', False),
         baselines.digest(task['perf_reference']) if 'perf_reference' in task else None,
         (opts.get('admission-model') or task.get('spec', {}).get('model') or '').strip(),
         str(opts.get('admission-ratio') or ''),
@@ -308,6 +307,7 @@ class ComparisonTargetInput(BaseModel):
 
 
 class TaskInput(BaseModel):
+    independent: bool = False
     standard_model: str = Field(default='', max_length=300)
     provider_name: str = Field(default='', max_length=200)
     model_config = ConfigDict(extra='forbid')
@@ -1424,7 +1424,11 @@ def create_app(data_dir=None, run_jobs=True):
             if (reference.get('identity') != task.get('reference_identity')
                     or task.get('reference_digest') and baselines.digest(reference) != task['reference_digest']):
                 raise ValueError('接口对照快照校验失败')
-        return validate_start(task['spec'], task['object'], task['secrets'], task.get('target_b'), cancel=cancel)
+        spec = task['spec']
+        judge = (task.get('execution') or {}).get('judge')
+        if judge:
+            spec = dict(spec, options={**spec['options'], 'judge-model': judge['model'], 'judge-url': judge['url']})
+        return validate_start(spec, task['object'], task['secrets'], task.get('target_b'), cancel=cancel)
 
     runner.preflight = validate_queued
 
@@ -1485,18 +1489,22 @@ def create_app(data_dir=None, run_jobs=True):
         ref_source = None if data.latest_reference else source
         reference = interface.reference_snapshot(store, spec, ref_source) if spec['mode'] == 'consistency' else None
         baseline = None
-        if spec['mode'] != 'consistency':
+        if spec['mode'] != 'consistency' and not data.independent:
+            # Older clients may still explicitly request a reference or replay
+            # an existing snapshot. A missing selection no longer means "latest".
             if source and not data.latest_reference and not data.baseline:
                 prior = store.task(source)
                 if prior['spec']['mode'] != spec['mode']:
                     raise ValueError('不能跨模块复用基线快照')
                 baseline = baselines.frozen(store, prior)
-                if baseline is None and not retry_of:
-                    raise ValueError('原任务未记录基线，请选择当前或指定版本重测')
-            if baseline is None:
+            if data.baseline or data.latest_reference:
                 baseline = baselines.select(store, spec, data.baseline or ('latest' if data.latest_reference else ''),
                                             data.baseline_model, _load_perf_results)
+        if spec['mode'] == 'perf' and baseline is None and data.independent:
+            measurements.validate_tokenizer(spec)
         extra = {}
+        if retry_of and (execution := store.task(retry_of).get('execution')):
+            extra['execution'] = dict(execution, datasets={ds: execution['datasets'][ds] for ds in spec['datasets']})
         if archive_updated:
             extra['archive_updated'] = archive_updated
         if archive_classification:
@@ -1514,6 +1522,11 @@ def create_app(data_dir=None, run_jobs=True):
         provenance = baselines.provenance(spec)
         payload = {**extra, 'spec': spec, 'object': obj, 'replay_of': source if not retry_of else None,
                    'retry_of': retry_of, 'framework_commit': provenance['commit'], 'provenance': provenance}
+        if spec['mode'] in ('eval', 'perf') and baseline is None:
+            payload['independent'] = True
+            if 'execution' not in payload:
+                payload['execution'] = measurements.freeze(spec, provenance)
+            (store.directory / 'tasks' / task_id).mkdir(parents=True, exist_ok=True)
         if frozen_retest is not None:
             retest.snapshot(store.directory / 'tasks' / task_id, frozen_retest)
         if baseline is not None:
@@ -1547,8 +1560,8 @@ def create_app(data_dir=None, run_jobs=True):
         return enqueue(data, task_id)
 
     @app.get('/api/tasks/{task_id}/retest')
-    def retest_plan(task_id: str):
-        return retest.plan(store, store.task(task_id))[0]
+    def retest_plan(task_id: str, reference_id: str = ''):
+        return retest.plan(store, store.task(task_id), reference_id)[0]
 
     @app.post('/api/tasks/{task_id}/retest/environment')
     def retest_environment(task_id: str, data: retest.Selection):
@@ -1673,7 +1686,7 @@ def create_app(data_dir=None, run_jobs=True):
 
     def apply_reference(task, latest=False, *, allow_missing=False):
         spec = task['spec']
-        if spec['mode'] == 'consistency':
+        if spec['mode'] == 'consistency' or (task.get('independent') and not latest):
             return
         if latest:
             ref = baselines.select(store, spec, 'latest', '', _load_perf_results, newest=True)
@@ -1722,8 +1735,16 @@ def create_app(data_dir=None, run_jobs=True):
         apply_reference(task, allow_missing=True)
         task['eval_results'] = summaries
         if task['spec']['mode'] == 'perf' and task['status'] == 'running':
-            task['perf_stages'] = perf_stages(folder / 'work/perf/results')
+            live = compare_perf.result_root(folder, task)
+            task['perf_stages'] = perf_stages(live) if live else []
         task['perf_results'] = _load_perf_results(folder, task)
+        if task.get('independent'):
+            if task['spec']['mode'] == 'eval':
+                from . import assessment
+                task['measurement'] = (compare_eval._task_scores(store, task)
+                                       if task['status'] in ('queued', 'running') else assessment.raw(store, task)['data'])
+            else:
+                task['measurement'] = compare_perf.single(folder, task)
         if task['spec']['mode'] == 'consistency':
             results = interface.summary(store, task_id)
             if isinstance(results, dict) and task['spec'].get('options', {}).get('operation') == 'compare':
@@ -1780,6 +1801,9 @@ def create_app(data_dir=None, run_jobs=True):
         mode = task['spec']['mode']
         if mode == 'consistency':
             return interface_report(task_id, download=download)
+        if task.get('independent') and not latest and task['status'] not in ('queued', 'running'):
+            from . import assessment
+            return assessment_api._response(store, assessment.raw(store, task), 'html', not download, task=task)
         from urllib.parse import quote
         from . import task_report as tr
         apply_reference(task, latest)
@@ -1810,7 +1834,7 @@ def create_app(data_dir=None, run_jobs=True):
                     continue
             if not summaries:
                 raise HTTPException(404, '尚无精度评测结果，无法导出报告')
-            bl_rows = task['baseline_rows']
+            bl_rows = task.get('baseline_rows', [])
             html_text = tr.render_eval_report(task, summaries, bl_rows)
             ascii_name = f'eval-report-{model_tag}-{task_id[:8]}.html'
             utf8_name = quote(f'精度评测报告_{model_tag}_{task_id[:8]}.html')
@@ -2056,24 +2080,17 @@ def create_app(data_dir=None, run_jobs=True):
                                                       data.kind, stages, now())
         if task['status'] != 'succeeded' or task['spec']['mode'] != 'eval':
             raise HTTPException(409, '只能从已成功的评测任务导入基线')
-        folder = store.directory / 'tasks' / data.task_id
         model_name = data.model.strip() or task['spec'].get('standard_model') or task['spec']['model']
         updated = now()
         source = f'{data.kind}:{data.task_id}'
         eval_entries = []
-        eval_files = (folder / 'artifacts').glob('**/all_eval_summary.json') if task['spec']['mode'] == 'eval' else ()
-        for p in eval_files:
-            try:
-                results_list = json.loads(p.read_text(), parse_constant=lambda _: None).get('results', [])
-            except (ValueError, OSError):
+        for row in compare_eval._task_scores(store, task)['scores']:
+            if row['score'] is None:
                 continue
-            for r in results_list:
-                if r.get('score') is None or not r.get('success'):
-                    continue
-                score = float(r['score'])
-                if 0 <= score <= 1:
-                    score = score * 100
-                eval_entries.append((model_name, r['dataset'], round(score, 2), source, updated))
+            # Older CIDEr imports may be scaled. Keep the unit with the row
+            # through backups/restores without rewriting existing baselines.
+            origin = source + ':raw' if row['unit'] == '原始分' else source
+            eval_entries.append((model_name, row['id'], row['score'], origin, updated))
         if not eval_entries:
             raise HTTPException(409, '该任务无可导入的结果')
         with store.baseline_change(f'任务导入: {data.task_id[:8]}') as db:

@@ -1,5 +1,5 @@
 // Official admission bands and exact local test stages have different matching rules.
-window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, showError, catalog, reload, refreshPicker, source}) {
+window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, showError, catalog, reload, source}) {
   const el = id => q('#pf-' + id);
   const tabs = [...q('#web-bl-perf-panel').querySelectorAll('[data-pf-source]')];
   const option = (key, text) => '<option value="' + esc(key) + '">' + esc(text) + '</option>';
@@ -176,7 +176,7 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
 
   async function changed(result, stage, text) {
     feedback(text);
-    try { await refresh(result?.series, stage); await refreshPicker(); }
+    try { await refresh(result?.series, stage);  }
     catch(e) { showError(e); }
   }
 

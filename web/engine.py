@@ -338,9 +338,9 @@ def prepare_run(task, workspace, secrets):
             if video_dir.is_dir():
                 cmd.extend(['--dataset_hub', 'huggingface', '--msr_vtt_video_dir', str(video_dir)])
     else:
-        if task.get('retest_of'):
+        if task.get('retest_of') or task.get('execution'):
             from . import retest_perf
-            selected = task.get('retest_scenes')
+            selected = task.get('retest_scenes') if task.get('retest_of') else task['execution']['stages']
             opts = retest_perf.restrict(spec, selected)['options']
             if opts.get('perf-command') == 'bench-all':
                 retest_perf.configure_driver(workspace, selected, env)
@@ -356,6 +356,9 @@ def prepare_run(task, workspace, secrets):
         cmd = ['bash', '-o', 'pipefail', str(workspace / 'perf/run.sh'), command]
         if command == 'bench':
             cmd += [opts['bucket'], opts.get('number', '500'), opts.get('parallel', '10')]
+    if task.get('execution'):
+        from . import measurements
+        measurements.configure(task, workspace, cmd, env)
     return cmd, env
 
 

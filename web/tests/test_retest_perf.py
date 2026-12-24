@@ -103,7 +103,8 @@ def test_perf_retest_api_only_validates_and_submits_selected_scenes(console, mon
     assert plan.status_code == 200, plan.text
     assert 'fixture-key' not in plan.text
     details = plan.json()
-    assert [r['id'] for r in details['options'] if r['selected']] == ['1k:8']
+    assert not any(r['selected'] for r in details['options'])
+    assert next(r for r in details['options'] if r['id'] == '1k:8')['status'].startswith('成功 ')
     assert details['channel'] == '12' and len(details['options']) == 6
     body = dict(revision=details['revision'], ids=['1k:8', '32k:1'])
     for ids in (['1k:8', '1k:8'], ['1k:32']):

@@ -92,7 +92,8 @@ def _prior(store, tid, spec, load_perf):
                 value = float(entry['score'])
                 if math.isfinite(value):
                     rows.append(dict(dataset_id=entry['dataset'], scores={spec['model']: round(
-                        value * 100 if 0 <= value <= 1 else value, 2)}))
+                        value * 100 if entry['dataset'] != 'msr_vtt' and 0 <= value <= 1 else value,
+                        4 if entry['dataset'] == 'msr_vtt' else 2)}))
     else:
         for item in load_perf(folder, task):
             if item.get('Success Requests', 0) > 0 and item.get('stream_percentiles'):

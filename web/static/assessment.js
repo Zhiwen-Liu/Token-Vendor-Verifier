@@ -1,10 +1,11 @@
 // Model assessments are independent of the polling task list and comparison session.
-window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError,retest,tasks}) {
+window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError,retest,tasks,comparison}) {
   const host = q('#qa-models');
   const modes = {consistency:'接口一致性', eval:'效果测试', perf:'性能测试'};
-  const mean = '平均值', ranks = ['P50','P90','P95','P99'];
   const statuses = {consistent:'一致', different:'不一致', inconclusive:'无法验证', not_run:'未执行'};
-  let catalog, model, report, inspect, currentStage, sequence = 0, stage = 0, rank = mean;
+  let catalog, model, report, inspect, currentStage, sequence = 0;
+  let activeMode, perfSettings;
+  const adoption = new Map();
   let caseFilter, inspectButton, refreshOnReturn;
 
   const h = v => esc(v ?? '—');
@@ -13,10 +14,10 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   const option = (id, label, value) => `<option value="${h(id)}"${value === id ? ' selected' : ''}>${h(label)}</option>`;
   const table = (columns, rows) => `<div class="th-table-wrap" tabindex="0"><table><thead><tr>${
     columns.map(label => `<th scope="col">${h(label)}</th>`).join('')}</tr></thead><tbody>${
-    rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    rows.map(row => `<tr>${row.map((cell,i) => `<td data-label="${h(columns[i])}">${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   const badge = status => {
-    const tone = ['持平原厂','正常范围','一致'].includes(status) ? 'good' :
-      ['建议复测','异常偏高','不一致','一般差异'].includes(status) ? 'warn' : ['低于原厂','严重差异'].includes(status) ? 'bad' : '';
+    const tone = ['持平原厂','一致'].includes(status) ? 'good' :
+      ['异常偏高','不一致','一般差异'].includes(status) ? 'warn' : ['低于原厂','严重差异'].includes(status) ? 'bad' : '';
     return `<span class="qa-badge ${tone}">${h(status)}</span>`;
   };
   const num = (n, signed = false, percent = false) => n == null ? '—' :
@@ -98,65 +99,106 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   function provenance(row) {
     const link = (id,created,text) => id ? '<small>'+button('data-inspect="'+h(id)+'"',text+' #'+id.slice(0,8))+' · '+h(displayDate(created))+'</small>' : '';
     return link(row.source_task_id,row.source_created,'采用复测') +
-      link(row.failed_retest_id,row.failed_retest_created,'未采用 · 保留上次结果');
+      link(row.failed_retest_id,row.failed_retest_created,'未采用 · 保留上次结果') + small(row.failed_retest_reason);
   }
-  function evaluation(data) {
-    const rows = data.scores.map(s => [
-      `<strong>${h(s.name)}</strong>` + small(s.metric), score(s.reference,s.unit) +
-        small(s.reference_id && `${s.reference_name} · #${s.reference_id.slice(0,8)}`),
-      `<strong>${score(s.score,s.unit)}</strong>` + provenance(s), `${h(s.passed)} / ${h(s.samples)}` + small(s.skipped ? `跳过 ${s.skipped}` : ''),
-      num(s.delta,true,true), s.tolerance == null ? '—' : `±${h(s.tolerance)}`,
-      badge(s.status) + small(s.reason || s.problem)
-    ]);
-    return table(['数据集','原厂','实测','通过 / 样本','差值','容差','判定'],rows) +
-      '<p class="th-note">差值 = 实测 − 原厂，单位为百分点。超出容差时标记偏低或异常偏高。通过题数仅展示已留存的记录。</p>';
+  function evaluation(item) {
+    const paired=!!item.reference_task;
+    const refs=new Map((item.reference_data?.scores||[]).map(row=>[row.id,row]));
+    const headings=paired?['数据集','原厂实测','供应商实测','分差','容差','分项结果']:
+      ['数据集','实测成绩','通过 / 样本','重复次数','裁判模型及服务'];
+    const rows=item.data.scores.map(row=>{
+      const pct=row.unit==='%';
+      const name='<strong>'+h(row.name)+'</strong>'+small(row.metric);
+      const actual=row.score==null?h(row.problem||'未测'):'<strong>'+score(row.score,row.unit)+'</strong>';
+      const samples=h(row.passed)+' / '+h(row.samples)+small(row.skipped?'跳过 '+row.skipped:'');
+      if (!paired) return [name,actual+provenance(row),samples,h(row.repeats),
+        h(row.judge||'—')+small(row.judge_service)];
+      const ref=refs.get(row.id);
+      const problem=row.reason||row.problem;
+      const unit=pct?' 个百分点':' 原始分';
+      const gap=row.delta==null?'—':num(row.delta,true,pct)+unit;
+      const original=ref?score(ref.score,ref.unit)+small(ref.problem):'未测';
+      const result=problem?h(problem):badge(row.status);
+      return [name,original,actual+provenance(row),'<span class="qa-delta">'+gap+'</span>',
+        row.tolerance==null?'—':'±'+h(row.tolerance)+' 个百分点',result];
+    });
+    if (!rows.length) return empty('未留存成绩');
+    const scores=table(headings,rows);
+    if (!paired) return scores;
+    const counts=item.data.scores.map(row=>{
+      const ref=refs.get(row.id);
+      const count=r=>!r||r.reference_only?'未测':h(r.passed)+' / '+h(r.samples)+small(r.skipped?'跳过 '+r.skipped:'');
+      return [h(row.name),count(ref),count(row)];
+    });
+    return scores+'<details class="qa-extra"><summary>通过题数与样本量</summary>'+
+      table(['数据集','原厂通过 / 样本','供应商通过 / 样本'],counts)+'</details>';
   }
 
-  function performance(data) {
-    if (!data.stages.length) return empty('未留存性能阶段');
-    const row = data.stages[stage];
-    const hasP5 = data.stages.some(s => s.metrics.some(m => m.rank === 'P5'));
-    const available = hasP5 ? [mean, 'P5', ...ranks] : [mean, ...ranks];
-    if (!available.includes(rank)) rank = mean;
-    const selected = row.metrics.filter(m => m.rank === rank || m.rank === '阶段值');
-    const rows = selected.map(m => [
-      `<strong>${h(m.name)}</strong> <span class="th-small">${h(m.unit)}</span>`,
-      h(m.rank), m.reference == null ? '—' : (m.lower ? '≤ ' : '≥ ') + num(m.reference) + small(`${m.count} 批`),
-      `<strong>${num(m.value)}</strong>`,num(m.delta,true),badge(m.status)
-    ]);
-    const sources = [...new Set(selected.flatMap(m => m.reference_ids))];
-    const notes = [...new Set(selected.map(m => m.reason).filter(Boolean))];
-    return `<div class="qa-row">
-      <label>测试场景<select id="qa-stage">${data.stages.map((s,i) =>
-        option(i,`${s.bucket.toUpperCase()} · 并发 ${s.parallel}`,stage)).join('')}</select></label>
-      <label>统计口径<select id="qa-rank">${available.map(r => option(r,r,rank)).join('')}</select></label>
-      <span class="th-small">成功请求 ${h(row.success_count)} / ${h(row.total)}</span></div>
-      ${provenance(row)}
-      ${table(['指标','口径','原厂边界','实测','差值','判定'],rows)}
-      <p class="th-note">同条件原厂实测中，延迟取上限，速率、吞吐和成功率取下限。吞吐和成功率始终显示阶段值。</p>
-      ${notes.length ? `<p class="th-note">${h(notes.join(' · '))}</p>` : ''}
-      ${sources.length ? `<details class="th-advanced"><summary>原厂对照批次（${sources.length}）</summary>${sources.map(h).join('、')}</details>` : ''}`;
+  function performanceName(task,stage) {
+    const name=document.createElement('th');
+    name.scope='row';
+    name.innerHTML=title(task)+(task.is_official?'':stage?provenance(stage):'');
+    return name;
+  }
+  function configDifferences(item) {
+    if(!item.reference_task) return '';
+    const diffs=item.differences;
+    if(!diffs.length) return '<p class="th-note">已记录的配置相同</p>';
+    const rows=diffs.map(d=>[h(d.name),h(d.supplier),h(d.reference)]);
+    return `<div class="qa-diffs"><h3>配置差异 <span class="th-small">${diffs.length} 项</span></h3>
+      ${table(['配置项','供应商','原厂'],rows)}</div>`;
+  }
+  function selectors(mode,item) {
+    const {task,reference_task:ref}=item;
+    const isMetric=mode!=='consistency';
+    const paired=isMetric&&!task.is_official;
+    const choice=(isRef,current,rows)=>{
+      const label=isRef?'原厂批次':!isMetric?'接口任务':task.is_official?'原厂实测批次':'供应商批次';
+      const id='qa-'+(isRef?'reference-':'supplier-')+mode;
+      const options=rows.map(row=>option(row.id,(isRef?row.provider+' · ':'')+batchLabel(row),current?.id));
+      if (isRef) options.push(option('none',rows.length?'暂不对照':'暂无原厂实测',item.reference_id));
+      const attrs=isRef?'data-qa-reference':'data-qa-batch';
+      const inspectLabel=isMetric?'查看原任务':'查看原始请求与响应';
+      const go=current?button(`data-inspect="${h(current.id)}" aria-label="${label} · ${inspectLabel}"`,inspectLabel):'';
+      const meta=current?[current.request_model,current.protocol,current.url&&
+        (current.url_source==='derived'?'按配置推算 ':'')+current.url].filter(Boolean).join(' · '):'';
+      return `<div><div class="qa-row qa-batch-title"><label for="${id}">${label}</label>${go}</div>
+        <select id="${id}" ${attrs}="${mode}"${rows.length?'':' disabled'}>${options.join('')}</select>
+        ${meta?'<div class="qa-source">'+h(meta)+'</div>':''}</div>`;
+    };
+    const reference=paired?choice(true,ref,item.references):'';
+    const use=item.retest_count>0?`<label class="qa-adopt">
+      <input type="checkbox" data-qa-retests="${mode}"${item.use_retests?' checked':''}>
+      采用有效复测（${item.retest_count} 项）</label>`:'';
+    return `<div class="qa-pickers">${choice(false,task,report.target.batches[mode])}${reference}</div>${use}`;
   }
 
   function section(mode) {
-    const item = report.sections[mode], heading = `<h3>${modes[mode]}</h3>`;
-    if (!item) return `<section class="th-panel">${heading}<p class="th-note">暂无有效批次</p></section>`;
-    const {task,data} = item;
-    const original = tasks().find(t => t.id === task.id);
-    const options = report.target.batches[mode].map(b => option(b.id,batchLabel(b),task.id));
-    const meta = [task.request_model, task.protocol, task.url && (task.url_source === 'derived' ? '按配置推算 ' : '') + task.url];
-    return `<section class="th-panel" id="qa-${mode}">
-      <div class="qa-row">${heading}
-        <select data-qa-batch="${mode}" aria-label="${modes[mode]}批次">${options.join('')}</select>
-        ${button(`data-inspect="${h(task.id)}"`,mode === 'consistency' ? '查看原始请求与响应' : '查看原始结果')}
-        ${task.is_official ? '' : retest.button(original)}</div>
-      <div class="qa-source">${h(meta.filter(Boolean).join(' · '))}</div>
-      ${mode === 'eval' ? evaluation(data) : mode === 'perf' ? `<div id="qa-metrics">${performance(data)}</div>` : `<div id="qa-cases">${consistency(data)}</div>`}
-      ${original ? retest.links(original) : ''}
+    const item=report.sections[mode];
+    const {task,data}=item;
+    const original=tasks().find(t=>t.id===task.id);
+    const action=task.is_official?'':retest.button(original,mode==='consistency'?'':item.reference_id||'none');
+    return `<section class="qa-section" id="qa-${mode}" aria-label="${modes[mode]}">
+      ${selectors(mode,item)}
+      ${mode==='eval'?'<div class="qa-grades">'+evaluation(item)+'</div>':
+        mode==='perf'?'<div id="qa-metrics"></div>':'<div id="qa-cases">'+consistency(data)+'</div>'}
+      ${configDifferences(item)}
+      ${action?'<div class="qa-row qa-retest">'+action+'</div>':''}
+      ${original?retest.links(original):''}
     </section>`;
   }
 
-  const picks = () => Object.fromEntries(Object.entries(report.sections).map(([mode,s]) => [mode, s.task.id]));
+  function picks() {
+    const chosen={};
+    for(const [mode,item] of Object.entries(report.sections)) {
+      chosen[mode]=item.task.id;
+      if(mode!=='consistency') {
+        chosen[mode+'_ref']=item.reference_id;
+        chosen[mode+'_retests']=item.use_retests;
+      }
+    }
+    return chosen;
+  }
   const exportUrl = format => `/api/assessments/${report.target.id}/export?` +
     new URLSearchParams({...picks(),revision:report.revision,format});
   function exportMenu(taskId) {
@@ -168,37 +210,51 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     </select>`;
   }
   function detail() {
-    const t = report.target;
-    host.innerHTML = `<div class="qa-row qa-heading">${button('data-list','返回模型列表')}
-      <div class="qa-identity"><h3>${h(t.model)}</h3>${title(t)}</div>
-      <a class="th-link-button" href="${h(exportUrl('html'))}&amp;inline=true" target="_blank" rel="noopener">预览完整报告</a>
-      ${exportMenu()}</div>
-      <div class="qa-source">报告包含所选批次的全部用例、已留存的请求与响应、逐题明细，以及各性能场景的平均值和百分位。</div>
-      ${Object.keys(modes).map(section).join('')}`;
+    const t=report.target;
+    const tabs=Object.entries(modes).map(([k,label])=>
+      `<button type="button" data-qa-mode="${k}" aria-pressed="${k===activeMode}"${report.sections[k]?'':' disabled'}>${label}</button>`).join('');
+    host.innerHTML=`<section class="th-panel qa-assessment">
+      <div class="qa-row qa-heading">${button('data-list','← 返回模型列表')}
+        <div class="qa-identity"><h3>${h(t.model)}</h3>${title(t)}</div>
+        <a class="th-link-button" href="${h(exportUrl('html'))}&amp;inline=true" target="_blank" rel="noopener">预览完整报告</a>
+        ${exportMenu()}</div>
+      <p class="qa-source">导出所选批次的完整明细，包含所有接口用例、已留存的请求与响应、逐题明细，以及各性能场景的平均值和百分位。</p>
+      <div class="qa-tabs" role="group" aria-label="评估模块">${tabs}</div>
+      ${activeMode?section(activeMode):empty('暂无有效批次')}
+      </section>`;
+    if (activeMode==='perf') comparison.performance(q('#qa-metrics'),report.sections.perf,perfSettings,performanceName);
   }
 
-  async function assess(id, choices = {}, changed) {
-    const token = ++sequence;
+  async function assess(id, choices = {}, focus) {
+    const token=++sequence;
     host.setAttribute('aria-busy','true');
-    host.inert = true;
+    host.inert=true;
     try {
-      const result = await api('/assessments/' + id + '?' + new URLSearchParams(choices));
-      if (token !== sequence) return;
-      report = result;
-      if (!changed || changed === 'perf') stage = 0;
-      if (!changed) rank = mean;
-      if (!changed || changed === 'consistency') caseFilter = null;
+      const result=await api('/assessments/'+id+'?'+new URLSearchParams(choices));
+      if (token!==sequence) return;
+      if (!focus) {
+        adoption.clear();
+        activeMode=null;
+        caseFilter=null;
+        perfSettings={};
+      } else if(report.sections.consistency?.task.id!==result.sections.consistency?.task.id) caseFilter=null;
+      report=result;
+      if (!report.sections[activeMode]) activeMode=Object.keys(modes).find(k=>report.sections[k]);
+      for (const k of ['eval','perf']) {
+        const section=report.sections[k];
+        if (section) adoption.set(section.task.id,section.use_retests);
+      }
       detail();
-      if (!changed) host.scrollIntoView({block:'nearest'});
+      if (!focus) host.scrollIntoView({block:'start'});
     } catch (err) {
-      if (token !== sequence) return;
-      if (changed) detail();
+      if (token!==sequence) return;
+      if (focus && report) detail();
       showError(err);
     } finally {
-      if (token === sequence) {
-        host.inert = false;
+      if (token===sequence) {
+        host.inert=false;
         host.removeAttribute('aria-busy');
-        if (changed) q(`[data-qa-batch="${changed}"]`)?.focus({preventScroll:true});
+        if (focus) host.querySelector(focus)?.focus({preventScroll:true});
       }
     }
   }
@@ -236,12 +292,15 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       q('#qa-model').focus({preventScroll:true});
     } else if (el.dataset.qaBatch) {
       const key = el.dataset.qaBatch;
-      assess(report.target.id,{...picks(), [key]:el.value},key);
-    } else if (el.id === 'qa-stage' || el.id === 'qa-rank') {
-      if (el.id === 'qa-stage') stage = Number(el.value);
-      else rank = el.value;
-      q('#qa-metrics').innerHTML = performance(report.sections.perf.data);
-      q('#'+el.id).focus({preventScroll:true});
+      const choices={...picks(),[key]:el.value};
+      if (key!=='consistency') choices[key+'_retests']=adoption.get(el.value)??true;
+      assess(report.target.id,choices,`[data-qa-batch="${key}"]`);
+    } else if (el.dataset.qaReference) {
+      const key=el.dataset.qaReference;
+      assess(report.target.id,{...picks(),[key+'_ref']:el.value},`[data-qa-reference="${key}"]`);
+    } else if (el.dataset.qaRetests) {
+      const key=el.dataset.qaRetests;
+      assess(report.target.id,{...picks(),[key+'_retests']:el.checked},`[data-qa-retests="${key}"]`);
     } else if (el.id === 'qa-export') download(exportUrl(el.value),el);
   });
   host.addEventListener('click', e => {
@@ -250,6 +309,11 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     if (b.hasAttribute('data-list')) list();
     if (b.hasAttribute('data-refresh')) refresh();
     if (b.dataset.assess) assess(b.dataset.assess);
+    if (b.dataset.qaMode && b.dataset.qaMode!==activeMode) {
+      activeMode=b.dataset.qaMode;
+      detail();
+      q(`[data-qa-mode="${activeMode}"]`).focus({preventScroll:true});
+    }
     if (b.dataset.qaFilter) {
       caseFilter = b.dataset.qaFilter;
       q('#qa-cases').innerHTML = consistency(report.sections.consistency.data);
@@ -296,7 +360,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       if (!inspect || !report) switchView(true);
       else if (refreshOnReturn) {
         const mode = inspectButton?.closest('section')?.id;
-        assess(report.target.id,picks(),'retest').then(() => {
+        assess(report.target.id,picks(),'[data-qa-mode][aria-pressed=true]').then(() => {
           if (mode && state.stage === 3) q('#'+CSS.escape(mode))?.scrollIntoView({block:'nearest'});
         });
       }

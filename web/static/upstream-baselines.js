@@ -9,7 +9,7 @@ window.TVVUpstream = function ({mode, el, api, esc, catalog, reload, feedback, s
   const name = v => v.replace(/^(\d{4}-\d\d-\d\d)_(\d\d)(\d\d)(\d\d)_(.+)$/, '$1 $2:$3:$4 · $5');
   const label = v => name(v) + (v === active() ? ' · 默认' : '');
   const reference = doc => 'Tencent · ' + doc.upstream.slice(0,7) + ' · ' +
-    (doc.version === active() ? '新任务默认版' : doc.version === versions()[0].version ? '最新已收录版' : '历史版本');
+    (doc.version === active() ? '默认参考版' : doc.version === versions()[0].version ? '最新已收录版' : '历史版本');
   const when = time => new Date(time).toLocaleString('zh-CN', {hour12:false});
   const note = text => '<p class="th-note">' + esc(text) + '</p>';
   const item = (key, value) => '<div class="ev-entry"><span>' + esc(key) + '</span><strong>' + esc(value) + '</strong></div>';
@@ -111,10 +111,10 @@ window.TVVUpstream = function ({mode, el, api, esc, catalog, reload, feedback, s
     }
     html += item(switching ? '所选版本' : '候选版本', name(next.version)) + differences(current, next) +
       (switching ? '' : audit(status.excel, status.checked_sha)) +
-      note('仅更改新建' + moduleName + '任务的默认参考。保留所有版本、历史报告和本地实测。');
+      note('仅切换' + moduleName + '的默认参考版。测试参数、历史报告和本地实测保持不变。');
     const action = switching ? 'activate' : 'confirm';
     const payload = switching ? {version:next.version} : {upstream:next.upstream};
-    popup(switching ? '切换默认' + moduleName + '基线' : '确认' + moduleName + '基线更新', html, '设为新任务默认版', async () => {
+    popup(switching ? '切换默认' + moduleName + '基线' : '确认' + moduleName + '基线更新', html, '设为默认参考版', async () => {
       const saved = await api(path(action),'POST',{...payload, current:current.version});
       try { await reload(); }
       catch (err) {
@@ -122,7 +122,7 @@ window.TVVUpstream = function ({mode, el, api, esc, catalog, reload, feedback, s
         return;
       }
       select(saved.version);
-      feedback('新建' + moduleName + '任务默认使用 ' + name(saved.version));
+      feedback(moduleName + '默认参考版已切换至 ' + name(saved.version));
       await read();
     });
   }

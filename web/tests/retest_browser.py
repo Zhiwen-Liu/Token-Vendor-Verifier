@@ -2,12 +2,13 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
+import re
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
 from tvv.consistency.runner import execute
-from web.tests.test_assessment_exports import _add_means
+from web.tests.test_assessment_exports import _add_means, _workbook
 from web.tests.test_assessment_logic import _run, _score
 from web.tests.test_compare_eval import _publish
 from web.tests.test_interface import transport
@@ -37,10 +38,18 @@ def _check_eval_perf(page, eval_id, perf_id, perf_child):
     page.select_option('#qa-model', label='glm-5.4')
     page.locator('#qa-models tr', has_text='供应商 A').locator('[data-assess]').click()
     for task_id in (eval_id, perf_id):
+        if task_id == perf_id:
+            page.click('[data-qa-mode="perf"]')
+            expect(page.locator('[data-qa-retests=perf]')).to_be_checked()
+            page.uncheck('[data-qa-retests=perf]')
+            expect(page.locator(f'#qa-perf [data-inspect="{perf_child}"]')).to_have_count(0)
         button = page.locator(f'#qa-models [data-retest="{task_id}"]')
         button.click()
         expect(dialog.locator('#rt-start')).to_be_visible()
         expect(dialog).to_contain_text(task_id[:8])
+        if task_id == perf_id:
+            expect(dialog.locator('input[type=checkbox]:checked')).to_have_count(0)
+            expect(dialog).not_to_contain_text('建议复测')
         page.keyboard.press('Escape')
         expect(dialog).to_be_hidden()
     page.click('[data-history-view=tasks]')
@@ -138,9 +147,29 @@ def _check_eval_update(page, parent, endpoint):
     expect(page.locator(f'#qa-eval [data-inspect="{child}"]')).to_be_visible()
     expect(page.locator('#qa-eval')).to_contain_text('81.00%')
     expect(page.locator('#qa-eval')).to_contain_text('持平原厂')
+    adopted = page.locator('[data-qa-retests=eval]')
+    expect(adopted).to_be_checked()
+    with page.expect_download() as downloading:
+        page.select_option('#qa-export', 'html')
+    html = downloading.value.path().read_text()
+    assert child in html and '持平原厂' in html
+    adopted.uncheck()
+    expect(page.locator('#qa-eval')).to_contain_text('75.00%')
+    expect(page.locator('#qa-eval')).to_contain_text('低于原厂')
+    expect(page.locator('#qa-models [href*="/export?"]')).to_have_attribute('href', re.compile('eval_retests=false'))
+    with page.expect_download() as downloading:
+        page.select_option('#qa-export', 'xlsx')
+    book = str(_workbook(downloading.value.path().read_bytes()))
+    assert child not in book and parent in book and '低于原厂' in book
+    page.click('[data-qa-mode="perf"]')
+    expect(page.locator('[data-qa-retests=perf]')).to_be_checked()
+    page.click('[data-qa-mode="eval"]')
+    expect(adopted).not_to_be_checked()
     page.click(f'#qa-eval [data-inspect="{parent}"]')
     expect(page.locator('#web-task-results')).to_contain_text('75')
     expect(page.locator('#web-task-results .rt-records')).to_be_visible()
+    page.click('#qa-return')
+    expect(adopted).not_to_be_checked()
 
 
 def test_supplier_retest(console, monkeypatch):

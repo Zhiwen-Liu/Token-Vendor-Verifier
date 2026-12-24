@@ -25,7 +25,7 @@
   ];
   const excluded=['aime25','aime26','swe_bench_pro'];
   const buckets=['1k','9k','16k','32k','64k','128k','200k','512k','1m'];
-  const fields=['th-judge-model','th-judge-url','th-sandbox','th-model','th-standard-model','th-protocol','th-provider-name','th-channel','th-perf-command','th-bucket','th-number','th-parallel','th-buckets','th-ladder','th-cooldown','th-success','th-warmup','th-warmup-max-tokens','th-admission-ratio','th-tokenizer','th-limit','th-repeats','th-batch','th-timeout',...buckets.map(b=>'th-n-'+b)];
+  const fields=['th-judge-model','th-judge-url','th-sandbox','th-model','th-standard-model','th-protocol','th-provider-name','th-channel','th-perf-command','th-bucket','th-number','th-parallel','th-buckets','th-ladder','th-cooldown','th-success','th-warmup','th-warmup-max-tokens','th-tokenizer','th-limit','th-repeats','th-batch','th-timeout',...buckets.map(b=>'th-n-'+b)];
   let evalscopePolicy='1.9.0';
   const state={version:7,stage:2,mode:'consistency',historyTab:'consistency',datasets:[],all:false,fields:{},connections:[],connectionsLoaded:false,connectionId:'',taskId:'',replay:null,taskTab:'results'};
   let editingId='',returnToTest=false,pendingDeleteId='';
@@ -70,7 +70,6 @@
     q,api,esc,state,tasks:()=>tasks,showError,feedback:(m)=>feedback(m),
     datasets, withButton
   });
-  const perfCoverage=window.TVVPerfCoverage({q,state,taskBody,api,esc});
   const interfaceUI=window.TVVInterface({
     root,api,esc,
     legacyProtocol:()=>q('#th-protocol').value||'openai',
@@ -127,7 +126,7 @@
     [/gpt|openai/,'gpt / openai','Xenova/gpt-4o'],
     [/phi-|phi_|phi3/,'phi- / phi_ / phi3','microsoft/Phi-3-mini-4k-instruct']
   ];
-  q('#th-tokenizer-rules').innerHTML=tokenizerRules.map(([,name,value])=>'<p>'+esc(name)+' → '+esc(value)+'</p>').join('')+'<p>按模型名包含的关键词顺序匹配，不区分大小写；均未匹配时为 zai-org/GLM-4.6。Claude 使用近似 Tokenizer。</p>';
+  q('#th-tokenizer-rules').innerHTML=tokenizerRules.map(([,name,value])=>'<p>'+esc(name)+' → '+esc(value)+'</p>').join('')+'<p>按模型名包含的关键词顺序匹配，不区分大小写；未匹配时请手动指定。Claude 使用近似 Tokenizer。</p>';
   const defaultRules={
     'th-api-url':'无默认地址，请按服务商提供的基础地址填写。',
     'th-protocol':'当前 EvalScope 1.9.0 的性能压测与效果评测均使用 OpenAI 兼容接口（Anthropic 原生协议仅用于接口一致性）。',
@@ -146,8 +145,7 @@
     'th-success':'内置默认：0，关闭成功率早停。',
     'th-warmup':'内置默认：8 次（4 组前缀 × 2 轮，受 200 万 token 预算裁剪），不计入测量；填 0 关闭预热。',
     'th-warmup-max-tokens':'内置默认：1（预热阶段只 prefill 建缓存不 decode 长输出）；填 0 关闭。',
-    'th-admission-ratio':'默认 60%，可填 0.6、60 或 60%。准入需请求全部成功且四项指标达标比均达到阈值。',
-    'th-tokenizer':'默认按模型名匹配；未匹配时使用 zai-org/GLM-4.6。'
+    'th-tokenizer':'按标准模型匹配。手动指定后为该模型记住此设置。'
   };
   for(const [id,rule] of Object.entries(defaultRules)){const small=document.createElement('small');small.className='th-default';small.textContent=rule;q('#'+id).parentElement.appendChild(small);}
   function selected(){return datasets.filter(d=>state.all?!excluded.includes(d.id):state.datasets.includes(d.id));}
@@ -185,8 +183,26 @@
     q('#web-evalscope-upgrade').hidden=!tvbench||overridden;
     q('#web-evalscope-restore').hidden=!overridden;
   }
+  const tokenizerKey=()=> (q('#th-standard-model').value.trim()||q('#th-model').value.trim()).toLowerCase();
+  let lastModel=null;
+  function syncTokenizer(){
+    const key=tokenizerKey(),field=q('#th-tokenizer');
+    if(lastModel!==key){
+      if(!state.replay){
+        try {field.value=key?localStorage.getItem('tvv-tokenizer:'+key)||'':'';} catch {field.value='';}
+      }
+      lastModel=key;
+    }
+    const detected=tokenizerRules.find(([pattern])=>pattern.test(key));
+    const buckets=q('#th-perf-command').value==='bench-all'?q('#th-buckets').value.trim():q('#th-bucket').value;
+    const longOnly=buckets&&buckets.split(/[\s,，、;/|]+/).every(b=>['512k','1m'].includes(b.toLowerCase()));
+    const name=longOnly?'zai-org/GLM-4.6':detected?.[2];
+    field.required=Boolean(key&&!name);
+    if(field.required&&!field.value.trim())field.closest('details').open=true;
+    q('#th-tokenizer-rule').textContent=field.value.trim()?'使用手动指定的分词器。':name?
+      '默认分词器为 '+name+'。':key?'未识别该模型的分词器，请手动指定。':'填写标准模型后自动识别分词器。';
+  }
   function update(){
-    perfCoverage.refresh();
     if(state.mode==='consistency'){
       interfaceUI.update();
       const op=interfaceUI.operation();
@@ -214,9 +230,7 @@
     q('#th-protocol-note').textContent=!supported?'当前 EvalScope 1.9.0 的'+(perf?'性能压测':'效果评测')+'仅支持 OpenAI 兼容接口，请选择 OpenAI 兼容协议（Anthropic 协议请在「接口一致性」模块测试）。':'网页按 OpenAI 兼容协议追加 /chat/completions。';
     let resolved='';try{if(current&&supported)resolved=requestAddress(current,protocol);}catch{}
     q('#th-resolved-url').hidden=!resolved;q('#th-resolved-url').textContent=resolved?'最终请求地址：'+resolved:'';
-    const model=q('#th-model').value.trim().toLowerCase();
-    const detected=tokenizerRules.find(([pattern])=>pattern.test(model));
-    q('#th-tokenizer-rule').textContent=model?'按当前模型名推断的内置默认 Tokenizer：'+(detected?.[2]||'zai-org/GLM-4.6')+'。显式配置优先；超长档位另按下方规则。':'未填写模型名时，默认回退为 zai-org/GLM-4.6；填写后按框架关键词规则推断。';
+    if(perf)syncTokenizer();
     q('#th-single-fields').hidden=all;q('#th-matrix-fields').hidden=!all;
     const chosen=selected();
     q('#th-judge-fields').hidden=!chosen.some(d=>d.judge);
@@ -289,7 +303,7 @@
       await viewTask(task.id);
       await loadTasks();
     }});
-  const assessment=window.TVVAssessment({q,api,state,displayDate,esc,viewTask,showError,retest,tasks:()=>tasks});
+  const assessment=window.TVVAssessment({q,api,state,displayDate,esc,viewTask,showError,retest,comparison,tasks:()=>tasks});
   const hasActiveTasks=()=>tasks.some(taskQueue.active);
   const performanceRunning=()=>tasks.some(t=>t.status==='running'&&t.spec.mode==='perf');
   function duration(seconds){const n=Math.max(0,Math.floor(seconds||0));return (n>=3600?Math.floor(n/3600)+' 小时 ':'')+(n>=60?Math.floor(n%3600/60)+' 分 ':'')+(n%60)+' 秒';}
@@ -477,7 +491,6 @@
       q('#th-connection-check-row').hidden=false;
     }
     if(!isInterface&&q('#th-protocol').value==='responses')setDropdown('th-protocol','');
-    references.configure();
     q('#th-perf-panel').hidden=!perf;q('#th-eval-panel').hidden=state.mode!=='eval';
     q('#interface-panel').hidden=!isInterface;q('#th-protocol-field').hidden=isInterface;
     qa('.th-readiness-group').forEach(el=>el.hidden=isInterface);
@@ -601,7 +614,6 @@
     if(tasksRequest)return tasksRequest;
     tasksRequest=(async()=>{
       tasks=await api('/tasks');
-      references.configure();
       renderHistory();
       interfaceUI.history(tasks);tasksKnown=true;renderTaskAvailability();
     })();
@@ -612,7 +624,7 @@
     if(state.mode==='consistency')return {...target,...interfaceUI.body()};
     const perfCmd=q('#th-perf-command').value||'bench';
     const evalFields=new Set(['th-judge-model','th-judge-url','th-sandbox','th-provider-name','th-channel','th-limit','th-repeats','th-batch','th-timeout']);
-    const perfCommon=new Set(['th-perf-command','th-provider-name','th-channel','th-warmup','th-warmup-max-tokens','th-admission-ratio','th-tokenizer']);
+    const perfCommon=new Set(['th-perf-command','th-provider-name','th-channel','th-warmup','th-warmup-max-tokens','th-tokenizer']);
     const perfSingle=new Set(['th-bucket','th-number','th-parallel']);
     const perfAll=new Set(['th-buckets','th-ladder','th-cooldown','th-success',...buckets.map(b=>'th-n-'+b)]);
     const activeFields=state.mode==='eval'?evalFields:new Set([...perfCommon,...(perfCmd==='bench-all'?perfAll:perfSingle)]);
@@ -623,8 +635,7 @@
       if(val)options[id.slice(3)]=val;
     }
     if(state.mode==='perf'&&target.standard_model)options['admission-model']=target.standard_model;
-    const body={...target,protocol:q('#th-protocol').value||'openai',datasets:state.mode==='eval'?state.datasets:[],all:state.mode==='eval'?state.all:false,options};
-    Object.assign(body,references.selection());
+    const body={...target,independent:true,protocol:q('#th-protocol').value||'openai',datasets:state.mode==='eval'?state.datasets:[],all:state.mode==='eval'?state.all:false,options};
     if(state.mode==='eval'&&q('#web-judge-key').value)body.judge_api_key=q('#web-judge-key').value;
     return body;
   }
@@ -640,10 +651,12 @@
         return;
       }
       await loadTasks();
-      if(['custom','measured'].includes(body.baseline)&&!body.baseline_model)throw new Error('请选择参考模型');
-      if(body.baseline==='perf_measured'&&!body.baseline_model)throw new Error('请选择本地实测参考对象');
-      if(body.baseline==='missing'||body.baseline==='')throw new Error('请选择有效的参考基线');
       targetUI.validate(body);
+      if(body.mode==='perf'&&q('#th-tokenizer').required&&!body.options.tokenizer){
+        q('#th-tokenizer').closest('details').open=true;
+        q('#th-tokenizer').focus();
+        throw new Error('无法根据模型名识别分词器，请在高级设置中指定 Tokenizer');
+      }
       buttonBusy(b,true,'正在检查就绪状态…');
       const ready=body.mode==='consistency'||hasActiveTasks()?{environment:true,data:true}:await api('/environment/readiness','POST',environmentBody());
       if(!ready.environment||!ready.data){
@@ -657,16 +670,8 @@
         }
         if(JSON.stringify(body)!==JSON.stringify(taskBody())||replayId!==state.replay?.id)throw new Error('配置已变更，请按新配置重新开始');
       }
-      if(body.mode==='perf'){
-        buttonBusy(b,true,'正在核对参考基线…');
-        const checkUnchanged=()=>{
-          if(state.stage!==2||state.mode!=='perf'||JSON.stringify(body)!==JSON.stringify(taskBody())||replayId!==state.replay?.id)
-            throw new Error('配置已变更，请按新配置重新开始');
-        };
-        checkUnchanged();
-        if(!await perfCoverage.allow(body,replayId))return;
-        checkUnchanged();
-      }
+      if(state.stage!==2||JSON.stringify(body)!==JSON.stringify(taskBody())||replayId!==state.replay?.id)
+        throw new Error('配置已变更，请按新配置重新开始');
       buttonBusy(b,true,'正在创建任务…');
       const submit = () => api(replayId?'/tasks/'+replayId+'/replay':'/tasks','POST',body);
       if(body.mode==='consistency'){
@@ -685,6 +690,13 @@
         if(!confirm(err.message+'\n继续测试并允许混合来源？'))return;
         body.options['allow-mixed']='1'; task=await submit();
       }
+      if(body.mode==='perf'&&body.model) {
+        try{
+          const key='tvv-tokenizer:'+(body.standard_model||body.model).trim().toLowerCase();
+          if(body.options.tokenizer)localStorage.setItem(key,body.options.tokenizer);
+          else localStorage.removeItem(key);
+        }catch{}
+      }
       state.replay=null;state.taskTab='results';
       targetUI.reload().catch(showError);
       if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';q('#web-judge-key').value='';judgeSelection='';q('#web-judge-connection-result').textContent='尚未检查';await viewTask(task.id);await loadTasks();save();feedback('测试任务已创建，可查看运行状态');
@@ -694,7 +706,7 @@
     const body=taskBody();
     const keep=new Set(['bucket','buckets','perf-command','tokenizer','limit','sandbox']);
     const options=Object.fromEntries(Object.entries(body.options||{}).filter(([k])=>keep.has(k)));
-    return {mode:body.mode,model:body.model,datasets:body.datasets,all:body.all,options};
+    return {mode:body.mode,model:body.standard_model||body.model,datasets:body.datasets,all:body.all,options};
   }
   function connectionBody(){
     const protocols=state.mode==='consistency'?interfaceUI.protocols():[q('#th-protocol').value||'openai'];
@@ -945,7 +957,12 @@
     for(const tab of ['results','config','reports'])q('#web-task-'+tab).hidden=selectedTab!==tab;
     qa('[data-task-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.taskTab===selectedTab)));
     let results=t.spec.mode==='consistency'?interfaceUI.results(t,state.reportCase):'';
-    if(t.eval_results.length){
+    if(t.independent&&t.measurement){
+      const m=t.measurement, measured=m.scores?.length||m.stages?.length;
+      results=measured?'<div class="cmp-single" id="task-measurement"></div>':
+        '<p class="th-note">'+esc(m.problem||(isLive?'任务正在执行，完成后显示实测结果。':'尚无结果摘要，请查看运行日志。'))+'</p>';
+      if(measured&&t.status==='succeeded')results+='<div class="th-space"><button type="button" class="th-link-button" data-import-task="'+esc(t.id)+'">将本次结果导入本地实测基线</button></div>';
+    }else if(t.eval_results.length){
       const blRow=id=>t.baseline_rows?.find(b=>b.dataset_id===id);
       results='<div class="th-table-wrap"><table style="table-layout:auto"><thead><tr><th>数据集</th><th style="text-align:center">得分</th><th style="text-align:center">基线范围</th><th style="text-align:center">样本</th><th style="text-align:center">跳过</th><th style="text-align:center">状态</th></tr></thead><tbody>'+t.eval_results.map(r=>{
         const dName=(datasets.find(d=>d.id===r.dataset)||{}).name||r.dataset;
@@ -1091,7 +1108,7 @@
       const a=t.archive_result;
       results='<p class="th-note">存档「'+esc(a.name)+'」新增 '+a.added+' · 覆盖 '+a.overwritten+' · 跳过 '+a.skipped+' · 无效 '+a.invalid_skipped+'</p>'+results;
     }
-    if(t.perf_stages?.length){
+    if(t.perf_stages?.length&&(!t.independent||t.status!=='succeeded')){
       const limited=['partial','early_stopped'].includes(t.status);
       const labels={completed:'完成',early_stopped:'早停未运行',incomplete:'请求不足',not_run:'未运行',failed:'失败',running:'未结束'};
       const stages=t.perf_stages.map(r=>{
@@ -1104,14 +1121,24 @@
     if(t.spec.mode!=='consistency'||(!isLive&&!t.interface_results)){
       const title={eval:'数据集结果',perf:'性能结果',consistency:'接口一致性测试报告'}[t.spec.mode];
       const livePill=isLive&&t.perf_results.length?'<span class="th-task-badge" data-status="running">实时更新中 · 已完成 '+t.perf_results.length+' 个阶段</span>':'';
-      const preview=hasSummary?'<a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">预览当前阶段报告</a>':'';
+      const preview=hasSummary&&!t.independent?'<a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">预览当前阶段报告</a>':'';
       results='<div class="qa-task-heading"><h3>'+title+livePill+'</h3><div class="rt-actions">'+(isLive?preview:retest.button(t)+assessment.exportMenu(t.id))+'</div></div>'+results;
     }
     results=retest.links(t)+results;
     const existingFrame=q('#interface-report-frame');
     const keepSameFrame=lastResultsMarkup&&t.spec.mode==='consistency'&&!['queued','running'].includes(t.status)&&existingFrame&&existingFrame.dataset.taskId===t.id;
-    const resultsKey=t.id+':'+results;
-    if(!keepSameFrame&&resultsKey!==lastResultsMarkup){q('#web-task-results').innerHTML=results;lastResultsMarkup=resultsKey;}
+    const resultsKey=t.id+':'+results+(t.measurement?JSON.stringify(t.measurement):'');
+    if(!keepSameFrame&&resultsKey!==lastResultsMarkup){
+      q('#web-task-results').innerHTML=results;
+      const measured=q('#task-measurement');
+      if(measured){
+        const opts=t.spec.options, provider=opts['provider-name'];
+        comparison.single(measured,t.spec.mode,{id:t.id,task_id:t.id,created:t.created,
+          provider:provider&&provider!=='unknown'?provider:t.object.name,channel:opts.channel||'',
+          model:t.spec.standard_model||t.spec.model,data:t.measurement});
+      }
+      lastResultsMarkup=resultsKey;
+    }
     const protocols=t.spec.mode==='consistency'?(t.spec.protocols||[t.spec.protocol]):[t.spec.protocol];
     const view={测试对象:t.object.name,接口基础地址:t.object.url+(t.object.anthropic_url?'（Anthropic：'+t.object.anthropic_url+'）':''),
       请求模型:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),
@@ -1122,8 +1149,13 @@
     if(t.spec.standard_model)view.标准模型=t.spec.standard_model;
     if(t.spec.target_b?.standard_model)view['平台 B · 标准模型']=t.spec.target_b.standard_model;
     if(t.baseline_label)view.参考基线=t.baseline_label;
+    if(t.measurement?.config){
+      const config={...t.measurement.config};
+      delete config['接口协议'];
+      Object.assign(view,config);
+    }
     if(t.provenance?.evalscope)view.EvalScope=t.provenance.evalscope;
-    if(t.provenance?.rules)view.判定规则=t.provenance.rules;
+    if(t.provenance?.rules)view[t.independent?'框架脚本版本':'判定规则']=t.provenance.rules;
     if(t.spec.mode==='consistency')view.接口用例=t.spec.case_ids.join('、');
     if(t.target_b){view['平台 B · 测试对象']=t.target_b.name;view['平台 B · 接口地址']=t.target_b.url+(t.target_b.anthropic_url?'（Anthropic：'+t.target_b.anthropic_url+'）':'');view['平台 B · 模型名称']=t.spec.target_b.model;view['平台 B · 供应商名称']=t.spec.target_b.provider_name;if(t.spec.target_b.channel)view['平台 B · 指定渠道']=t.spec.target_b.channel;}
     if(t.spec.mode==='eval')view.数据集=t.spec.datasets.map(id=>datasets.find(d=>d.id===id)?.name||id).join('、');
@@ -1132,12 +1164,14 @@
     for(const [key,value] of Object.entries(t.spec.options)){
       if(t.retest_scenes&&(['buckets','ladder','bucket','number','parallel'].includes(key)||key.startsWith('n-')))continue;
       if(key==='channel'&&!value || key==='admission-model'&&value===t.spec.standard_model)continue;
+      if(t.independent&&['warmup','tokenizer','warmup-max-tokens','success','cooldown','limit','timeout','repeats','batch','judge-model'].includes(key))continue;
       view[labels[key]||(key.startsWith('n-')?key.slice(2)+' 档请求数':key)]=value;
     }
     q('#web-task-config').innerHTML='<h3>当次配置</h3><dl class="th-fields th-space">'+Object.entries(view).map(([label,value])=>'<div><dt class="th-small">'+esc(label)+'</dt><dd style="margin:5px 0 0">'+esc(value)+'</dd></div>').join('')+'</dl><p class="th-note">未填写的参数沿用框架默认值。此处记录运行时的配置，之后修改测试对象不会更改历史记录。</p><p class="th-note">框架版本：'+esc(t.framework_commit)+'</p>';
     const files=[];
     if(hasSummary&&!isLive)files.push('<p class="th-note"><a href="'+reportUrl+'" target="_blank" rel="noopener">预览本次测试报告</a></p>');
-    if(t.spec.mode==='perf'&&t.artifacts.length)files.push('<p class="th-note">压测附件保留生成时的框架准入表。当前 Web 参考为「'+esc(t.baseline_label||'历史基线未知')+'」，详见测试结果。</p>');
+    if(t.spec.mode==='perf'&&t.independent&&t.artifacts.length)files.push('<p class="th-note">原始压测附件可能包含框架自带的参考表。</p>');
+    else if(t.spec.mode==='perf'&&t.artifacts.length)files.push('<p class="th-note">压测附件保留生成时的框架准入表。当前 Web 参考为「'+esc(t.baseline_label||'历史基线未知')+'」，详见测试结果。</p>');
     for(const a of t.artifacts){
       const u='/api/tasks/'+encodeURIComponent(t.id)+'/artifacts/'+a.path.split('/').map(encodeURIComponent).join('/');
       const label=t.spec.mode==='perf'&&a.path.endsWith('.xlsx')?'原始 Excel · ':'';

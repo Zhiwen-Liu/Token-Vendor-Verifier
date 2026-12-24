@@ -29,6 +29,8 @@ def _catalog(store, mode):
             raise ValueError('批次标识有冲突，请核对来源')
         # Do not send internal paths, raw reports, task specs or authentication details.
         public = {k: item.get(k) or '' for k in PUBLIC}
+        if mode != 'consistency':
+            public['is_official'] = item.get('is_official', item.get('kind') == 'official_test')
         if mode == 'consistency':
             public.update(operation=item.get('operation', ''), retest=bool(item.get('retest')))
         public['revision'] = baselines.digest([public, item.get('_revision')])

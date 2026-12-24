@@ -1,12 +1,12 @@
 """Project a complete published performance run and evaluate matching stages."""
-from collections import defaultdict
+from math import isfinite
 from pathlib import Path
 
 from . import compare_perf, engine, perf_recovery
 
 
 # Keep the estimators from the historical comparison view. Convert TTFT to
-# milliseconds once, before calculating differences or displaying boundaries.
+# milliseconds once, before displaying values or calculating differences.
 _DISTRIBUTIONS = (
     ('ttft', 'TTFT', 'ms', True),
     ('tpot', 'TPOT', 'ms', True),
@@ -23,64 +23,39 @@ _TOTALS = (
 )
 
 
-def _count(value):
-    if compare_perf._number(value) == 0:
-        return 0
-    return compare_perf._count(value)
-
-
-def _stage_key(path, root, doc, options):
-    parts = path.relative_to(root).parts
-    bucket = next((m[1].lower() for s in parts if (m := compare_perf._BUCKET.match(s))),
-                  options.get('bucket'))
-    match = compare_perf._PARALLEL.fullmatch(path.parent.name)
-    parallel = compare_perf._count(doc.get('Concurrency', match[1] if match else None))
-    if bucket in engine.BUCKETS and parallel and (not match or parallel == _count(match[1])):
-        return bucket, parallel
-
-
 def stages(directory: Path, task: dict):
-    """Include failed and zero-success stages in exports, never in boundaries.
+    """Preserve incomplete and zero-success stages without assuming usable metrics.
 
     Entries contain the public stage header, plus private source data used only
     when a batch is opened. The picker need not read every percentile file.
     """
-    root = directory / 'artifacts'
-    if directory.is_symlink() or root.is_symlink():
-        return []
-    events = {(event['bucket'], compare_perf._count(event['parallel'])): event
-              for event in task.get('perf_stages') or [] if isinstance(event, dict)
-              and event.get('bucket') in engine.BUCKETS and compare_perf._count(event.get('parallel'))}
+    events = compare_perf.stage_map(task.get('perf_stages'))
+    plan = compare_perf.saved_plan(task)
     results = {}
-    for path in root.rglob('benchmark_summary.json'):
-        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-            continue
-        doc = compare_perf._read(path, dict)
-        key = _stage_key(path, root, doc, task['spec'].get('options') or {})
-        if not doc or not key:
-            continue
+    for key, folder, doc in compare_perf.stage_summaries(directory, task):
         if key in results:
             raise ValueError(f'{key[0]} 并发 {key[1]} 有多份结果，无法区分')
-        results[key] = (path.parent, doc)
+        results[key] = (folder, doc)
+    keys = results.keys() | events.keys()
+    # The driver emits the plan one bucket at a time. Later buckets can be
+    # absent after interruption. A single-stage run with an observed scene
+    # already has its only scene, even if old saved settings disagree.
+    if not keys or len(plan) > 1:
+        keys.update(plan)
+    if task.get('retest_of'):
+        ids = set(task.get('retest_ids') or [])
+        keys = {key for key in keys if f'{key[0]}:{key[1]}' in ids}
     entries = []
-    for bucket, parallel in sorted(results.keys() | events.keys(),
-                                   key=lambda k: (engine.BUCKETS.index(k[0]), k[1])):
-        folder, doc = results.get((bucket, parallel), (None, {}))
-        event = events.get((bucket, parallel), {})
-        state = event.get('state') or ('completed' if not events and task['status'] == 'succeeded' else 'unknown')
-        total = _count(doc.get('Total Requests', event.get('actual')))
-        success = _count(doc.get('Success Requests', event.get('success')))
-        path_count = None
-        if folder and compare_perf._PARALLEL.fullmatch(folder.name):
-            path_count = _count(folder.name.rsplit('_', 1)[-1])
-        planned = _count(event.get('planned', path_count))
-        if success is not None and total is not None and success > total:
-            success = None
-        if state == 'completed' and (
-                not doc or not total or (planned is not None and planned != total)
-                or (path_count is not None and path_count != total)
-                or ('actual' in event and _count(event['actual']) != total)
-                or ('success' in event and _count(event['success']) != success)):
+    for key in sorted(keys, key=lambda k: (engine.BUCKETS.index(k[0]), k[1])):
+        bucket, parallel = key
+        folder, doc = results.get(key, (None, {}))
+        event = events.get(key, {})
+        state = event.get('state') or ('not_run' if not doc else
+                                      'completed' if not events and task['status'] == 'succeeded' else 'unknown')
+        counts, conflict = compare_perf.stage_counts(task, key, folder, doc, event, plan.get(key, {}))
+        planned, total, success = counts['planned'], counts['sent'], counts['success_count']
+        if state == 'completed' and (conflict or not doc or not total or success is None
+                                     or (planned is not None and planned != total)):
             state = 'incomplete'
         valid = bool(state == 'completed' and success and total)
         row = dict(bucket=bucket, parallel=parallel, state=state, planned=planned,
@@ -115,7 +90,7 @@ def _stage_data(task_dir, entry, measured):
             except ValueError:
                 continue
     # A failed run can still have a percentile file full of placeholder zeros.
-    data = compare_perf._stage(folder if success else None, doc, verified if success else {}, include_p5=True)
+    data = compare_perf._stage(folder, doc if success else {}, verified, include_p5=True)
     if total and success is not None:
         data['success'] = success * 100 / total
     return dict(row, metrics=_metrics(data))
@@ -134,61 +109,100 @@ def _signature(task):
             version.get('dataset_tree'), version.get('evalscope'), version.get('rules'))
 
 
-def _compare(metric, boundary, reference_ids):
-    delta = round(metric['value'] - boundary, 9)
-    ok = delta <= 0 if metric['lower'] else delta >= 0
-    metric.update(count=len(reference_ids), reference_ids=list(reference_ids), reference=boundary,
-                  delta=delta, status='正常范围' if ok else '建议复测', reason='')
+def same_execution(parent, child, bucket):
+    """The child can cover a subset of buckets, each with its own actual warmup."""
+    original = parent.get('execution') or {}
+    if not original:
+        return True  # Legacy runs only have the original _signature.
+    current = child.get('execution') or {}
+    return (original.get('buckets', {}).get(bucket) == current.get('buckets', {}).get(bucket)
+            and all(original.get(k) == current.get(k) for k in ('temperature', 'warmup_max_tokens')))
 
 
-def assess(record, originals, archived):
-    """Each metric uses all observed same-condition original runs exactly once.
+def _compare(metric, value, reference_ids):
+    """Relative change in percent, except for percentage-point success gaps."""
+    metric.update(count=len(reference_ids), reference_ids=list(reference_ids), reference=value)
+    if metric['id'] != 'success' and not value:
+        metric.update(status='实测', reason='原厂值为零，无法计算相对差值')
+        return
+    change = metric['value'] - value
+    if metric['id'] != 'success':
+        change = change / value * 100
+    metric.update(delta=round(change, 2) if isfinite(change) else None, status='实测',
+                  reason='' if isfinite(change) else '相对差值超出范围')
 
-    The slowest original latency (lowest throughput) defines the boundary.
-    A stage aggregate has no percentile and is never duplicated across ranks.
-    """
-    conditions = _signature(record.task)
-    pool = defaultdict(dict)
-    for ref in originals:
-        if _signature(ref.task) != conditions:
-            continue
-        for row in ref.data['stages']:
-            if not row['eligible']:
-                continue
-            stage = row['bucket'], row['parallel'], row['total']
-            for metric in row['metrics']:
-                if metric['value'] is not None:
-                    pool[stage, metric['id'], metric['rank']][ref.batch['id']] = metric['value']
-    for row in record.data['stages']:
-        stage = row['bucket'], row['parallel'], row['total']
-        for metric in row['metrics']:
-            value = metric['value']
-            observed = pool.get((stage, metric['id'], metric['rank']), {})
-            metric.update(count=0, reference_ids=[], reference=None, delta=None, reason='')
-            if not row['eligible']:
-                metric.update(status='不可比', reason='阶段未完整结束或没有成功请求')
-            elif value is None:
-                metric.update(status='未测得', reason='未留存该指标')
-            elif record.batch['is_official']:
-                metric.update(status='原厂实测')
-            elif not observed and stage[:2] in archived:
-                metric.update(status='不可比', reason='原厂实测存档缺少可核对的请求数和测试配置')
-            elif not observed:
-                metric.update(status='缺少基线', reason='缺少同条件下该指标的原厂实测值')
-            else:
-                boundary = (max if metric['lower'] else min)(observed.values())
-                _compare(metric, boundary, observed)
+
+def _reset(metric):
+    metric.update(count=0, reference_ids=[], reference=None, delta=None, reason='',
+                  delta_unit='个百分点' if metric['id'] == 'success' else '%')
+
+
+def _key(stage):
+    return stage['bucket'], stage['parallel']
+
+
+def _evaluate_stage(stage, source, ref, official):
+    """Keep missing ranks visible on both sides, including an optional P5."""
+    stage['reference_stage'] = ref
+    metrics = {(m['id'], m['rank']): m for m in stage['metrics']}
+    observed = {(m['id'], m['rank']): m for m in ref['metrics']} if ref else {}
+    for key, value in observed.items():
+        if key not in metrics:
+            stage['metrics'].append(dict(value, value=None))
+    for metric in stage['metrics']:
+        _reset(metric)
+        other = observed.get((metric['id'], metric['rank']))
+        ref_value = other.get('value') if other else None
+        if ref_value is not None:
+            metric.update(reference=ref_value, reference_ids=[source.batch['id']], count=1)
+        if stage.get('reference_only'):
+            metric.update(status='未测得', reason='供应商未测此场景')
+        elif metric['value'] is None:
+            metric.update(status='未测得', reason='未留存该指标')
+        elif official:
+            metric.update(status='原厂实测')
+        elif not stage['eligible']:
+            metric.update(status='不可比', reason='阶段未完整结束或没有成功请求')
+        elif ref is None:
+            metric.update(status='缺少基线', reason='原厂未测此场景' if source else '未选原厂对照')
+        elif not ref['eligible']:
+            metric.update(status='不可比', reason='原厂阶段未完整结束或没有成功请求')
+        elif ref_value is None:
+            metric.update(status='缺少基线', reason='原厂未留存该指标')
+        elif other['unit'] != metric['unit']:
+            metric.update(status='不可比', reason='指标单位不同')
+        else:
+            _compare(metric, ref_value, metric['reference_ids'])
+
+
+def assess(record, source, *, include_unmatched=True):
+    """Use only the selected run, with no fallback for missing scenes or metrics."""
+    stages = record.data['stages']
+    others = {_key(row): row for row in source.data['stages']} if source else {}
+    # With one scene on each side the pairing is unambiguous even if the
+    # conditions differ. Multiple scenes are aligned only by bucket + concurrency.
+    pair = len(stages) == len(others) == 1
+    for row in stages:
+        key = next(iter(others)) if pair else _key(row)
+        _evaluate_stage(row, source, others.pop(key, None), record.batch['is_official'])
+    if include_unmatched:
+        for ref in others.values():
+            missing = dict(bucket=ref['bucket'], parallel=ref['parallel'], reference_only=True,
+                           state='not_run', planned=None, total=None, success_count=None,
+                           eligible=False, metrics=[])
+            _evaluate_stage(missing, source, ref, False)
+            stages.append(missing)
 
 
 def apply_retest_references(stages, frozen, *, same_scope):
-    """Reuse the frozen boundary of *each* metric/statistic, never today's pool."""
+    """Reuse the original evidence saved at retest time, including legacy snapshots."""
     prior = {(s['bucket'], s['parallel']): s for s in frozen}
     for stage in stages:
         old = prior.get((stage['bucket'], stage['parallel']), {})
         metrics = {(m['id'], m['rank']): m for m in old.get('metrics', [])}
         for metric in stage['metrics']:
             ref = metrics.get((metric['id'], metric['rank']), {})
-            metric.update(count=0, reference_ids=[], reference=None, delta=None, reason='')
+            _reset(metric)
             if not stage['eligible']:
                 metric.update(status='不可比', reason='阶段未完整结束或没有成功请求')
             elif metric['value'] is None:

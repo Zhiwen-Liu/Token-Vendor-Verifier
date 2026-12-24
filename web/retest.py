@@ -9,6 +9,7 @@ from . import assessment, assessment_api, baselines, engine, retest_interface, r
 
 class Selection(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
+    reference_id: str = Field(default='', max_length=100)
     ids: list[str] = Field(min_length=1, max_length=4096)
     revision: str = Field(pattern=r'^[0-9a-f]{64}$')
 
@@ -18,14 +19,11 @@ def _stage_id(stage):
 
 
 def _stage_status(stage):
-    if not stage:
+    if not stage or stage.get('state') in ('not_run', 'early_stopped'):
         return '未执行'
-    if stage.get('total') and stage.get('success_count') is not None and stage['success_count'] < stage['total']:
-        return '成功率异常'
-    if not stage.get('eligible'):
-        return '未执行' if stage.get('state') in ('not_run', 'early_stopped') else '不可比'
-    states = {m['status'] for m in stage['metrics']}
-    return next((s for s in ('建议复测', '正常范围', '不可比', '缺少基线') if s in states), '未测得')
+    if stage.get('total') and stage.get('success_count') is not None:
+        return f"成功 {stage['success_count']} / {stage['total']}"
+    return '未测得'
 
 
 def _eval_options(task, data):
@@ -36,7 +34,8 @@ def _eval_options(task, data):
         status = row.get('status', '未测得')
         detail = row.get('reason') or ''
         if row.get('delta') is not None:
-            detail = f"{row['delta']:+g} 个百分点 · 容差 ±{row['tolerance']:g}"
+            detail = (f"{row['delta']:+g} 个百分点 · 容差 ±{row['tolerance']:g}"
+                      if row.get('tolerance') is not None else f"{row['delta']:+g} 原始分")
         if row.get('reference_id'):
             detail += ' · 对照 #' + row['reference_id'][:8]
         yield dict(id=ds, label=row.get('name') or ds, status=status, detail=detail,
@@ -46,19 +45,14 @@ def _eval_options(task, data):
 
 def _perf_options(task, data):
     stages = {_stage_id(r): r for r in data['stages']}
-    plan = task.get('perf_stages') or data['stages']
+    plan = data['stages'] or task.get('perf_stages')
     for scene in retest_perf.scenes(dict(task, perf_stages=plan)):
         key = _stage_id(scene)
         stage = stages.get(key, {})
         status = _stage_status(stage)
-        problems = list(dict.fromkeys(m['name'] for m in stage.get('metrics', []) if m['status'] == '建议复测'))
-        detail = f"{scene['number']} 请求"
-        if status == '成功率异常':
-            detail += f" · 成功 {stage['success_count']} / {stage['total']}"
-        if problems:
-            detail += ' · ' + '、'.join(problems)
+        detail = f"计划 {scene['number']} 次请求"
         yield dict(id=key, label=f"{scene['bucket'].upper()} × 并发 {scene['parallel']}",
-                   status=status, detail=detail, selected=status in ('成功率异常', '建议复测'),
+                   status=status, detail=detail, selected=False,
                    disabled_reason='', scene=scene)
 
 
@@ -78,7 +72,7 @@ def _config(spec, batch):
     return fields
 
 
-def plan(store, task):
+def plan(store, task, reference_id=''):
     if task.get('retest_of'):
         raise ValueError('复测任务不能再次复测，请打开原始任务')
     if task['status'] in ('queued', 'running'):
@@ -98,17 +92,20 @@ def plan(store, task):
         reference = (task['object']['name'] if spec['options']['operation'] == 'direct' else
                      ref.get('archive_name') or ref.get('provider_name') or '原任务对照快照')
     else:
-        source = assessment_api.retest_source(store, task)
+        source = assessment_api.retest_source(store, task, reference_id)
         batch = source['task']
         options = list((_eval_options if mode == 'eval' else _perf_options)(task, source['data']))
-        reference = '按原任务结果与同条件原厂实测对照，缺少对照时仅记录实测'
+        ref = source.get('reference_task')
+        reference = '与原任务对比' + (f" · 原厂实测 #{ref['id'][:8]}" if ref else '')
     if batch.get('is_official'):
         raise ValueError('该批次已标记为原厂实测，不能作为供应商复测')
     if not options:
         raise ValueError('没有可复测的原任务项目')
-    data = dict(task_id=task['id'], mode=mode, model=batch['model'], provider=batch['provider'],
+    data = dict(task_id=task['id'], mode=mode, model=batch['model'], provider=batch['provider'], reference_id=reference_id,
                 channel=batch.get('channel') or '', config=_config(spec, batch), reference=reference,
                 options=options)
+    if mode in ('eval', 'perf'):
+        data['config'].update(source['data'].get('config', {}))
     if source.get('rejudged'):
         data['rejudged'] = True
     data['revision'] = baselines.digest([data, source, spec, task.get('baseline_ref')])
@@ -116,7 +113,7 @@ def plan(store, task):
 
 
 def prepare(store, task, selection):
-    data, source = plan(store, task)
+    data, source = plan(store, task, selection.reference_id)
     if data['revision'] != selection.revision:
         raise HTTPException(409, '原任务、对照或判定规则已变更，请重新打开发起复测')
     requested = set(selection.ids)
@@ -139,9 +136,17 @@ def prepare(store, task, selection):
         if normalized['options'] != spec['options'] or (mode == 'eval' and normalized['datasets'] != ids):
             raise ValueError('原任务参数不再兼容，请新建测试')
         run = dict(spec=spec, object=task['object'], secrets=store.task(task['id'], private=True)['secrets'])
-        run['baseline'] = baselines.frozen(store, task)
-        if run['baseline'] is None:
-            run['baseline'] = baselines.select(store, spec, 'none', '', None)
+        if task.get('execution'):
+            execution = dict(task['execution'])
+            if mode == 'eval':
+                execution['datasets'] = {key: v for key, v in execution['datasets'].items() if key in ids}
+            else:
+                execution['stages'] = extra['retest_scenes']
+                buckets = {s['bucket'] for s in execution['stages']}
+                execution['buckets'] = {b: v for b, v in execution['buckets'].items() if b in buckets}
+            extra['execution'] = execution
+        elif task.get('baseline_ref'):
+            run['baseline'] = baselines.frozen(store, task)
     source['selection'] = rows
     extra['retest_digest'] = baselines.digest(source)
     return run, extra, source
@@ -176,7 +181,7 @@ def _metric_diff(original, current):
         if (a is not None and b is not None and current.get('eligible') and original.get('eligible')
                 and after[key].get('status') != '不可比'):
             if key[0] == 'success':
-                change = f'{b-a:+.2f} pp'
+                change = f'{b-a:+.2f} 个百分点'
             elif a:
                 change = f'{(b-a)/a*100:+.2f}%'
         yield dict(name=meta['name'], rank=meta['rank'], unit=meta['unit'], reference=meta.get('reference'),
@@ -236,14 +241,20 @@ def comparison(store, child):
             row['reason'] = current.get('reason') or current.get('problem') or ''
         elif mode == 'perf':
             after = _stage_status(current)
-            if not current or (not current.get('eligible') and after != '未执行'):
-                after = '执行失败'
-            row['metrics'] = list(_metric_diff(initial.get(ident, {}), current))
+            prior = initial.get(ident, {})
+            row['metrics'] = list(_metric_diff(prior, current))
+            row['before'] = _stage_status(prior)
+            row['after'] = after if current else '未执行'
+            row['change'] = next((m['change'] for m in row['metrics'] if m['name'] == '成功率'), '—')
+            rows.append(row)
+            continue
         row.setdefault('after', after)
-        normal = {'eval': '持平原厂', 'perf': '正常范围', 'consistency': '一致'}[mode]
-        row['change'] = _change(before, after, normal)
+        normal = {'eval': '持平原厂', 'consistency': '一致'}[mode]
+        row['change'] = row.get('delta', '—') if after == '原始分' else _change(before, after, normal)
         rows.append(row)
     result = dict(parent_id=child['retest_of'], mode=mode, rows=rows)
+    if source.get('reference_task'):
+        result['reference_task'] = source['reference_task']
     if source.get('rejudged'):
         result['rejudged'] = True
     return result

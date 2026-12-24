@@ -1,3 +1,9 @@
+window.TVVScoreLabel = function(col, id) {
+  const score = col.scores[id];
+  if (id !== 'msr_vtt') return score.toFixed(2) + '%';
+  return String(score) + (col.cells?.get(id)?.source?.endsWith(':raw') ? ' 原始分' : ' 存档分');
+};
+
 // Shared matrix for upstream scores and local measurements.
 window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
   const compact = window.matchMedia('(max-width: 750px)');
@@ -128,11 +134,12 @@ window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
       td.setAttribute('aria-label', '未变化');
       return td;
     }
-    const button = el('button', score.toFixed(2));
+    const label = window.TVVScoreLabel(col, id);
+    const button = el('button', id === 'msr_vtt' ? label : score.toFixed(2));
     button.type = 'button';
     button.dataset.evalScore = id;
     button.onclick = () => onCell(col, row);
-    let desc = title(col) + ' ' + (row.dataset || id) + ' ' + score.toFixed(2) + '%';
+    let desc = title(col) + ' ' + (row.dataset || id) + ' ' + label;
     if (view.changesOnly) {
       if (Number.isFinite(old)) {
         const delta = (score > old ? '+' : '−') + Math.abs(score - old).toFixed(2);
@@ -179,7 +186,7 @@ window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
     const header = table.createTHead().insertRow();
     const corner = el('th', '数据集');
     corner.scope = 'col';
-    corner.append(el('small', '得分（%）'));
+    corner.append(el('small', rows.some(row=>row.dataset_id==='msr_vtt')?'得分（默认 %）':'得分（%）'));
     header.append(corner);
     for (const col of columns) {
       const th = el('th');

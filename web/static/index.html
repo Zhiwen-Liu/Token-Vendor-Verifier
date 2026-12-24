@@ -303,14 +303,6 @@
         <p class="th-notice" id="interface-plan" role="status">请选择测试用例。</p>
         <div class="th-save-row"><button type="button" class="th-link-button" id="interface-check">检查运行环境</button><span class="th-small" id="interface-ready" role="status">复用网页运行环境；内置厂商套件无需下载数据集或 Tokenizer。</span></div>
       </section>
-      <section class="th-panel" id="reference-controls" hidden>
-        <div class="th-fields">
-          <label class="th-field">参考基线<select id="reference-picker"><option value="latest">最新官方基线</option></select></label>
-          <label class="th-field" hidden><span id="reference-custom-label">参考模型</span><select id="reference-custom"></select></label>
-        </div>
-        <p class="th-note" id="reference-hint"></p>
-        <div id="pf-coverage" hidden></div>
-      </section>
       <section class="th-panel" id="th-eval-panel" aria-labelledby="th-eval-heading">
         <h3 id="th-eval-heading">评测数据集</h3>
         <label class="th-check"><input type="checkbox" id="th-all-datasets" data-native="--datasets all"><span>使用框架的 all 范围</span></label>
@@ -346,8 +338,8 @@
           <label class="th-field">并发数<input id="th-parallel" data-native="bench P" type="number" step="1" placeholder="留空沿用框架默认：10"></label>
         </div>
         <div id="th-matrix-fields" class="th-space" hidden>
-          <div class="th-interface-cat-bar" id="th-bucket-presets" aria-label="按原厂准入分桶快捷选择">
-            <span class="th-interface-cat-label">按原厂准入分桶快选：</span>
+          <div class="th-interface-cat-bar" id="th-bucket-presets" aria-label="按输入长度快捷选择">
+            <span class="th-interface-cat-label">按输入长度快选：</span>
             <button type="button" class="th-cat-chip" data-bucket-preset="1k 9k 16k 32k 64k 128k">≤128K 桶 <span class="th-cat-count">6 档</span></button>
             <button type="button" class="th-cat-chip" data-bucket-preset="200k">128K–200K 桶 <span class="th-cat-count">200k</span></button>
             <button type="button" class="th-cat-chip" data-bucket-preset="512k">200K–1M 桶 <span class="th-cat-count">512k</span></button>
@@ -378,9 +370,8 @@
         <details class="th-advanced"><summary>高级设置</summary><div class="th-fields">
           <label class="th-field">预热请求数<input id="th-warmup" data-native="WARMUP_NUM" type="number" min="0" step="1" placeholder="框架默认：8"></label>
           <label class="th-field">预热 max_tokens<input id="th-warmup-max-tokens" data-native="WARMUP_MAX_TOKENS" type="number" min="0" step="1" placeholder="框架默认：1（只 prefill 不 decode）"></label>
-          <label class="th-field">分桶准入比例<input id="th-admission-ratio" data-native="ADMISSION_RATIO" type="text" placeholder="框架默认：0.6（60%）"></label>
           <label class="th-field th-wide">Tokenizer 名称或路径<input id="th-tokenizer" data-native="TOKENIZER" type="text" placeholder="留空按框架规则选择"></label>
-        </div><div class="th-rules"><p id="th-tokenizer-rule"></p><p>512k / 1m 档的默认 Tokenizer 为 zai-org/GLM-4.6；已有 DATASET_TOKENIZER 优先，其次为显式指定的 TOKENIZER。</p></div><details class="th-advanced"><summary>查看模型名与默认 Tokenizer 的对应规则</summary><div class="th-rules" id="th-tokenizer-rules"></div></details></details>
+        </div><div class="th-rules"><p id="th-tokenizer-rule"></p><p>512K 和 1M 档位默认使用 zai-org/GLM-4.6。手动指定后应用于所选档位。</p></div><details class="th-advanced"><summary>查看模型名与默认 Tokenizer 的对应规则</summary><div class="th-rules" id="th-tokenizer-rules"></div></details></details>
       </section>
       <section class="th-panel" aria-label="开始测试">
         <section aria-labelledby="web-environment-heading" class="th-readiness-group">
@@ -612,4 +603,4 @@
     </main>
   </div>
 </div>
-<script src="/archives.js" defer></script><script src="/interface.js" defer></script><script src="/eval-table.js" defer></script><script src="/upstream-baselines.js" defer></script><script src="/eval-baselines.js" defer></script><script src="/perf-table.js" defer></script><script src="/perf-baselines.js" defer></script><script src="/perf-coverage.js" defer></script><script src="/baselines.js" defer></script><script src="/compare-eval.js" defer></script><script src="/compare-perf.js" defer></script><script src="/compare-consistency.js" defer></script><script src="/comparisons.js" defer></script><script src="/targets.js" defer></script><script src="/task-queue.js" defer></script><script src="/retest.js" defer></script><script src="/assessment.js" defer></script><script src="/app.js" defer></script></body></html>
+<script src="/archives.js" defer></script><script src="/interface.js" defer></script><script src="/eval-table.js" defer></script><script src="/upstream-baselines.js" defer></script><script src="/eval-baselines.js" defer></script><script src="/perf-table.js" defer></script><script src="/perf-baselines.js" defer></script><script src="/baselines.js" defer></script><script src="/compare-eval.js" defer></script><script src="/compare-perf.js" defer></script><script src="/compare-consistency.js" defer></script><script src="/comparisons.js" defer></script><script src="/targets.js" defer></script><script src="/task-queue.js" defer></script><script src="/retest.js" defer></script><script src="/assessment.js" defer></script><script src="/app.js" defer></script></body></html>

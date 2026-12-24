@@ -138,7 +138,7 @@ class WorkerContext:
 
 def runtime_spec(spec):
     # No endpoint or credential is needed for downloading dependencies and data.
-    return {'mode': spec['mode'], 'model': spec.get('model', '') if spec['mode'] == 'perf' else '',
+    return {'mode': spec['mode'], 'model': (spec.get('standard_model') or spec.get('model', '')) if spec['mode'] == 'perf' else '',
             'datasets': spec.get('datasets', []) if spec['mode'] == 'eval' else [],
             'options': {k: v for k, v in spec.get('options', {}).items()
                         if k in ('bucket', 'buckets', 'perf-command', 'tokenizer', 'limit')}}
@@ -191,15 +191,18 @@ def selected_buckets(spec):
     return ([opts['bucket']] if opts.get('bucket') else []) if opts.get('perf-command', 'bench') == 'bench' else opts.get('buckets', ' '.join(engine.BUCKETS[:-1])).split()
 
 
-def tokenizers(spec):
+def detect_tokenizer(model):
     """Read the pinned shell's keyword table instead of maintaining a second default."""
     script = (engine.ROOT / 'tvv/perf/run.sh').read_text()
-    model = spec.get('model', '').lower()
-    selected = 'zai-org/GLM-4.6'
+    model = model.lower()
     for patterns, name in re.findall(r'^\s+(\*[^\n]+?)\)\s+detected="([^"]+)"', script, re.M):
         if any(p.strip('*') in model for p in patterns.split('|')):
-            selected = name
-            break
+            return name
+    return ''
+
+
+def tokenizers(spec):
+    selected = detect_tokenizer(spec.get('standard_model') or spec.get('model', '')) or 'zai-org/GLM-4.6'
     explicit = spec['options'].get('tokenizer')
     return list(dict.fromkeys(explicit or ('zai-org/GLM-4.6' if b in ('512k', '1m') else selected) for b in selected_buckets(spec)))
 

@@ -389,7 +389,7 @@ def test_historical_eval_gap_reproducible_after_baseline_edit(console, monkeypat
 
     baseline(60)
     res = client.post("/api/tasks", json={"object_id": obj["id"], "model": "sample", "mode": "eval",
-                                          "datasets": ["arxivmath"]})
+                                          "datasets": ["arxivmath"], "baseline": "custom", "baseline_model": "sample"})
     assert res.status_code == 201, res.text
     tid = res.json()["id"]
 

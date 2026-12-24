@@ -1,6 +1,6 @@
 // Compare upstream scores or measured results. Performance shares the snapshot dialogs.
 window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedback, showError, withButton,
-                                   catalog, reload, refreshPerf, refreshPicker, importTask}) {
+                                   catalog, reload, refreshPerf, importTask}) {
   const el = id => q('#ev-' + id);
   const labels = {measured:'本地实测基线', perf_measured:'本地性能实测'};
   const tabs = [...q('#web-bl-eval-panel').querySelectorAll('[data-eval-source]')];
@@ -139,7 +139,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
   }
   async function modified(openMode) {
     await refresh(openMode);
-    await refreshPicker();
+
   }
   function open() {
     setVersions(versions.value);
@@ -155,7 +155,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
 
   function details(column, row) {
     const id = row.dataset_id;
-    let body = '<div class="ev-callout"><strong>' + column.scores[id].toFixed(2) + '%</strong>　效果得分</div>' +
+    let body = '<div class="ev-callout"><strong>' + window.TVVScoreLabel(column, id) + '</strong>　效果得分</div>' +
       item('模型', column.model) + item('数据集', row.dataset);
     if (mode === 'official') {
       body += item('上游版本', versionName(doc().version)) + item('提交', doc().upstream.slice(0, 8));
@@ -180,7 +180,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     popup(labels[r.scope], body + '<button type="button" class="ev-remove" id="ev-remove">删除这条成绩</button>');
     if (el('report')) el('report').onclick = () => dialog.close();
     el('remove').onclick = () => popup('删除单条成绩', item('范围',labels[r.scope]) + item('模型',r.model) +
-      item('数据集',row.dataset) + item('分数',r.score + '%') + note('删除前自动保存快照，原始任务不会被删除。'),
+      item('数据集',row.dataset) + item('分数',window.TVVScoreLabel(column, id)) + note('删除前自动保存快照，原始任务不会被删除。'),
       '确认删除', async () => {
         const params = new URLSearchParams({model:r.model,dataset:id,scope:r.scope,updated:r.updated});
         await api('/baselines?' + params,'DELETE');
@@ -235,7 +235,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
             (plan.changes.length ? changesHTML(plan.changes) : note('当前内容与快照一致，无需恢复。'));
           popup('确认恢复范围',body,plan.changes.length ? '恢复' + labels[scope] : null,async () => {
             await api('/baselines/restore','POST',{scope, snapshot_id:plan.id, token:plan.token});
-            if (scope === 'perf_measured') {await refreshPerf(); await refreshPicker();}
+            if (scope === 'perf_measured') {await refreshPerf(); }
             else await modified(scope);
             feedback('已恢复' + labels[scope] + ' · ' + when(plan.created_at));
           },() => history(scope));

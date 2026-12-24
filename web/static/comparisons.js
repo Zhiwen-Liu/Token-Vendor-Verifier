@@ -41,9 +41,9 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     input.onchange = () => onChange(input.checked);
     return input;
   }
-  function restoreFocus(key, fallback) {
+  function restoreFocus(key, fallback, parent=host) {
     if (!key) return;
-    const target = [...host.querySelectorAll('[data-focus]')].find(n => n.dataset.focus === key && !n.disabled);
+    const target = [...parent.querySelectorAll('[data-focus]')].find(n => n.dataset.focus === key && !n.disabled);
     (target || fallback)?.focus({preventScroll:true});
   }
   const channel = row => row.channel ? '渠道 ' + row.channel : '';
@@ -206,10 +206,16 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     s.scope = first;
     s.pool = s.available.filter(i=>aligned(i,first)).sort(byTime);
     s.draft = selected;
-    s.draftRef = s.mode==='eval' ? s.pool.find(i=>i.kind==='official_test')?.id || '' : '';
+    s.draftRef = s.mode==='consistency' ? '' : defaultReference(s,selected);
+    s.manualRef = false;
     s.expanded = new Map();
     s.columnMenu = false;
     s.settings = {};
+  }
+  // Never add an unselected original to an explicit batch comparison.
+  function defaultReference(s,ids) {
+    const official=ids.find(id=>s.index.get(id)?.is_official || s.index.get(id)?.kind==='official_test');
+    return official || (s.mode==='perf' ? ids[0] : '') || '';
   }
   async function openInterface(s,ids,immediate,previous) {
     if (previous) catalog=null;
@@ -277,7 +283,8 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
   }
 
   function referenceControl(s,ids,ref,editing) {
-    const choices = s.pool.filter(i => ['official_test','vendor_test','upstream'].includes(i.kind)||ids.includes(i.id));
+    const choices = s.pool.filter(i => ids.includes(i.id) ||
+      (s.mode==='eval' && ['official_test','vendor_test','upstream'].includes(i.kind)));
     const counts = new Map();
     const names = choices.map(i=>{
       const name=i.kind==='upstream'?i.provider:identity(i);
@@ -289,9 +296,13 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       return [i.id,names[n]+suffix,!editing&&!valid(s,ids,i.id)];
     });
     opts.push(['','不设对照',!editing&&!valid(s,ids,'')]);
-    return select('对照',opts,ref,next=>{
-      if (editing) { s.draftRef=next; picker(s); }
-      else run(s,ids,next);
+    return select('差值对照',opts,ref,next=>{
+      if (editing) { s.draftRef=next; s.manualRef=true; picker(s); }
+      else if (s.results.rows.length===ids.length && (!next || ids.includes(next))) {
+        // The same immutable measurements can be compared entirely in memory.
+        s.results.ref=next;
+        refresh(s);
+      } else run(s,ids,next);
     });
   }
 
@@ -315,6 +326,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
           s.draft=s.draft.filter(id=>id!==row.id);
           if (reference) s.draftRef='';
         }
+        if (s.mode!=='consistency' && !s.manualRef) s.draftRef=defaultReference(s,s.draft);
         picker(s,!on&&!latest?'group-'+group:'');
       },'batch-'+row.id);
       input.dataset.batch=row.id;
@@ -408,7 +420,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     } else controls.append(el('strong',s.scope.model));
     controls.append(el('span',labels[s.mode]+'对比','cmp-muted'));
     if (!s.origin && s.draft.length && !editing) {
-      controls.append(button('清空选择',()=>{s.draft=[];if(s.draftRef&&!['official_test','vendor_test','upstream'].includes(s.index.get(s.draftRef).kind))s.draftRef='';picker(s);},'clear','cmp-link'));
+      controls.append(button('清空选择',()=>{s.draft=[];s.draftRef='';s.manualRef=false;picker(s);},'clear','cmp-link'));
     }
     const heading=el('div','','cmp-run cmp-headings');
     for (const text of ['供应商 / 渠道','测试批次','测试内容','历史批次']) heading.append(el('span',text));
@@ -433,7 +445,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     if (s.mode==='consistency') interfaceBatches(s,controls,area);
     else metricBatches(s,controls,area,editing);
     const foot=el('div','','cmp-toolbar cmp-picker-foot');
-    if (s.mode==='eval') foot.append(referenceControl(s,s.draft,s.draftRef,true));
+    if (s.mode==='eval' || (s.mode==='perf'&&s.draft.length>1)) foot.append(referenceControl(s,s.draft,s.draftRef,true));
     if (s.mode==='consistency') foot.append(el('span', s.pool.length<2?'暂无其他同模型、同套件的供应商实测批次':
       s.draftRef?'沿用手动指定的原厂对照':'自动推荐原厂对照','cmp-muted'));
     const ok=valid(s,s.draft,s.draftRef);
@@ -452,14 +464,14 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
   async function run(s,chosen,ref) {
     if (!valid(s,chosen,ref)) return;
     const isInterface=s.mode==='consistency';
-    const ids=isInterface ? [...chosen] : idList(chosen,ref);
+    const ids=isInterface || s.mode==='perf' || chosen.includes(ref) ? [...chosen] : idList(chosen,ref);
     const revisions=Object.fromEntries(ids.map(id=>[id,s.index.get(id).revision]));
     const prior=s.results;
     if (isInterface && ref) revisions[ref]=prior.comparison.references.find(r=>r.id===ref).revision;
     s.draft=chosen.slice();
     header(s,'读取对比结果…');
     try {
-      const response=await api('/comparisons/'+s.mode,'POST',{ids,revisions,reference:ref});
+      const response=await api('/comparisons/'+s.mode,'POST',{ids,revisions,reference:s.mode==='perf'?'':ref});
       if (session!==s) return;
       if (isInterface && prior && (ids.length!==prior.ids.length || ids.some((id,i)=>id!==prior.ids[i]))) s.settings={};
       s.results={ids:[...chosen],ref,rows:response.rows,comparison:response};
@@ -474,11 +486,11 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       notice(s,e.message,true);
     }
   }
-  function columns(s,label,options,selected,onChange) {
+  function columns(s,label,options,selected,onChange,draw=()=>refresh(s),parent=host) {
     const wrap=el('div','','cmp-cols');
     const toggle=button(label+'（'+selected.length+'）'+(s.columnMenu?' ▴':' ▾'),()=>{
       s.columnMenu=!s.columnMenu;
-      refresh(s);
+      draw();
     },'columns');
     toggle.setAttribute('aria-expanded',String(s.columnMenu));
     wrap.append(toggle);
@@ -499,7 +511,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
         const input=checkbox(item.label,checked,on=>{
           const next=on?[...selected,item.id]:selected.filter(id=>id!==item.id);
           if (next.length) onChange(next);
-          const grid=host.querySelector('.cmp-scroll');
+          const grid=parent.querySelector('.cmp-scroll');
           if (on && grid) grid.scrollLeft=grid.scrollWidth;
         },'column-'+item.id);
         input.disabled=checked&&selected.length===1;
@@ -552,9 +564,10 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     renderers[s.mode]({
       root,rows,reference:rows.find(r=>r.id===ref)||null,state:s.settings,
       comparison:s.results.comparison,manual:!!ref,changeReference:id=>run(s,ids,id),openReport:item=>openReport(s,item),displayDate,
-      refresh:()=>refresh(s),el,nameCell:item=>nameCell(s,item),columns:(...args)=>columns(s,...args)
+      refresh:()=>refresh(s),el,nameCell:item=>nameCell(s,item),columns:(...args)=>columns(s,...args),
+      differences:(...args)=>differences(root,rows,...args)
     });
-    if (s.mode==='eval') root.querySelector('.cmp-toolbar').prepend(referenceControl(s,ids,ref,false));
+    if (s.mode!=='consistency') root.querySelector('.cmp-toolbar')?.prepend(referenceControl(s,ids,ref,false));
     const grid=root.querySelector('.cmp-scroll');
     if (grid) grid.scrollLeft=x;
     restoreFocus(focus);
@@ -566,6 +579,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     head.append(button(isInterface?'调整批次（'+ids.length+'）':'调整批次',()=>{
       s.draft=ids.slice();
       s.draftRef=ref;
+      s.manualRef=true;
       s.batchQuery='';
       picker(s,'back');
     },'adjust'));
@@ -594,5 +608,84 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       restoreFocus('columns');
     }
   });
-  return {history,report,stageChanged};
+  function differences(root,rows,configs) {
+    const keys=[...new Set(configs.flatMap(c=>Object.keys(c)))].filter(key=>
+      configs.some(c=>c[key]!=null && c[key]!=='' && c[key]!=='未留存'));
+    const fields=keys.map(key=>({key,values:configs.map(c=>Object.hasOwn(c,key)?c[key]:null)})).filter(field=>
+      new Set(field.values.map(v=>String(v??'未留存'))).size>1);
+    const block=el('section','','cmp-supplement');
+    const heading=el('h3','配置差异');
+    block.append(heading);
+    if (!fields.length) {
+      block.append(el('p',keys.length?'已记录的配置相同':'未留存可核对的配置','cmp-muted'));
+    } else {
+      heading.append(el('small','　'+fields.length+' 项','cmp-muted'));
+      const grid=el('div','','cmp-scroll'),table=el('table','','cmp-secondary cmp-config');
+      table.setAttribute('aria-label','各批次配置差异');
+      const head=table.createTHead().insertRow();
+      head.append(el('th','配置项'));
+      const labels=rows.map(row=>{
+        const label=[row.provider,channel(row)].filter(Boolean).join(' · ');
+        const name=el('th',label);
+        const stamp=row.kind==='upstream'?'':displayDate(row.created)+(row.task_id?' · #'+row.task_id.slice(0,8):'');
+        if (stamp) name.append(el('small',stamp,'cmp-sub'));
+        head.append(name);
+        return [label,stamp].filter(Boolean).join(' · ');
+      });
+      const body=table.createTBody();
+      for (const {key,values} of fields) {
+        const tr=body.insertRow();
+        tr.append(el('th',key));
+        values.forEach((value,i)=>{
+          const cell=el('td',String(value??'未留存'));
+          cell.dataset.label=labels[i];
+          tr.append(cell);
+        });
+      }
+      grid.append(table);
+      block.append(grid);
+    }
+    root.append(block);
+  }
+
+  // The same metric controls also live in task reports and model assessments.
+  // Their selection and focus stay local, independent of the comparison session.
+  function embedded(root,mode,context,settings) {
+    root.classList.add('cmp-embedded');
+    function draw() {
+      const key=root.contains(document.activeElement)?document.activeElement.dataset.focus:'';
+      const left=root.querySelector('.cmp-scroll')?.scrollLeft||0;
+      root.replaceChildren();
+      renderers[mode]({...context,root,el,state:settings,refresh:draw,displayDate,
+        columns:(...args)=>columns(settings,...args,draw,root)});
+      const grid=root.querySelector('.cmp-scroll');
+      if (grid) grid.scrollLeft=left;
+      restoreFocus(key,null,root);
+    }
+    root.onkeydown=e=>{
+      if(e.key==='Escape'&&settings.columnMenu) {
+        settings.columnMenu=false;
+        draw();
+        restoreFocus('columns',null,root);
+      }
+    };
+    draw();
+  }
+  let currentTask, taskSettings;
+  function single(root,mode,row) {
+    if (!root || !['eval','perf'].includes(mode)) return;
+    // Live stage updates re-render the table. Keep the selected scene and statistic.
+    if (currentTask!==row.id) {
+      currentTask=row.id;
+      taskSettings={};
+    }
+    embedded(root,mode,{rows:[row],single:true},taskSettings);
+  }
+  function performance(root,item,settings,nameCell) {
+    const rows=[{...item.task,data:{stages:item.data.stages.filter(s=>!s.reference_only)}}];
+    const reference=item.reference_task && {...item.reference_task,data:item.reference_data};
+    if(reference) rows.push(reference);
+    embedded(root,'perf',{rows,reference,assessment:true,nameCell},settings);
+  }
+  return {history,report,stageChanged,single,performance};
 };

@@ -30,8 +30,8 @@ def _tolerances(store):
     return json.loads(saved[0]['value']) if saved else {}
 
 
-def retest_source(store, task):
-    return assessment.retest_source(store, task, _tolerances(store))
+def retest_source(store, task, reference_id=''):
+    return assessment.retest_source(store, task, _tolerances(store), reference_id)
 
 
 def _editable():
@@ -58,10 +58,18 @@ def _evidence_files(store, sections):
                 yield mode, folder.name, str(path.relative_to(folder)), stat.st_size, stat.st_mtime_ns
 
 
-def _report(store, target, consistency, evaluation, perf):
+def _report(store, target, consistency, evaluation, perf, eval_ref='', perf_ref='',
+            eval_retests=True, perf_retests=True):
     picks = {k: v for k, v in [('consistency', consistency), ('eval', evaluation), ('perf', perf)] if v}
-    data = assessment.report(store, target, picks, _tolerances(store))
-    data['revision'] = baselines.digest([data['sections'], list(_evidence_files(store, data['sections']))])
+    data = assessment.report(store, target, picks, _tolerances(store),
+                             references={'eval': eval_ref, 'perf': perf_ref},
+                             use_retests={'eval': eval_retests, 'perf': perf_retests})
+    # A new *candidate* must not invalidate a pinned choice. Include the chosen
+    # reference data, effective rows, configuration and all published evidence.
+    pinned = {mode: {key: value for key, value in item.items()
+                     if key not in ('references', 'retest_count')}
+              for mode, item in data['sections'].items()}
+    data['revision'] = baselines.digest([pinned, list(_evidence_files(store, data['sections']))])
     return data
 
 
@@ -118,13 +126,15 @@ def register(app, store):
         return assessment.catalog(store)
 
     @app.get('/api/assessments/{target}')
-    def result(target: str, consistency: str = '', eval: str = '', perf: str = ''):
-        return _report(store, target, consistency, eval, perf)
+    def result(target: str, consistency: str = '', eval: str = '', perf: str = '',
+               eval_ref: str = '', perf_ref: str = '', eval_retests: bool = True, perf_retests: bool = True):
+        return _report(store, target, consistency, eval, perf, eval_ref, perf_ref, eval_retests, perf_retests)
 
     @app.get('/api/assessments/{target}/export')
     def model_export(target: str, revision: str, format: Format = 'html', inline: bool = False,
-                     consistency: str = '', eval: str = '', perf: str = ''):
-        data = _report(store, target, consistency, eval, perf)
+                     consistency: str = '', eval: str = '', perf: str = '',
+                     eval_ref: str = '', perf_ref: str = '', eval_retests: bool = True, perf_retests: bool = True):
+        data = _report(store, target, consistency, eval, perf, eval_ref, perf_ref, eval_retests, perf_retests)
         if revision != data['revision']:
             raise HTTPException(409, '批次、原厂对照或容差已变化，请刷新评估后再导出')
         return _response(store, data, format, inline)

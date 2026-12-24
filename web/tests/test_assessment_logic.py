@@ -1,4 +1,4 @@
-"""Model assessments use published, attributable, like-for-like results only."""
+"""Model assessments use selected, attributable results and surface differences."""
 import json
 
 import pytest
@@ -37,8 +37,9 @@ def _score(value, dataset='arxivmath', **extra):
                    skipped_count=0), **extra}
 
 
-def _scores(store, target, tolerances=None, picks=None):
-    report = assessment.report(store, target['id'], picks or {}, tolerances or {})
+def _scores(store, target, tolerances=None, picks=None, reference_id=''):
+    report = assessment.report(store, target['id'], picks or {}, tolerances or {},
+                               references={'eval': reference_id})
     return {row['id']: row for row in report['sections']['eval']['data']['scores']}
 
 
@@ -78,12 +79,19 @@ def test_effect_tolerance_points_boundary_and_independent_reference(console):
     original = _run(console, official=True)
     incompatible = _run(console, official=True)
     vendor = _run(console)
-    _publish(store, original, _score(.5), _score(.6, 'gpqa_diamond'), _score(.5, 'hle'))
+    _publish(store, original, _score(.5), _score(.6, 'gpqa_diamond'), _score(.5, 'hle'), _score(.71, 'msr_vtt'))
     _publish(store, incompatible, _score(.8, num_samples=200), _score(.6, 'hle', skipped_count=3))
     _publish(store, vendor, _score(.48, passed_count=48), _score(.64, 'gpqa_diamond'),
-             _score(.54, 'hle'), _score(.1, 'simple_qa'), _score(.6, 'msr_vtt'))
+             _score(.54, 'hle'), _score(.1, 'simple_qa'), _score(.65, 'msr_vtt'))
     target = _target(store, is_official=False)
     scores = _scores(store, target)
+    # The latest batch is suggested as a whole. Different sample counts and
+    # skips remain visible and the absent GPQA score is not backfilled.
+    assert scores['arxivmath']['reference_id'] == incompatible
+    assert scores['arxivmath']['delta'] == -32
+    assert scores['hle']['delta'] == -6
+    assert scores['gpqa_diamond']['reference'] is None
+    scores = _scores(store, target, reference_id=original)
     row = scores['arxivmath']
     assert row['reference_id'] == original
     assert (row['score'], row['passed'], row['reference'], row['delta'], row['status']) == (
@@ -92,15 +100,16 @@ def test_effect_tolerance_points_boundary_and_independent_reference(console):
     assert scores['gpqa_diamond']['status'] == '异常偏高'
     assert scores['gpqa_diamond']['passed'] is None
     assert scores['simple_qa']['status'] == '缺少基线'
-    assert scores['msr_vtt']['status'] == '不可比' and scores['msr_vtt']['tolerance'] is None
-    scores = _scores(store, target, {'gpqa_diamond': 4})
+    raw = scores['msr_vtt']
+    assert (raw['status'], raw['tolerance'], raw['score'], raw['delta']) == ('原始分', None, .65, -.06)
+    scores = _scores(store, target, {'gpqa_diamond': 4}, reference_id=original)
     assert scores['gpqa_diamond']['status'] == '持平原厂'
     assert scores['hle']['status'] == '异常偏高'
     _publish(store, vendor, _score(.4799))
     assert _scores(store, target)['arxivmath']['status'] == '低于原厂'
     _publish(store, vendor, _score(0, skipped_count=None))
-    row = _scores(store, target)['arxivmath']
-    assert row['score'] == 0 and row['delta'] is None and row['status'] == '不可比'
+    row = _scores(store, target, reference_id=original)['arxivmath']
+    assert row['score'] == 0 and row['delta'] == -50 and row['status'] == '低于原厂'
     row = _scores(store, _target(store, is_official=True))['arxivmath']
     assert row['status'] == '原厂实测' and row['reference'] is None
 
@@ -119,7 +128,7 @@ def _metric(stage, name, rank='P50'):
     return next(m for m in stage['metrics'] if (m['id'], m['rank']) == (name, rank))
 
 
-def test_performance_average_comparison_uses_distinct_boundaries_and_units(console):
+def test_performance_average_comparison_uses_one_batch_and_preserves_units(console):
     _, store, _ = console
     original = _run(console, 'perf', official=True)
     percentiles_only = _run(console, 'perf', official=True)
@@ -134,14 +143,19 @@ def test_performance_average_comparison_uses_distinct_boundaries_and_units(conso
             dict(total=4, success=4, rate_mean=rate, ttft_p50=.5, rate_p50=120, rate_p5=75)))
     target = _target(store, is_official=False)
     stage, = assessment.report(store, target['id'], {}, {})['sections']['perf']['data']['stages']
+    assert _metric(stage, 'ttft')['reference'] == 5000
+    assert _metric(stage, 'ttft', '平均值')['reference'] is None
+    assert _metric(stage, 'tps', '平均值')['delta'] is None
+    stage, = assessment.report(store, target['id'], {}, {}, references={'perf': original})[
+        'sections']['perf']['data']['stages']
     means = {m['id']: m for m in stage['metrics'] if m['rank'] == '平均值'}
     assert {k: (m['value'], m['unit']) for k, m in means.items()} == {
         'ttft':(1500,'ms'), 'tpot':(11.2,'ms'), 'itl':(10,'ms'), 'latency':(6,'s'), 'tps':(92,'tok/s')}
     assert all(m['reference_ids'] == [original] for m in means.values())
     ttft, tps = means['ttft'], means['tps']
-    assert (ttft['reference'], ttft['delta'], ttft['status']) == (1250, 250, '建议复测')
-    assert (tps['reference'], tps['delta'], tps['status']) == (90, 2, '正常范围')
-    assert _metric(stage, 'ttft')['reference'] == 5000 and _metric(stage, 'tps', 'P5')['value'] == 75
+    assert (ttft['reference'], ttft['delta'], ttft['status']) == (1250, 20, '实测')
+    assert (tps['reference'], tps['delta'], tps['status']) == (90, 2.22, '实测')
+    assert _metric(stage, 'ttft')['reference'] == 500 and _metric(stage, 'tps', 'P5')['value'] == 75
     assert [m['rank'] for m in stage['metrics'] if m['id'] == 'tps'] == [
         '平均值', 'P5', 'P50', 'P90', 'P95', 'P99']
     assert [m['rank'] for m in stage['metrics'] if m['id'] == 'output'] == ['阶段值']
@@ -151,7 +165,7 @@ def test_performance_average_comparison_uses_distinct_boundaries_and_units(conso
     assert 'reference' not in _metric(raw, 'tps', '平均值')
 
 
-def test_performance_boundaries_and_failed_stages_raw(console):
+def test_performance_selected_run_and_failed_stages_raw(console):
     _, store, _ = console
     a, b, c, d = [_run(console, 'perf', official=True) for _ in range(4)]
     _stats(store, a, 1.4, 70)
@@ -170,9 +184,9 @@ def test_performance_boundaries_and_failed_stages_raw(console):
     report = assessment.report(store, target['id'], {}, {})
     stage, failed = report['sections']['perf']['data']['stages']
     ttft, tps = _metric(stage, 'ttft'), _metric(stage, 'tps')
-    assert (ttft['value'], ttft['reference'], ttft['delta'], ttft['status']) == (1600, 1500, 100, '建议复测')
-    assert (tps['value'], tps['reference'], tps['delta'], tps['status']) == (75, 70, 5, '正常范围')
-    assert set(ttft['reference_ids']) == {a, b} and ttft['count'] == 2
+    assert (ttft['value'], ttft['reference'], ttft['delta'], ttft['status']) == (1600, 1500, 6.67, '实测')
+    assert (tps['value'], tps['reference'], tps['delta'], tps['status']) == (75, 80, -6.25, '实测')
+    assert ttft['reference_ids'] == tps['reference_ids'] == [b] and ttft['count'] == 1
     assert _metric(stage, 'ttft', 'P99')['status'] == '未测得'
     assert _metric(stage, 'tps', 'P5')['value'] == 37.5
     assert _metric(stage, 'tpot', 'P95')['value'] == 20
@@ -261,10 +275,12 @@ def test_explicit_measured_origins_and_orphaned_baselines(console):
             assert _metric(report['sections']['perf']['data']['stages'][0], 'ttft')['count'] == 1
         assert client.delete('/api/tasks/' + tid).status_code == 200
     row = _scores(store, target)['arxivmath']
-    assert row['status'] == '不可比' and row['reference'] == 72 and row['delta'] is None
+    # The archive is preserved, but no task can be pinned after deletion.
+    assert store.rows("SELECT score FROM baselines WHERE source=?", ('official_test:' + original,))[0]['score'] == 72
+    assert row['status'] == '缺少基线' and row['reference'] is None and row['delta'] is None
     report = assessment.report(store, target['id'], {}, {})
     metric = _metric(report['sections']['perf']['data']['stages'][0], 'ttft')
-    assert metric['status'] == '不可比' and metric['reference'] is None
+    assert metric['status'] == '缺少基线' and metric['reference'] is None
 
 
 def test_ambiguous_import_does_not_supply_a_reference(console):

@@ -1,4 +1,6 @@
 """Offline browser regression with real console API, isolated SQLite and mock results."""
+import os
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -89,14 +91,18 @@ def _check_interface_actions(page, frame, task_id, destination):
 
 def test_model_report_and_task_exports(console, tmp_path):
     client, store, _ = console
-    _publish(store, _run(console, official=True), _score(.80))
+    alternative = _run(console, official=True)
+    _publish(store, alternative, _score(.84))
+    official = _run(console, official=True)
+    _publish(store, official, _score(.80))
     old = _run(console, provider='供应商 A', channel='12')
     _publish(store, old, _score(.76, passed_count=76))
     latest = _run(console, provider='供应商 A', channel='12')
     _publish(store, latest, _score(.83))
     perf = _run(console, 'perf', provider='供应商 A', channel='12')
     _add_means(store, perf)
-    _add_means(store, _run(console, 'perf', official=True))
+    perf_ref = _run(console, 'perf', official=True)
+    _add_means(store, perf_ref)
     original, supplier = inputs((client, store))
     stream, _ = record((client, store), 'beta', cases=(STREAM,))
     interface_archives.import_from_task(store, stream['id'], archive_id=supplier['id'])
@@ -131,22 +137,46 @@ def test_model_report_and_task_exports(console, tmp_path):
         expect(vendor).to_contain_text('渠道 12')
         vendor.locator('button').click()
         expect(host.locator('#qa-eval')).to_contain_text('异常偏高')
-        expect(host.locator('#qa-rank')).to_have_value('平均值')
+
+        def check_layout(name):
+            for width in (1366, 390, 320):
+                page.set_viewport_size(dict(width=width, height=930))
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                assert host.evaluate('el=>el.scrollWidth<=el.clientWidth'), (name, width)
+                if dest := os.environ.get('TVV_CMP_SCREENSHOTS'):
+                    host.screenshot(path=Path(dest) / f'{name}-{width}.png')
+            page.set_viewport_size(dict(width=1366, height=930))
+
+        check_layout('model-eval')
+        expect(host.locator('[data-qa-reference=eval]')).to_have_value(official)
+        host.locator('[data-qa-reference=eval]').select_option(alternative)
+        expect(host.locator('#qa-eval')).to_contain_text('持平原厂')
+        host.locator('[data-qa-reference=eval]').select_option('none')
+        expect(host.locator('#qa-eval')).not_to_contain_text('持平原厂')
+        host.locator('[data-qa-reference=eval]').select_option(official)
+        expect(host.locator('#qa-eval')).to_contain_text('异常偏高')
+        host.locator('[data-qa-mode=perf]').click()
+        expect(host.locator('[data-qa-reference=perf]')).to_have_value(perf_ref)
+        rank = host.locator('#qa-rank [aria-pressed=true]')
+        expect(rank).to_have_text('平均值')
         expect(host.locator('#qa-metrics')).to_contain_text('1123.45')
         expect(host.locator('#qa-metrics')).to_contain_text('52.1')
-        page.select_option('#qa-rank','P95')
+        check_layout('model-perf')
+        host.locator('#qa-rank').get_by_text('P95').click()
         expect(host.locator('#qa-metrics')).to_contain_text('3000')
         expect(host.locator('#qa-metrics')).to_contain_text('145')
-        page.select_option('#qa-rank','P50')
+        host.locator('#qa-rank').get_by_text('P50').click()
+        host.locator('#qa-metrics').get_by_text('选择指标', exact=False).click()
+        host.get_by_label('ITL',exact=True).check()
+        page.keyboard.press('Escape')
+        expect(host.locator('#qa-metrics .cmp-options')).to_have_count(0)
         expect(host.locator('#qa-metrics')).to_contain_text('1600')
         expect(host.locator('#qa-metrics')).to_contain_text('阶段值')
+        expect(host.locator('#qa-metrics')).not_to_contain_text('建议复测')
+        host.locator('[data-qa-mode=eval]').click()
         page.select_option('[data-qa-batch=eval]',old)
         expect(host.locator('#qa-eval')).to_contain_text('低于原厂')
-        for width in (1366,390,320):
-            page.set_viewport_size(dict(width=width,height=930))
-            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            assert host.evaluate('el=>el.scrollWidth<=el.clientWidth'),width
-        page.set_viewport_size(dict(width=1366,height=930))
+        check_layout('model-eval-older')
         with page.expect_download() as download:
             page.select_option('#qa-export','html')
         assert download.value.suggested_filename.endswith('.html')
@@ -156,10 +186,22 @@ def test_model_report_and_task_exports(console, tmp_path):
         expect(page.locator('[data-stage-panel="4"] .cmp-toolbar select')).to_have_count(0)
         heading = page.locator('#web-task-results .qa-task-heading')
         menu = heading.locator('#qa-task-export')
-        for mode, task_id, fmt in [('eval', old, 'xlsx'), ('perf', perf, 'html')]:
-            page.click(f'#qa-{mode} [data-inspect]')
+        for mode, task_id, fmt in [('eval', old, 'xlsx'), ('perf', perf, 'html'), ('perf', perf_ref, 'xlsx')]:
+            page.click(f'[data-qa-mode="{mode}"]')
+            page.click(f'#qa-{mode} [data-inspect="{task_id}"]')
             expect(page.locator('#qa-return')).to_have_text('返回质量评估')
             expect(page.locator('#qa-task-export:visible')).to_have_count(1)
+            if mode == 'perf':
+                measured = page.locator('#task-measurement')
+                expect(measured).to_contain_text('1123.45')
+                expect(measured).not_to_contain_text('准入')
+                measured.get_by_role('button', name='P95', exact=True).click()
+                expect(measured).to_contain_text('3000')
+                measured.get_by_text('选择指标',exact=False).click()
+                measured.get_by_label('ITL', exact=True).check()
+                expect(measured).to_contain_text('阶段值')
+                page.keyboard.press('Escape')
+                expect(measured.locator('.cmp-options')).to_have_count(0)
             _check_heading(page, heading, menu)
             _download_task(page, menu, task_id, fmt)
             page.click('[data-task-tab="config"]')
@@ -170,8 +212,14 @@ def test_model_report_and_task_exports(console, tmp_path):
             page.click('[data-task-tab="results"]')
             expect(menu).to_be_visible()
             page.click('#qa-return')
-            expect(host.locator('[data-qa-batch=eval]')).to_have_value(old)
-            expect(host.locator('#qa-rank')).to_have_value('P50')
+            expect(host.locator(f'[data-qa-mode="{mode}"]')).to_have_attribute('aria-pressed','true')
+            if mode == 'eval':
+                expect(host.locator('[data-qa-batch=eval]')).to_have_value(old)
+                expect(host.locator('[data-qa-reference=eval]')).to_have_value(official)
+            else:
+                expect(rank).to_have_text('P50')
+                expect(host.locator('#qa-metrics')).to_contain_text('ITL')
+                expect(host.locator('[data-qa-reference=perf]')).to_have_value(perf_ref)
         page.click('[data-list]')
         page.select_option('#qa-model',index=0)
         host.locator('[data-assess]').first.click()

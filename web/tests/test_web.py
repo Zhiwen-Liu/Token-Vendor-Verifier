@@ -300,6 +300,7 @@ os.symlink((pathlib.Path('perf/results/perf-32k-20261206-1200')).resolve(), grou
         task_resp = c.post('/api/tasks', json={
             'object_id': obj['id'],
             'model': 'ep-glm-5.4-prod',
+            'baseline': 'latest',
             'mode': 'perf',
             'protocol': 'openai',
             'options': {

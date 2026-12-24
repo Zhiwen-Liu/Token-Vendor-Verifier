@@ -100,6 +100,6 @@ def test_standard_alias_used_for_baseline_without_rewriting_request(console):
     assert targets.recognize('other/GLM-5.4', targets.standards(store)) == ''
     assert targets.recognize('glm-5.4-flash', ['glm-5.4']) == ''
     for mode in ('perf', 'eval'):
-        task = store.task(submit(console, mode=mode, model=alias))
+        task = store.task(submit(console, mode=mode, model=alias, baseline='latest'))
         assert task['spec']['model'] == alias and task['spec']['standard_model'] == 'glm-5.4'
         assert client.get('/api/tasks/' + task['id'] + '/baseline').json()['reference']['model'] == 'glm-5.4'

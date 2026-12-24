@@ -87,9 +87,18 @@ def _task_scores(store, task):
     spec = task['spec']
     opts = spec.get('options', {})
     provenance = task.get('provenance') or {}
+    execution = task.get('execution') or {}
+    frozen_judge = execution.get('judge') or {}
     registry, _ = engine.registry()
     scores = {}
-    for record in _entries(store, task['id']):
+    records = list(_entries(store, task['id']))
+    present = {r['dataset'].strip() for r in records}
+    # A stopped run can be missing a dataset entirely. Its frozen parameters
+    # still belong in the report, but it has no measurement or sample count.
+    for ds in execution.get('datasets', {}):
+        if ds not in present and ds in spec.get('datasets', []):
+            records.append({'dataset': ds})
+    for record in records:
         ds = record['dataset'].strip()
         if ds in scores:
             # More than one result is ambiguous, even under a single task ID.
@@ -97,23 +106,39 @@ def _task_scores(store, task):
             continue
         config = (provenance.get('datasets') or {}).get(ds) or registry.get(ds, {})
         needs_judge = config.get('requires_judge_model') or ds in ('hle', 'simple_qa')
-        judge = (_text(opts.get('judge-model')) or '框架默认裁判') if needs_judge else ''
+        effective = execution.get('datasets', {}).get(ds, {})
+        judge = (_text(opts.get('judge-model')) or frozen_judge.get('model') or '框架默认裁判') if needs_judge else ''
+        address = opts.get('judge-url') or frozen_judge.get('url') or ''
         metric, subsets = _primary_metric(record)
         samples = _count(record.get('num_samples'))
         score = _score(ds, record.get('score'))
         score.update(
             samples=samples, skipped=_count(record.get('skipped_count')),
-            limit=_count(opts.get('limit')), repeats=_count(opts.get('repeats', config.get('default_repeats'))),
+            limit=_count(opts.get('limit')), repeats=_count(opts.get('repeats', effective.get('repeats', config.get('default_repeats')))),
+            batch=_count(opts.get('batch', effective.get('batch', config.get('default_eval_batch_size')))),
+            temperature=effective.get('temperature'), max_tokens=effective.get('max_tokens'), thinking=effective.get('thinking'),
             default_repeats=_count(config.get('default_repeats')),
             metric=metric, subsets=[name for name, _ in subsets], scope=baselines.digest(subsets),
-            judge=judge, judge_key=baselines.digest([judge, opts.get('judge-url', '')]) if judge else '',
+            judge=judge, judge_key=baselines.digest([judge, address]) if judge else '',
+            judge_service=('服务 ' + baselines.digest(address)[:8] if address else '未留存') if judge else '',
         )
-        if record.get('success') is not True:
+        if ds not in present:
+            score.update(score=None, problem='未留存评测结果')
+        elif record.get('success') is not True:
             score.update(score=None, problem='评测失败')
         elif score['score'] is None or samples == 0:
             score.update(score=None, problem='无有效分数')
         scores[ds] = score
-    return dict(scores=list(scores.values()), rules=_text(provenance.get('rules')),
+    params = {'接口协议': spec.get('protocol', 'openai'), '题数上限': opts.get('limit', '全部样本'),
+              '请求超时（秒）': opts.get('timeout', '框架默认')}
+    for key, label in [('batch', '评测并发'), ('repeats', '重复次数'), ('temperature', '温度'),
+                       ('max_tokens', '输出上限'), ('thinking', '思考模式'), ('judge', '裁判模型'),
+                       ('judge_service', '裁判服务')]:
+        values = {r['name']: str(r[key]) for r in scores.values() if r.get(key) not in (None, '')}
+        if values:
+            params[label] = (next(iter(values.values())) if len(set(values.values())) == 1
+                             else '、'.join(f'{name} {v}' for name, v in values.items()))
+    return dict(scores=list(scores.values()), config=params, rules=_text(provenance.get('rules')),
                 evalscope=_text(provenance.get('evalscope')))
 
 
@@ -133,8 +158,8 @@ def _stored(tid, records):
     values = {}
     for r in records:
         ds = r['dataset']
-        score = _score(ds, r['score'], stored=True)
-        if ds in values and values[ds]['score'] != score['score']:
+        score = _score(ds, r['score'], stored=not (ds == 'msr_vtt' and r['source'].endswith(':raw')))
+        if ds in values and (values[ds]['score'], values[ds]['unit']) != (score['score'], score['unit']):
             score.update(score=None, problem='存档分数冲突')
         values[ds] = score
     count = sum(value['score'] is not None for value in values.values())
@@ -151,7 +176,7 @@ def catalog(store, tasks):
     saved = defaultdict(list)
     for row in store.rows('SELECT * FROM baselines ORDER BY model,dataset'):
         if source_scope(row['source']) == 'measured':
-            tid = row['source'].partition(':')[2]
+            tid = row['source'].partition(':')[2].removesuffix(':raw')
             if tid and _number(row['score']) is not None:
                 saved[tid].append(row)
 
@@ -174,6 +199,8 @@ def catalog(store, tasks):
         item = dict(id=tid, task_id=tid, model=(spec.get('standard_model') or spec['model']).strip(), provider=provider,
                     channel=opts.get('channel', ''), created=task['created'], kind=_kind(measured),
                     summary=f'{count} 个数据集', _data=data)
+        item['is_official'] = item['kind'] == 'official_test' or (
+            item['kind'] == 'task' and bool((task.get('object') or {}).get('is_official')))
         if not count:
             item['disabled'] = '未找到成功的评测成绩'
         items.append(item)

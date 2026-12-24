@@ -24,10 +24,6 @@
 #tvv-concept #pf-changes input {margin:0}
 #tvv-concept #pf-changes:has(input:disabled) {opacity:.5}
 #tvv-concept #pf-local select {max-width:220px}
-#tvv-concept #pf-coverage {overflow-wrap:anywhere}
-#tvv-concept #pf-coverage details {max-height:220px;overflow:auto}
-#tvv-concept #pf-coverage .th-notice {display:block;padding:12px;border-radius:8px;background:var(--th-tint);margin-top:10px;font-size:13px}
-#tvv-concept #pf-coverage p {margin:5px 0}
 @media(max-width:850px){
   #tvv-concept #pf-local select {max-width:100%}
   #tvv-concept #pf-upstream #pf-changes {flex-direction:row;align-items:center}

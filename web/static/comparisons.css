@@ -1,5 +1,5 @@
 /* The batch picker and comparison stay within the existing history workspace. */
-#tvv-concept #web-comparison {
+#tvv-concept :is(#web-comparison,.cmp-embedded) {
   --cmp-pad: 18px;
   --cmp-row: light-dark(#f5f8fc,#272f39);
   --cmp-good: light-dark(#11704c,#7bdfb3);
@@ -85,6 +85,10 @@
 #tvv-concept .cmp-picker-foot {border-top:1px solid var(--th-line);padding:14px var(--cmp-pad);gap:12px}
 #tvv-concept .cmp-picker-foot span[role=status] {margin-left:auto}
 #tvv-concept .cmp-content>.cmp-toolbar {padding:14px var(--cmp-pad);gap:12px 20px}
+#tvv-concept .cmp-embedded>.cmp-toolbar {padding:12px 0;gap:12px 16px}
+#tvv-concept .cmp-embedded input[type=checkbox] {margin:0}
+#tvv-concept .cmp-embedded .cmp-supplement {padding-inline:0}
+#tvv-concept .cmp-embedded .cmp-note {padding-inline:0}
 #tvv-concept .cmp-segments {display:flex;align-items:center;padding:3px;gap:2px;border-radius:8px;background:var(--cmp-row)}
 #tvv-concept .cmp-segments span {padding:0 6px}
 #tvv-concept .cmp-segments button {min-width:48px;min-height:30px;border-color:transparent;background:transparent;padding:3px 8px;color:var(--th-muted)}
@@ -125,6 +129,20 @@
 #tvv-concept .cmp-table .cmp-reference>*,
 #tvv-concept .cmp-table tbody .cmp-reference th:first-child {background:var(--th-tint)}
 #tvv-concept .cmp-table td.cmp-muted {color:var(--th-muted);font-size:12px}
+#tvv-concept .cmp-table.cmp-one th:first-child {position:static;min-width:115px;width:auto;text-align:right;box-shadow:none}
+#tvv-concept .cmp-table .cmp-delta {color:var(--th-accent);font-weight:550}
+#tvv-concept .cmp-values td strong {font-size:15px;font-weight:600}
+#tvv-concept .cmp-supplement {padding:13px var(--cmp-pad);border-top:1px solid var(--th-line)}
+#tvv-concept .cmp-supplement h3 {font-size:14px;margin:0 0 10px}
+#tvv-concept .cmp-info .cmp-scroll {margin-top:10px}
+#tvv-concept .cmp-secondary {width:100%;table-layout:auto}
+#tvv-concept .cmp-secondary :is(th,td) {min-width:90px;padding:9px 12px;text-align:right;border-bottom:1px solid var(--th-line);color:var(--th-text);font-size:13px}
+#tvv-concept .cmp-secondary thead th {color:var(--th-muted);background:var(--cmp-row);font-weight:550;font-size:12px}
+#tvv-concept .cmp-secondary:not(.cmp-one) th:first-child {text-align:left;min-width:130px}
+#tvv-concept .cmp-secondary tr:last-child td,#tvv-concept .cmp-secondary tbody tr:last-child th {border-bottom:0}
+#tvv-concept .cmp-config :is(td,th) {min-width:160px;max-width:320px}
+#tvv-concept .cmp-config th:first-child {position:sticky;left:0;background:var(--th-panel);box-shadow:1px 0 var(--th-line)}
+#tvv-concept .cmp-config thead th:first-child {background:var(--cmp-row)}
 #tvv-concept .cmp-name .cmp-link {font-weight:550;overflow-wrap:anywhere}
 #tvv-concept .cmp-table .cmp-score {font-size:14px;font-weight:550}
 #tvv-concept .cmp-table .cmp-score[aria-expanded=true] {text-decoration:underline;text-underline-offset:4px}
@@ -139,6 +157,22 @@
   #tvv-concept .cmp-toolbar select {max-width:min(100%,270px)}
 }
 @container (max-width:585px) {
+  #tvv-concept .cmp-values,#tvv-concept .cmp-values tbody {display:block}
+  #tvv-concept .cmp-values thead {display:none}
+  #tvv-concept .cmp-values tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:6px var(--cmp-pad);border-top:1px solid var(--th-line);gap:4px 12px}
+  #tvv-concept .cmp-embedded .cmp-values tr {padding-inline:4px}
+  #tvv-concept .cmp-values.cmp-table th:first-child,#tvv-concept .cmp-values.cmp-secondary th:first-child {
+    grid-column:1/-1;position:static;min-width:0;width:auto;border:0;padding:6px 0;box-shadow:none
+  }
+  #tvv-concept .cmp-values td[data-label] {display:block;min-width:0;border:0;padding:5px 0;text-align:left;overflow-wrap:anywhere}
+  #tvv-concept .cmp-values td[data-label]::before {display:block;content:attr(data-label);font-size:11px;color:var(--th-muted);margin-bottom:3px}
+  #tvv-concept .cmp-values .cmp-missing {grid-column:1/-1;min-width:0;border:0;text-align:left;padding:6px 0}
+  #tvv-concept .cmp-values tbody .cmp-reference {background:var(--th-tint)}
+  #tvv-concept .cmp-config,#tvv-concept .cmp-config tbody {display:block}
+  #tvv-concept .cmp-config thead {display:none}
+  #tvv-concept .cmp-config tr {display:block;border-top:1px solid var(--th-line);padding:6px 0}
+  #tvv-concept .cmp-config th:first-child,#tvv-concept .cmp-config td[data-label] {display:block;position:static;max-width:none;min-width:0;border:0;padding:5px 0;text-align:left;box-shadow:none}
+  #tvv-concept .cmp-config td[data-label]::before {display:block;content:attr(data-label);font-size:11px;color:var(--th-muted)}
   #tvv-concept .cmp-choices>span {width:100%;margin-top:8px}
   #tvv-concept .cmp-heading h2 {font-size:17px;order:3;flex-basis:100%}
   #tvv-concept .cmp-run {grid-template-columns:minmax(0,1fr) auto;gap:4px;padding-block:10px 5px}
@@ -155,9 +189,9 @@
   #tvv-concept .cmp-toolbar label {flex-wrap:nowrap;white-space:nowrap}
   #tvv-concept .cmp-choices label {white-space:normal}
   #tvv-concept .cmp-toolbar label:has(select) {flex:1 1 100%}
-  #tvv-concept .cmp-segments {width:100%}
-  #tvv-concept .cmp-segments button {flex:1;min-width:44px;padding-inline:4px;white-space:nowrap}
-  #tvv-concept .cmp-segments button:first-of-type {min-width:54px}
+  #tvv-concept .cmp-segments {width:100%;flex-wrap:wrap}
+  #tvv-concept .cmp-segments button {flex:1;min-width:35px;padding-inline:2px;white-space:nowrap}
+  #tvv-concept .cmp-segments button:first-of-type {min-width:48px}
   #tvv-concept .cmp-segments span {padding-inline:2px}
   #tvv-concept .cmp-content>.cmp-toolbar {gap:9px}
   #tvv-concept .cmp-toolbar select {max-width:100%;width:0;flex:1 1 145px}
