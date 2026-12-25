@@ -1,5 +1,5 @@
 // One picker for original reports and model assessments. The server owns the run configuration.
-window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureReady,onCreated,renderHistory,showError}) {
+window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,current,taskQueue,ensureReady,onCreated,renderHistory,showError}) {
   const dialog = q('#rt-dialog'), expanded = new Set();
   const modes = {consistency:'接口一致性',eval:'效果测试',perf:'性能测试'};
   const units = {consistency:'个用例',eval:'个数据集',perf:'个场景'};
@@ -71,7 +71,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
     q('#rt-start').disabled = busy || !count;
   }
   async function open(id, from) {
-    if (dialog.open) return;
+    if (dialog.open || busy || (q('#web-task-results').contains(from) && current()?.id!==id)) return;
     const token = ++seq;
     plan = null;
     trigger = from;
@@ -82,6 +82,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
       const reference=from?.dataset.rtReference;
       const data = await api('/tasks/'+encodeURIComponent(id)+'/retest'+(reference?'?reference_id='+encodeURIComponent(reference):''));
       if (token !== seq || !dialog.open) return;
+      if (data.task_id !== id) throw new Error('原任务已变化，请重新打开复测。');
       plan = data;
       body.innerHTML = picker(data);
       update();
@@ -92,6 +93,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
   async function start() {
     const ids = selected();
     if (!plan || busy || !ids.length) return;
+    const token = seq;
     const path = '/tasks/'+encodeURIComponent(plan.task_id)+'/retest';
     const selection = {ids, revision:plan.revision};
     if(plan.reference_id) selection.reference_id = plan.reference_id;
@@ -104,6 +106,7 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
     let task;
     try {
       if (plan.mode !== 'consistency') await ensureReady(() => api(path+'/environment','POST',selection));
+      if (token !== seq || !dialog.open) return;
       button.textContent = '正在创建…';
       task = await api(path,'POST',selection);
     } catch (err) {
@@ -113,12 +116,17 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
       busy = false;
       controls.forEach(el => el.disabled = false);
       button.textContent = '开始复测';
-      update();
+      if (token === seq) update();
     }
-    if (task) {
+    if (task && token === seq) {
       dialog.close();
       await onCreated(task,trigger);
     }
+  }
+  function dismiss() {
+    if (!dialog.open) return;
+    ++seq;
+    dialog.close();
   }
   dialog.addEventListener('cancel', e => { if (busy) e.preventDefault(); });
   dialog.addEventListener('click', e => {
@@ -218,5 +226,28 @@ window.TVVRetest = function ({root,q,api,esc,displayDate,tasks,taskQueue,ensureR
       <p class="th-note">${scope[t.spec.mode]}</p>${t.retest_error ? `<p class="rt-warn">${h(t.retest_error)}</p>` : ''}
       ${rows.length ? `<strong>${summary}</strong>${resultRows(mode,rows)}` : ''}</section>`;
   }
-  return {open, can, button, group, marker, links};
+  // A new retest only changes the parent report's related records. Keep the
+  // report itself, its selected metrics, and any embedded frame intact.
+  const recordMarkup = new WeakMap();
+  function refreshLinks(t) {
+    if (t.retest_of) return;
+    const host = q('#web-task-results');
+    const prev = host.querySelector('.rt-records');
+    const html = links(t);
+    if (!html) { prev?.remove(); return; }
+    if (prev && recordMarkup.get(prev) === html) return;
+    const focused = prev?.contains(document.activeElement) && document.activeElement;
+    host.insertAdjacentHTML('afterbegin',html);
+    const next = host.firstElementChild;
+    recordMarkup.set(next,html);
+    if (!prev) return;
+    next.open = prev.open;
+    prev.remove();
+    if (focused) {
+      const id = focused.dataset.viewTask;
+      const button = id && next.querySelector('[data-view-task="'+CSS.escape(id)+'"]');
+      (button || next.querySelector('summary')).focus({preventScroll:true});
+    }
+  }
+  return {open, dismiss, can, button, group, marker, links, refreshLinks};
 };

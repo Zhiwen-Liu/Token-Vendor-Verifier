@@ -4,7 +4,7 @@ import json
 import math
 import re
 
-from . import baselines, engine, perf_measurements, perf_recovery
+from . import baselines, compare_origin, engine, perf_measurements, perf_recovery
 
 
 _LEVELS = (50, 90, 95, 99)
@@ -198,17 +198,14 @@ def catalog(store, tasks):
         imported = saved.pop(tid, [])
         if task['spec']['mode'] != 'perf' or task['status'] not in ('succeeded', 'partial', 'early_stopped'):
             continue
-        # A confirmed alias at import time also identifies the raw task. If
-        # several interpretations exist, retain the original task's identity.
-        identities = {(r['kind'], r['model']) for r in imported}
-        kind, standard = next(iter(identities)) if len(identities) == 1 else ('task', '')
+        kind, standard = compare_origin.imported_identity((r['kind'], r['model']) for r in imported)
         meta = perf_measurements.identity(task, standard)
         provider = task['spec'].get('options', {}).get('provider-name')
         if not provider or provider == 'unknown':
             provider = meta['object_name']
         item = dict(id=tid, task_id=tid, provider=provider, model=meta['model'], channel=meta['channel'],
-                    created=meta['created'], kind=kind)
-        item['is_official'] = kind == 'official_test' or (kind == 'task' and bool((task.get('object') or {}).get('is_official')))
+                    created=meta['created'], kind=kind or 'task')
+        item['is_official'] = compare_origin.is_official(task.get('object'), kind)
         archived = False
         events, plan = stage_map(task.get('perf_stages')), saved_plan(task)
         try:
@@ -298,7 +295,7 @@ def averages(summary, stats=None, *, verified=None):
     }
 
 
-def _stage(folder, summary, verified, *, include_p5=False):
+def _stage(folder, summary, verified):
     stats, percentiles = {}, {}
     success, total = _count(summary.get('Success Requests')), _count(summary.get('Total Requests'))
     # Preserve explicitly archived measurements without counts. Empty or
@@ -318,10 +315,9 @@ def _stage(folder, summary, verified, *, include_p5=False):
     # Never substitute one estimator for the other within a column. TPOT
     # percentiles are unavailable in TVV's published stream statistics.
     result = {key: {'平均值': value} for key, value in averages(summary, stats, verified=verified).items()}
-    if include_p5:
-        p5 = _number(stats.get('rate_p5', verified.get('P5 Rate (t/s)')))
-        if p5 is not None:
-            result['tps']['P5'] = p5
+    p5 = _number(stats.get('rate_p5', verified.get('P5 Rate (t/s)')))
+    if p5 is not None:
+        result['tps']['P5'] = p5
     for p in _LEVELS:
         label = f'P{p}'
         result['tpot'][label] = _number(percentiles.get(f'{p}%', {}).get('TPOT (ms)'))
@@ -400,6 +396,9 @@ def _live_values(task, header, folder, values):
             values[key]['平均值'] = _number((row.get('averages') or {}).get(label), scale)
     percentiles = row.get('stream_percentiles')
     if isinstance(percentiles, dict):
+        p5 = _number(percentiles.get('P5 Rate (t/s)'))
+        if p5 is not None:
+            values['tps']['P5'] = p5
         for key, rank, label in [('ttft', 'P50', 'P50 TTFT (s)'), ('ttft', 'P95', 'P95 TTFT (s)'),
                                  ('tps', 'P50', 'P50 Rate (t/s)')]:
             values[key][rank] = _number(percentiles.get(label))

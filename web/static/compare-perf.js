@@ -20,8 +20,14 @@ window.TVVComparePerf = function ({root, rows, reference, single, assessment, st
   for (const row of rows) {
     for (const stage of row.data.stages) {
       const id=key(stage);
-      if (!scenarios.has(id)) scenarios.set(id,{id,size:size(stage.bucket),parallel:stage.parallel,label:sceneLabel(stage),count:0});
-      scenarios.get(id).count++;
+      if (!scenarios.has(id)) scenarios.set(id,{id,size:size(stage.bucket),parallel:stage.parallel,label:sceneLabel(stage),count:0,supplier:false});
+      const scene=scenarios.get(id);
+      // Keep unfinished stages selectable without treating the plan as a measurement.
+      const observed=stage.eligible??(!single || (stage.state==='completed' && stage.success_count>0));
+      if (observed) {
+        scene.count++;
+        if (row!==reference) scene.supplier=true;
+      }
     }
   }
   if (!scenarios.size) {
@@ -32,8 +38,11 @@ window.TVVComparePerf = function ({root, rows, reference, single, assessment, st
   // inspected together. Multiple stages use their exact (bucket, parallel) key.
   const paired=scenarios.size>1 && rows.every(r=>r.data.stages.length===1);
   const choices=[...scenarios.values()].sort((a,b)=>a.size-b.size || a.parallel-b.parallel);
-  if (!scenarios.has(state.scene)) state.scene=choices.reduce((best,s)=>s.count>best.count?s:best).id;
-  const stageOf=row=>paired?row.data.stages[0]:row.data.stages.find(s=>key(s)===state.scene);
+  // Only a manual choice is sticky. A different batch can change the best overlap.
+  if (!scenarios.has(state.scene)) state.scene='';
+  const current=state.scene || choices.reduce((best,s)=>s.count>best.count ||
+    (s.count===best.count && s.supplier && !best.supplier)?s:best).id;
+  const stageOf=row=>paired?row.data.stages[0]:row.data.stages.find(s=>key(s)===current);
   const base=reference && stageOf(reference);
   if (rows.some(r=>r.data.stages.some(s=>s.metrics?.some(m=>m.rank==='P5') || s.tps?.P5!=null))) levels.splice(1,0,'P5');
   if (!levels.includes(state.level)) state.level=mean;
@@ -47,8 +56,8 @@ window.TVVComparePerf = function ({root, rows, reference, single, assessment, st
     if (assessment) scene.id='qa-stage';
     scene.setAttribute('aria-label','压测场景');
     for (const s of choices) {
-      const missing=s.count===rows.length?'':'（'+s.count+'/'+rows.length+' 批）';
-      scene.append(new Option(s.label+missing,s.id,false,s.id===state.scene));
+      const missing=s.count===rows.length?'':'（'+s.count+'/'+rows.length+' 批有实测）';
+      scene.append(new Option(s.label+missing,s.id,false,s.id===current));
     }
     scene.onchange=()=>{state.scene=scene.value;refresh();};
     const label=el('label','压测场景');

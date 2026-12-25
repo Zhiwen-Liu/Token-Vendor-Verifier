@@ -4,7 +4,7 @@ import json
 import math
 import re
 
-from . import baselines, engine
+from . import baselines, compare_origin, engine
 from .baseline_restore import source_scope
 from .task_report import _DATASET_LABELS
 
@@ -142,11 +142,8 @@ def _task_scores(store, task):
                 evalscope=_text(provenance.get('evalscope')))
 
 
-def _kind(saved):
-    # The same task could be imported under multiple labels with contradictory
-    # classifications. Such a task cannot be selected automatically as official.
-    kinds = {r['source'].partition(':')[0] for r in saved}
-    return next(iter(kinds)) if len(kinds) == 1 else 'task'
+def _origin(saved):
+    return compare_origin.imported_identity((r['source'].partition(':')[0], '') for r in saved)[0]
 
 
 def _stored(tid, records):
@@ -164,7 +161,7 @@ def _stored(tid, records):
         values[ds] = score
     count = sum(value['score'] is not None for value in values.values())
     item = dict(id='baseline:eval:' + baselines.digest(tid), task_id='', model=model.strip(),
-                provider=provider or name, channel='', created=newest['updated'], kind=_kind(records),
+                provider=provider or name, channel='', created=newest['updated'], kind=_origin(records) or 'task',
                 summary=f'{count} 个数据集 · 按导入时间',
                 _data=dict(scores=list(values.values()), archived=True, source=tid, label=name))
     if not count:
@@ -196,11 +193,11 @@ def catalog(store, tasks):
         if not count and measured:
             data = _stored(tid, measured)['_data']
             count = sum(r['score'] is not None for r in data['scores'])
+        origin = _origin(measured)
         item = dict(id=tid, task_id=tid, model=(spec.get('standard_model') or spec['model']).strip(), provider=provider,
-                    channel=opts.get('channel', ''), created=task['created'], kind=_kind(measured),
+                    channel=opts.get('channel', ''), created=task['created'], kind=origin or 'task',
                     summary=f'{count} 个数据集', _data=data)
-        item['is_official'] = item['kind'] == 'official_test' or (
-            item['kind'] == 'task' and bool((task.get('object') or {}).get('is_official')))
+        item['is_official'] = compare_origin.is_official(task.get('object'), origin)
         if not count:
             item['disabled'] = '未找到成功的评测成绩'
         items.append(item)

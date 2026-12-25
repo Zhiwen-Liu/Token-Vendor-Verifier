@@ -58,6 +58,7 @@
 #tvv-concept .arc-scroll details {padding:6px 0;font-size:13px}
 #tvv-concept .arc-scroll summary {cursor:pointer;color:var(--th-accent)}
 #tvv-concept .arc-scroll details[open] summary {margin-bottom:8px}
+#tvv-concept .arc-evidence.is-preview .th-evidence-pre {max-height:136px;overflow:hidden;mask-image:linear-gradient(black 75%,transparent)}
 #tvv-concept .arc-case {flex:1 1 260px}
 #tvv-concept .arc-pair {display:grid;grid-template-columns:1fr 1fr;gap:10px}
 #tvv-concept .arc-note {font-size:13px;padding:10px 12px;background:var(--th-bg);margin:12px 0;border-radius:7px}

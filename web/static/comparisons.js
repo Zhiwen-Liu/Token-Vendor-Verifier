@@ -101,6 +101,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     }
     if (text!==hint.textContent) hint.textContent=text;
   }
+  const comparisonControls = new WeakMap();
   function history(filtered) {
     if (state.stage===4 && current()?.id===state.taskId && finished(current())) report(current());
     if (state.stage!==3) return;
@@ -123,12 +124,23 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     filtered.forEach((t,i) => {
       const item=index?.get(t.id);
       const head=rows[i].querySelector('.th-task-head');
+      // A poll can refresh another row or change the current comparison scope.
+      // Reuse this selector unless its eligibility or selection actually changed.
+      const reason=scope && item && mismatch(item,scope);
+      const eligible=isInterface ? !!item : canSelect(t);
+      const key=JSON.stringify([eligible,item?.disabled,reason,item?.model,item?.provider,item?.channel]);
+      if (comparisonControls.get(head)===key) {
+        const box=head.querySelector('[data-compare-task]');
+        if (box && box.checked!==saved.has(t.id)) box.checked=saved.has(t.id);
+        return;
+      }
+      comparisonControls.set(head,key);
+      head.querySelectorAll('.cmp-history-check,.cmp-muted').forEach(node=>node.remove());
       if (item?.disabled) {
         head.append(el('small',item.disabled,'cmp-muted'));
         return;
       }
-      if (isInterface ? !item : !canSelect(t)) return;
-      const reason=scope && mismatch(item,scope);
+      if (!eligible) return;
       const box = checkbox('选择批次 ' + (item ? item.model+' '+item.provider+' '+channel(item) : t.spec.model) + ' ' + displayDate(t.created) + ' #' + t.id.slice(0,8),
         saved.has(t.id), checked => {
           if (checked) saved.add(t.id); else saved.delete(t.id);
@@ -174,7 +186,9 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     if (session !== s) return;
     if (s.origin) {
       state.taskTab = s.originTab;
-      viewTask(s.origin).then(() => window.scrollTo(0,s.scroll)).catch(showError);
+      viewTask(s.origin).then(opened => {
+        if (opened) window.scrollTo(0,s.scroll);
+      }).catch(showError);
     } else {
       state.stage = 3;
       state.historyTab = s.mode;
@@ -687,5 +701,5 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     if(reference) rows.push(reference);
     embedded(root,'perf',{rows,reference,assessment:true,nameCell},settings);
   }
-  return {history,report,stageChanged,single,performance};
+  return {history,report,stageChanged,single,performance,origin:()=>session?.origin};
 };

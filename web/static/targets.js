@@ -148,7 +148,8 @@ window.TVVTargets = function ({q, state, api, targetB}) {
       close();
       message('正在获取模型列表…');
       try {
-        const reply = await api('/objects/' + encodeURIComponent(current.id) + '/models', 'POST', {channel:normalized()});
+        const reply = await api('/objects/' + encodeURIComponent(current.id) + '/models', 'POST',
+          {channel:normalized(), object_updated:current.updated});
         if (seq !== generation) return;
         fetched = reply.models;
         discover.textContent = '刷新模型列表';

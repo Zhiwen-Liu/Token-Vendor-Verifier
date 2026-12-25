@@ -203,7 +203,7 @@
             <datalist id="standards-a"></datalist>
             <small class="th-default">用于基线匹配与跨批次对比。任务创建后记住当前对象和渠道的映射。<button type="button" class="th-link-button" id="use-request-a" hidden>使用请求模型名</button></small>
           </div>
-          <label class="th-field th-wide" id="th-protocol-field">接口协议<div class="th-dropdown" id="th-protocol-wrap"><button type="button" class="th-dropdown-btn" id="th-protocol-btn" data-placeholder>沿用框架默认</button><div class="th-dropdown-menu" id="th-protocol-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="" aria-selected="true">沿用框架默认</button><button type="button" class="th-dropdown-item" data-dropdown-value="openai">OpenAI 兼容</button><button type="button" class="th-dropdown-item" data-dropdown-value="anthropic">Anthropic 原生</button></div></div><input type="hidden" id="th-protocol" data-native="PROTOCOL" value=""></label>
+          <label class="th-field th-wide" id="th-protocol-field">接口协议<div class="th-dropdown" id="th-protocol-wrap"><button type="button" class="th-dropdown-btn" id="th-protocol-btn" data-placeholder>沿用框架默认</button><div class="th-dropdown-menu" id="th-protocol-menu" hidden><button type="button" class="th-dropdown-item" data-dropdown-value="" aria-selected="true">沿用框架默认</button><button type="button" class="th-dropdown-item" data-dropdown-value="openai">OpenAI 兼容</button><button type="button" class="th-dropdown-item" data-dropdown-value="anthropic" disabled>Anthropic 原生（仅接口一致性）</button></div></div><input type="hidden" id="th-protocol" data-native="PROTOCOL" value=""></label>
         </div>
         <div id="interface-sync-b-box" class="th-sync-box" hidden>
           <label class="th-check"><input type="checkbox" id="interface-sync-b-enabled"><span>测试完成后将平台 B 的有效结果写入接口存档</span></label>
@@ -299,7 +299,7 @@
         <div id="interface-smart-bar" class="th-interface-cat-bar th-space" aria-label="智能与成本分层快选"></div>
         <div id="interface-option-a-box" class="th-arc-alert" role="alert" hidden></div>
         <div class="th-interface-groups" id="interface-protocols"></div>
-        <p class="th-note">A、B 两侧并发执行同一用例，用例之间顺序执行、不自动重试。基础 VLM 识图使用极轻量的内置 256×256 纯色 PNG，无需下载数据集。</p>
+        <p class="th-note" id="interface-execution-note"></p>
         <p class="th-notice" id="interface-plan" role="status">请选择测试用例。</p>
         <div class="th-save-row"><button type="button" class="th-link-button" id="interface-check">检查运行环境</button><span class="th-small" id="interface-ready" role="status">复用网页运行环境；内置厂商套件无需下载数据集或 Tokenizer。</span></div>
       </section>

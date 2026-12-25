@@ -74,7 +74,7 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
     el('compare').disabled = !factory.length;
     table.render({rows,official:false,compareId});
     el('hint').textContent = compareId ? '差值相对所选原厂实测。TPS 升高、TTFT 降低表示改善。' : '点击测试对象可查看来源、批次及缺项。';
-    el('ref').textContent = rows.filter(r=>r.ready).length + ' / ' + rows.length + ' 条可用于准入';
+    el('ref').textContent = '数据已就绪 ' + rows.filter(r=>r.ready).length + ' / ' + rows.length + ' 条';
   }
 
   function render(target) {

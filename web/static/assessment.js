@@ -354,7 +354,9 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   function stageChanged() {
     if (currentStage === state.stage && state.stage !== 4) return;
     if (state.stage === 4) {
-      if (inspect !== state.taskId) switchView(false);
+      // A comparison opened from an inspected report can itself open a report.
+      // Keep the original assessment and its controls mounted throughout.
+      if (inspect !== state.taskId && !(inspect && comparison.origin()===inspect)) switchView(false);
       q('#qa-return').textContent = inspect ? '返回质量评估' : '返回历史任务';
     } else if (state.stage === 3 && !host.hidden) {
       if (!inspect || !report) switchView(true);
@@ -371,7 +373,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       inspectButton = null;
       refreshOnReturn = false;
       inspect = null;
-    } else if (state.stage !== 3) inspect = null;
+    } else if (state.stage !== 3 && state.stage !== 7) inspect = null;
     currentStage = state.stage;
   }
   function trackRetest(id,trigger) {

@@ -90,7 +90,7 @@ def _stage_data(task_dir, entry, measured):
             except ValueError:
                 continue
     # A failed run can still have a percentile file full of placeholder zeros.
-    data = compare_perf._stage(folder, doc if success else {}, verified, include_p5=True)
+    data = compare_perf._stage(folder, doc if success else {}, verified)
     if total and success is not None:
         data['success'] = success * 100 / total
     return dict(row, metrics=_metrics(data))

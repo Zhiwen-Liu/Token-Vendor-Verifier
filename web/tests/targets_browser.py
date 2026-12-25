@@ -11,7 +11,7 @@ def test_model_picker_across_objects_channels_and_modes(console):
     official = client.post('/api/objects', json={
         'name': '直连', 'url': 'https://official.invalid/v1', 'is_official': True,
     }).json()['id']
-    client.patch('/api/objects/' + vendor, json={
+    updated = client.patch('/api/objects/' + vendor, json={
         'name': '测试网关', 'url': 'https://gateway.invalid/v1', 'api_key': 'fixture',
     })
     first = client.post('/api/tasks', json={
@@ -58,7 +58,7 @@ def test_model_picker_across_objects_channels_and_modes(console):
         page.click('#request-a .tvv-discover')
         expect(page.locator('#choices-a')).to_be_visible()
         expect(page.locator('#th-model')).to_have_value('alias')
-        assert fetched == [(f'/api/objects/{vendor}/models', {'channel': '12'})]
+        assert fetched == [(f'/api/objects/{vendor}/models', {'channel': '12', 'object_updated': updated.json()['updated']})]
         page.fill('#choices-a input', 'other')
         page.click('#choices-a .tvv-choice-rows button')
         expect(page.locator('#th-standard-model')).to_have_value('')

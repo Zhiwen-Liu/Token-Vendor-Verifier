@@ -1,6 +1,6 @@
 /* Interface consistency testing: 4 execution modes (compare archive / offline compare / record archive / live direct) + Archive Manager. */
 window.TVVInterface = function({
-  root, api, esc, legacyProtocol, objects, objectsReady, replayTargetB, replay,
+  root, api, esc, legacyProtocol, objects, objectsReady, replayTargetB, replay, isActive,
   changed, showError, withButton, renderDropdown, setDropdown, getRetest,
   feedback, displayDate, tasks: getTasks, currentTask: getCurrentTask, exportTask, navigateToStage, onTaskCreated, selectLiveTarget, onTargetBChanged,
 }) {
@@ -36,11 +36,15 @@ window.TVVInterface = function({
   const expandedProtocols = new Map();
   let archiveRequest = 0, planOrigin = null;
 
-  let meta = null, archives = [], archivesLoaded = false;
+  let meta = null, archives = [], archivesLoaded = false, historyLoaded = false;
   let op = 'direct', ids = [], lastCatalogKey = '', targetId = '', targetKey = '';
-  let archiveAVal = '', archiveBVal = '', recordArchiveVal = '__new__', syncArchiveVal = '__new__';
+  let archiveAVal = '', recordArchiveVal = '__new__', syncArchiveVal = '__new__';
+  // Keep both offline selections separate from the live comparison reference.
+  // null means the user has never opened the offline picker. Blank is deliberate.
+  let offlineAVal = null, offlineBVal = '';
+  const missingSources = new Set();
   let dropdownSig = '', previewKey = '', timer = null, generation = 0;
-  let lastPlan = null, replayReference = null;
+  let replayReference = null;
   let taskSaveOpenFor = '';
 
   function defaultProfile() { return meta?.default_profile || Object.keys(meta?.profiles || {})[0] || 'zhipu'; }
@@ -90,14 +94,14 @@ window.TVVInterface = function({
     }
     if (op === 'record' && recordArchiveVal && recordArchiveVal !== '__new__') return findArchive(recordArchiveVal);
     if (op === 'offline_compare') {
-      const sa = parseOfflineSource(archiveAVal);
+      const sa = parseOfflineSource(offlineAVal);
       return sa?.type === 'archive' ? findArchive(sa.id) : null;
     }
     return null;
   }
   function activeOfflineArchiveB() {
     if (op !== 'offline_compare') return null;
-    const sb = parseOfflineSource(archiveBVal);
+    const sb = parseOfflineSource(offlineBVal);
     return sb?.type === 'archive' ? findArchive(sb.id) : null;
   }
 
@@ -181,8 +185,9 @@ window.TVVInterface = function({
       case_ids: ids,
       target_b: op === 'direct' ? targetB() : null,
       options: buildOptions(),
-      offline_a: archiveAVal,
-      offline_b: archiveBVal,
+      latest_reference: !!replay() && op === 'compare' && q('#interface-latest').checked,
+      offline_a: offlineAVal,
+      offline_b: offlineBVal,
       record_archive: recordArchiveVal,
       sync_b_enabled: !!q('#interface-sync-b-enabled')?.checked,
       sync_b_target: syncArchiveVal,
@@ -247,39 +252,52 @@ window.TVVInterface = function({
       + '</div></div>';
   }
 
-  let lastOfflineA = '', lastOfflineB = '';
+  function suggestOfflinePair(arc) {
+    const model = arc && manager.key(arc);
+    const other = model && archives.find(a => a.profile === arc.profile && a.id !== arc.id && manager.key(a) === model);
+    offlineAVal = arc ? 'archive:' + arc.id : '';
+    offlineBVal = other ? 'archive:' + other.id : '';
+    missingSources.clear();
+  }
 
-  function syncArchiveDropdowns() {
+  function offlinePlan() {
+    if (!archivesLoaded || !historyLoaded) return '正在核对存档和历史任务，请稍候。';
+    if (missingSources.size) return '原先选择的来源 ' + [...missingSources].join('、') + ' 已不可用，请重新选择。';
+    if (!offlineAVal || !offlineBVal) return '请分别选择基准来源 A 与对比来源 B。';
+    if (offlineAVal === offlineBVal) return '提示：A 与 B 选择了相同来源，建议选择两个不同存档或不同时间快照。';
+    return '已就绪：点击下方按钮立即执行 0 Token 离线对比。';
+  }
+
+  function syncArchiveDropdowns(historyOnly = false) {
     const pArcs = profileArchives();
     const taskOpts = op === 'offline_compare' ? offlineTaskOptions() : [];
     const sig = JSON.stringify([
       op, activeProfile(),
       pArcs.map(a => [a.id, a.name, a.source_kind, a.standard_model, a.mixed, a.valid_count, a.stale_count, a.expired_count, a.updated]),
-      taskOpts.map(t => t.value),
+      taskOpts, historyLoaded, archivesLoaded,
     ]);
+    if (historyOnly && sig === dropdownSig) return;
 
     // Validate selections exist in current profile
     if (op === 'compare') {
-      if (archiveAVal && archiveAVal.startsWith('archive:')) archiveAVal = archiveAVal.slice(8);
-      if (archiveAVal && archiveAVal.startsWith('task:')) archiveAVal = '';
       if (!replay() && archivesLoaded && archiveAVal && !pArcs.some(a => a.id === archiveAVal)) archiveAVal = '';
       if (!archiveAVal && pArcs.length) archiveAVal = pArcs[0].id;
-    } else if (op === 'offline_compare') {
-      if (archiveAVal && !archiveAVal.includes(':')) archiveAVal = 'archive:' + archiveAVal;
+    } else if (op === 'offline_compare' && archivesLoaded && historyLoaded) {
+      if (offlineAVal === null) suggestOfflinePair(pArcs.find(a => a.id === archiveAVal) || pArcs[0]);
       const validSet = new Set([...pArcs.map(a => 'archive:' + a.id), ...taskOpts.map(t => t.value)]);
-      if (!replay() && archivesLoaded && archiveAVal && !validSet.has(archiveAVal)) archiveAVal = '';
-      if (!replay() && archivesLoaded && archiveBVal && !validSet.has(archiveBVal)) archiveBVal = '';
-      // Keep the side the user just picked, then fill the other from a different archive.
-      if (archiveAVal.startsWith('archive:') && archiveAVal === archiveBVal) {
-        if (archiveAVal === lastOfflineA && archiveBVal !== lastOfflineB) archiveAVal = '';
-        else archiveBVal = '';
+      if (offlineAVal && !validSet.has(offlineAVal)) {
+        offlineAVal = '';
+        missingSources.add('A');
       }
-      const other = val => [...validSet].find(v => v.startsWith('archive:') && v !== val) || '';
-      if (!archiveAVal) archiveAVal = other(archiveBVal);
-      if (!archiveBVal) archiveBVal = other(archiveAVal);
-      lastOfflineA = archiveAVal;
-      lastOfflineB = archiveBVal;
+      if (offlineBVal && !validSet.has(offlineBVal)) {
+        offlineBVal = '';
+        missingSources.add('B');
+      }
     }
+    const pickerA = op === 'offline_compare' ? offlineAVal || '' : archiveAVal;
+    const loading = op === 'offline_compare' && (!archivesLoaded || !historyLoaded);
+    q('#interface-archive-a').disabled = loading;
+    q('#interface-archive-b').disabled = loading;
     if (archivesLoaded && recordArchiveVal !== '__new__' && !pArcs.some(a => a.id === recordArchiveVal)) recordArchiveVal = '__new__';
     if (archivesLoaded && syncArchiveVal !== '__new__' && !pArcs.some(a => a.id === syncArchiveVal)) syncArchiveVal = '__new__';
 
@@ -297,14 +315,14 @@ window.TVVInterface = function({
           ];
       if (op === 'compare' && replay() && archiveAVal && !arcItemsA.some(i => i.value === archiveAVal))
         arcItemsA.push({value: archiveAVal, label: '原任务参考快照（原存档不可用）'});
-      renderDropdown('interface-archive-a', arcItemsA, archiveAVal);
+      renderDropdown('interface-archive-a', arcItemsA, pickerA);
 
       const arcItemsB = [
         {value: '', label: (pArcs.length || taskOpts.length) ? '请选择对比来源 B' : '暂无可用存档或历史任务'},
         ...pArcs.map(a => ({value: 'archive:' + a.id, label: configArchiveLabel(a), sub: configArchiveDetail(a)})),
         ...taskOpts,
       ];
-      renderDropdown('interface-archive-b', arcItemsB, archiveBVal);
+      renderDropdown('interface-archive-b', arcItemsB, offlineBVal);
 
       const recItems = [
         {value: '__new__', label: '+ 新建接口存档', sub: '采集后自动创建独立接口存档'},
@@ -319,18 +337,19 @@ window.TVVInterface = function({
       renderDropdown('interface-sync-b-target', syncItems, syncArchiveVal);
     }
 
-    setDropdown('interface-archive-a', archiveAVal);
-    setDropdown('interface-archive-b', archiveBVal);
+    setDropdown('interface-archive-a', pickerA);
+    setDropdown('interface-archive-b', offlineBVal);
     setDropdown('interface-record-archive', recordArchiveVal);
     setDropdown('interface-sync-b-target', syncArchiveVal);
 
     // Update archive summaries
-    const arcA = op === 'compare' ? activeReferenceArchive() : (parseOfflineSource(archiveAVal)?.type === 'archive' ? findArchive(parseOfflineSource(archiveAVal).id) : null);
+    const arcA = activeReferenceArchive();
     q('#interface-archive-a-summary').innerHTML = archiveSummaryMarkup(arcA);
-    q('#interface-archive-a-note').hidden = !!arcA;
+    q('#interface-archive-a-note').hidden = !!arcA || (op === 'offline_compare' && !!offlineAVal);
     const arcB = activeOfflineArchiveB();
     q('#interface-archive-b-summary').innerHTML = archiveSummaryMarkup(arcB);
-    q('#interface-archive-b-note').hidden = !!arcB;
+    q('#interface-archive-b-note').hidden = !!offlineBVal;
+    if (op === 'offline_compare') q('#interface-plan').textContent = offlinePlan();
 
     // Record target form toggle
     const isNewRec = recordArchiveVal === '__new__';
@@ -383,6 +402,10 @@ window.TVVInterface = function({
       direct: '同一组用例同时并发请求两个平台，以 A 的实际行为为基准，判断 B 是否与 A 一致；跑完后也可一键将任一侧存入接口存档。',
     };
     q('#interface-pair-note').textContent = noteMap[op] || noteMap.direct;
+    q('#interface-execution-note').textContent = op === 'offline_compare'
+      ? '仅读取所选来源已留存的证据，不发起模型请求。'
+      : (op === 'direct' ? 'A、B 两侧并发执行同一用例。' : op === 'compare' ? '仅请求待测平台 B。' : '仅请求采集目标平台。')
+        + '用例按顺序执行，不自动重试。基础 VLM 识图使用内置 256×256 纯色 PNG，无需下载数据集。';
     q('#interface-archive-a-card').hidden = !(op === 'compare' || op === 'offline_compare');
     q('#interface-archive-b-card').hidden = op !== 'offline_compare';
     q('#interface-target-a-card').hidden = op === 'offline_compare';
@@ -651,7 +674,14 @@ window.TVVInterface = function({
     return JSON.stringify([activeProfile(), op, arcA?.id, arcA?.updated, arcB?.id, arcB?.updated, q('#interface-record-skip')?.checked]);
   }
 
+  function cancelPreview() {
+    clearTimeout(timer);
+    generation++;
+    previewKey = '';
+  }
+
   function update() {
+    if (!isActive()) return;
     syncTargets();
     if (!meta) return;
     applyModeLayout();
@@ -677,11 +707,9 @@ window.TVVInterface = function({
     const chosen = selectedCatalog().filter(c => ids.includes(c.id));
 
     if (op === 'offline_compare') {
+      cancelPreview();
       q('#th-selection-summary').textContent = chosen.length ? ('离线互比 · 已选 ' + chosen.length + ' 个用例（0 请求）') : '离线互比 · 未指定用例时自动取双方共同覆盖项';
       q('#th-selection-detail').textContent = '纯本地依据存档证据重算一致性，不向任何模型发送请求，立即生成可导出的完整 HTML 报告。';
-      q('#interface-plan').textContent = (!archiveAVal || !archiveBVal)
-        ? '请分别选择基准来源 A 与对比来源 B。'
-        : (archiveAVal === archiveBVal ? '提示：A 与 B 选择了相同来源，建议选择两个不同存档或不同时间快照。' : '已就绪：点击下方按钮立即执行 0 Token 离线对比。');
       return;
     }
 
@@ -706,7 +734,9 @@ window.TVVInterface = function({
     const body = {mode: 'consistency', model: q('#th-model').value.trim() || 'preview', replay_id: replay(), ...bodyForApi()};
     const key = JSON.stringify(body);
     if (previewKey === key) return;
-    previewKey = key; clearTimeout(timer); const current = ++generation;
+    cancelPreview();
+    previewKey = key;
+    const current = generation;
     if (!ids.length) { q('#interface-plan').textContent = '请选择测试用例。'; return; }
     if (op === 'direct' && (!body.target_b?.object_id || !body.target_b?.model)) { q('#interface-plan').textContent = '请选择平台 B 的测试对象并填写模型名称。'; return; }
     if (op === 'compare' && !archiveAVal) { q('#interface-plan').textContent = '请先在左侧选择一份基准接口存档。'; return; }
@@ -720,8 +750,7 @@ window.TVVInterface = function({
     timer = setTimeout(async () => {
       try {
         const r = await api('/interface/plan', 'POST', body);
-        if (current !== generation) return;
-        lastPlan = r;
+        if (current !== generation || !isActive()) return;
         if (r.reference_error) {
           q('#interface-plan').textContent = '⚠️ ' + r.reference_error;
         } else if (op === 'record' && r.record_plan) {
@@ -737,7 +766,7 @@ window.TVVInterface = function({
         } else {
           q('#interface-plan').textContent = r.cases.length + ' 个用例，两侧合计最多 ' + r.requests_max + ' 次测试请求（预估输入 ~' + fmtTokens(r.est_input_tokens) + ' tokens）。本次并发请求 A、B。';
         }
-      } catch (e) { if (current === generation) q('#interface-plan').textContent = e.message; }
+      } catch (e) { if (current === generation && isActive()) q('#interface-plan').textContent = e.message; }
     }, 250);
   }
 
@@ -757,16 +786,22 @@ window.TVVInterface = function({
     if (['compare', 'offline_compare', 'record', 'direct'].includes(savedOp)) op = savedOp;
     q('#interface-profile').value = resolveProfile(saved.options?.profile);
     if (saved.options?.timeout !== undefined) q('#interface-timeout').value = saved.options.timeout;
-    if (saved.options?.['provider-name'] !== undefined) q('#th-provider-name').value = saved.options['provider-name'];
-    q('#th-channel').value = saved.options?.channel || '';
+    if (isActive()) {
+      if (saved.options?.['provider-name'] !== undefined) q('#th-provider-name').value = saved.options['provider-name'];
+      q('#th-channel').value = saved.options?.channel || '';
+    }
     targetId = saved.target_b?.object_id || '';
     q('#interface-model-b').value = saved.target_b?.model || '';
     q('#interface-standard-b').value = saved.target_b?.standard_model || (savedOp === 'direct' && saved.options?.['sync-archive-standard-model']) || '';
     q('#interface-provider-b').value = saved.target_b?.provider_name || '';
     q('#interface-channel-b').value = saved.target_b?.channel || '';
     if (saved.options?.reference) archiveAVal = saved.options.reference.replace(/^archive:/,'');
-    else if (saved.offline_a) archiveAVal = saved.offline_a;
-    if (saved.offline_b) archiveBVal = saved.offline_b;
+    if (saved.offline_a !== undefined) {
+      // Older drafts could store the live reference as an unprefixed archive ID.
+      offlineAVal = saved.offline_a && !saved.offline_a.includes(':') ? 'archive:' + saved.offline_a : saved.offline_a;
+      offlineBVal = saved.offline_b || '';
+      missingSources.clear();
+    }
     recordArchiveVal = saved.options?.['archive-id'] || saved.record_archive || '__new__';
     q('#interface-record-name').value = '';
     q('#interface-record-skip').checked = true;
@@ -774,7 +809,7 @@ window.TVVInterface = function({
     q('#interface-record-tag').value = saved.options?.['archive-source-kind'] || '';
     q('#interface-record-notes').value = saved.options?.['archive-notes'] || '';
     if (saved.options?.['skip-existing'] !== undefined) q('#interface-record-skip').checked = saved.options['skip-existing'] !== '0';
-    q('#interface-latest').checked = false;
+    q('#interface-latest').checked = saved.latest_reference === true;
     q('#interface-sync-mode').value = saved.options?.['sync-mode'] || 'only_missing';
     q('#interface-sync-b-enabled').checked = false;
     if (saved.sync_b_enabled !== undefined) q('#interface-sync-b-enabled').checked = !!saved.sync_b_enabled;
@@ -864,14 +899,11 @@ window.TVVInterface = function({
 
   function jumpToOfflineCompare(archiveId) {
     const arc = findArchive(archiveId);
+    if (!arc) return;
     selectLiveTarget({});
     op = 'offline_compare';
-    if (arc) {
-      q('#interface-profile').value = resolveProfile(arc.profile);
-      archiveAVal = 'archive:' + arc.id;
-      const other = archives.find(a => a.profile === arc.profile && a.id !== arc.id && manager.key(a) === manager.key(arc));
-      archiveBVal = other ? ('archive:' + other.id) : '';
-    }
+    q('#interface-profile').value = resolveProfile(arc.profile);
+    suggestOfflinePair(arc);
     ids = [];
     lastCatalogKey = ''; dropdownSig = ''; previewKey = '';
     if (typeof navigateToStage === 'function') navigateToStage(2, 'consistency');
@@ -914,8 +946,12 @@ window.TVVInterface = function({
         targetId = e.target.value;
         onTargetBChanged();
       }
-      if (id === 'interface-archive-a') { archiveAVal = e.target.value; q('#interface-latest').checked = false; lastCatalogKey = ''; }
-      if (id === 'interface-archive-b') { archiveBVal = e.target.value; lastCatalogKey = ''; }
+      if (id === 'interface-archive-a') {
+        if (op === 'offline_compare') { offlineAVal = e.target.value; missingSources.delete('A'); }
+        else { archiveAVal = e.target.value; q('#interface-latest').checked = false; }
+        lastCatalogKey = '';
+      }
+      if (id === 'interface-archive-b') { offlineBVal = e.target.value; missingSources.delete('B'); lastCatalogKey = ''; }
       if (id === 'interface-record-archive') { planOrigin = null; recordArchiveVal = e.target.value; lastCatalogKey = ''; }
       if (id === 'interface-record-skip') { lastCatalogKey = ''; }
       if (id === 'interface-sync-b-target') syncArchiveVal = e.target.value;
@@ -1574,9 +1610,9 @@ window.TVVInterface = function({
   }
 
   async function startOfflineCompare() {
-    const sa = parseOfflineSource(archiveAVal);
-    const sb = parseOfflineSource(archiveBVal);
-    if (!sa || !sb) throw new Error('请分别选择基准来源 A 与对比来源 B');
+    const sa = parseOfflineSource(offlineAVal);
+    const sb = parseOfflineSource(offlineBVal);
+    if (!archivesLoaded || !historyLoaded || !sa || !sb) throw new Error(offlinePlan());
     const body = {source_a: sa, source_b: sb, ...(ids.length ? {case_ids: ids} : {})};
     return await api('/interface/offline-compare', 'POST', body);
   }
@@ -1621,8 +1657,10 @@ window.TVVInterface = function({
     supportsArchive,
     openTaskSave,
     update,
+    cancelPreview,
     protocols,
     targetB,
+    clearTargetB() { targetId = ''; syncTargets(); },
     results,
     operation() { return op; },
     startButtonLabel,
@@ -1631,7 +1669,7 @@ window.TVVInterface = function({
     startOfflineCompare,
     snapshot() { return {...snapshot(), timeout_default: meta?.defaults.timeout}; },
     body() { return bodyForApi(); },
-    replay(task) {
+    replay(task, saved = null) {
       const ref = task.spec.options?.reference;
       const identity = task.reference_identity || task.interface_results?.reference || {};
       replayReference = ref ? {
@@ -1641,14 +1679,20 @@ window.TVVInterface = function({
         last_captured_at:identity.captured_at || task.created,
         case_statuses:Object.fromEntries(task.spec.case_ids.map(id => [id,{status:'valid'}]))
       } : null;
-      if (task.spec?.options?.operation === 'offline_compare') {
+      if (saved) {
+        restore(saved);
+      } else if (task.spec?.options?.operation === 'offline_compare') {
         restore({...task.spec, offline_a:'task:' + task.id + ':a', offline_b:'task:' + task.id + ':b'});
       } else {
         restore(task.spec);
       }
     },
     history() {
-      if (op === 'offline_compare') { dropdownSig = ''; if (meta) syncArchiveDropdowns(); }
+      const firstLoad = !historyLoaded;
+      historyLoaded = true;
+      if (op !== 'offline_compare' || !isActive() || !meta) return;
+      if (firstLoad) update();
+      else syncArchiveDropdowns(true);
     },
   };
 };

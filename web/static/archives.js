@@ -206,6 +206,49 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
     if (previous) previous.closest('.arc-scroll').scrollTop = previous.closest('.arc-line').offsetTop;
   }
 
+  function evidenceBody(label, text) {
+    if (!text) return `<small>${label} · 未留存</small>`;
+    const long = text.length > 12000;
+    return `<div class="arc-evidence${long ? ' is-preview' : ''}">
+      <div class="arc-tools"><small>${label}${long ? ' · ' + text.length.toLocaleString() + ' 字符' : ''}</small>
+        ${long ? '<button type="button" class="th-task-action" data-arc-expand aria-expanded="false">展开完整内容</button>' : ''}
+        <button type="button" class="th-task-action" data-arc-copy>复制完整${label}</button>
+      </div>
+      <pre class="th-evidence-pre"><span>${esc(text).replace(/\r/g, '&#13;')}</span></pre>
+    </div>`;
+  }
+
+  function expandEvidence(button, expanded) {
+    const block = button.closest('.arc-evidence');
+    block.classList.toggle('is-preview', !expanded);
+    button.setAttribute('aria-expanded', String(expanded));
+    button.textContent = expanded ? '收起内容' : '展开完整内容';
+    if (!expanded) block.querySelector('pre').scrollTop = 0;
+  }
+
+  async function copyEvidence(button) {
+    const block = button.closest('.arc-evidence');
+    const pre = block.querySelector('pre');
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+    } catch {
+      // The HTTP console may not expose the async clipboard API.
+      if (!pre.isConnected) return;
+      const selection = window.getSelection();
+      selection.selectAllChildren(pre);
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch {}
+      if (!copied) {
+        const toggle = block.querySelector('[data-arc-expand]');
+        if (toggle) expandEvidence(toggle, true);
+        feedback('已选中完整内容，请手动复制。', 'warning');
+        return;
+      }
+      selection.removeAllRanges();
+    }
+    feedback('已复制完整内容');
+  }
+
   function evidence(c) {
     const state = current.case_statuses[c.id];
     const taskId = c.source?.task_id;
@@ -216,8 +259,8 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
       ? ` <button type="button" class="th-task-action" data-view-task="${esc(taskId)}">查看来源任务 →</button>` : '';
     const steps = (c.evidence || []).map((ev, i) => `<details ${i ? '' : 'open'}>
       <summary>步骤 ${i + 1} · HTTP ${esc(ev.status ?? '无响应')}${ev.elapsed_ms != null ? ' · ' + esc(ev.elapsed_ms) + ' ms' : ''}</summary>
-      <small>请求体</small><pre class="th-evidence-pre">${esc(JSON.stringify(ev.request || {}, null, 2).slice(0, 12000))}</pre>
-      <small>响应</small><pre class="th-evidence-pre">${esc((ev.stream ? ev.raw || '' : JSON.stringify(ev.observed?.native || ev.raw || '', null, 2)).slice(0, 12000))}</pre>
+      ${evidenceBody('请求体', JSON.stringify(ev.request, null, 2))}
+      ${evidenceBody('响应', ev.raw || JSON.stringify(ev.observed?.native, null, 2))}
       </details>`).join('');
     return `<h3>${esc(c.name || c.id)} · 原始存档证据</h3>
       <p class="th-note">${esc(origin)}${report}</p>
@@ -346,7 +389,11 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
     const b = event.target.closest('button');
     if (!b || b.disabled) return;
     const d = b.dataset;
-    if (d.arcTab) {
+    if ('arcCopy' in d) {
+      copyEvidence(b);
+    } else if ('arcExpand' in d) {
+      expandEvidence(b, b.getAttribute('aria-expanded') !== 'true');
+    } else if (d.arcTab) {
       openTab(d.arcTab);
       q('nav [aria-pressed=true]').focus({preventScroll:true});
     } else if ('arcMore' in d) {

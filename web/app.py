@@ -286,6 +286,7 @@ class LoginInput(BaseModel):
 class ModelsInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     channel: str = Field(default='', max_length=256)
+    object_updated: str | None = None
 
 
 class ObjectInput(BaseModel):
@@ -308,6 +309,9 @@ class ComparisonTargetInput(BaseModel):
 
 class TaskInput(BaseModel):
     independent: bool = False
+    # Optional for older API clients. The UI pins the displayed live object versions.
+    object_updated: str | None = None
+    target_b_updated: str | None = None
     standard_model: str = Field(default='', max_length=300)
     provider_name: str = Field(default='', max_length=200)
     model_config = ConfigDict(extra='forbid')
@@ -329,6 +333,7 @@ class TaskInput(BaseModel):
 class ConnectionCheckInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     object_id: str = ''
+    object_updated: str | None = None
     replay_id: str | None = None
     model: str = Field(min_length=1, max_length=300)
     protocol: Literal['openai', 'anthropic', 'responses'] = 'openai'
@@ -971,7 +976,7 @@ def create_app(data_dir=None, run_jobs=True):
         return interface.readiness()
 
     def normalize_task(data):
-        raw = data.model_dump()
+        raw = data.model_dump(exclude={'object_updated', 'target_b_updated'})
         if data.provider_name.strip():
             raw['options']['provider-name'] = data.provider_name.strip()
         return engine.normalize_spec(raw)
@@ -1175,7 +1180,7 @@ def create_app(data_dir=None, run_jobs=True):
 
     @app.post('/api/objects/{object_id}/models')
     def discover_models(object_id: str, data: ModelsInput):
-        obj, secrets = resolve_object(object_id)
+        obj, secrets = resolve_object(object_id, expected=data.object_updated)
         with runner.manual_probe():
             return {'models': targets.discover(obj['url'], secrets.get('api_key', ''), data.channel)}
 
@@ -1221,7 +1226,7 @@ def create_app(data_dir=None, run_jobs=True):
             store.db.execute('DELETE FROM objects WHERE id=?', (object_id,))
         return {'deleted': True}
 
-    def resolve_object(object_id, source=None, side='a'):
+    def resolve_object(object_id, source=None, side='a', expected=None):
         if source:
             original = store.task(source, private=True)
             if side == 'a':
@@ -1229,6 +1234,8 @@ def create_app(data_dir=None, run_jobs=True):
             if original.get('target_b'):
                 return original['target_b'], {'api_key': original['secrets'].get('api_key_b', '')}
         rows = store.rows('SELECT * FROM objects WHERE id=?', (object_id,))
+        if expected is not None and (not rows or rows[0]['updated'] != expected):
+            raise HTTPException(409, '测试对象已修改或删除，请重新选择并核对地址、原厂标记后再试')
         if not rows:
             raise ValueError('请选择已保存的测试对象')
         row = rows[0]
@@ -1242,7 +1249,7 @@ def create_app(data_dir=None, run_jobs=True):
         model = data.model.strip()
         if not model or any(ord(c) < 32 for c in model):
             raise ValueError('请填写有效模型名称')
-        obj, secrets = resolve_object(data.object_id, data.replay_id, data.side)
+        obj, secrets = resolve_object(data.object_id, data.replay_id, data.side, data.object_updated)
         raw_key = secrets.get('api_key', '')
         effective_key = engine.apply_channel(raw_key, data.channel)
         with runner.manual_probe():
@@ -1436,11 +1443,11 @@ def create_app(data_dir=None, run_jobs=True):
         if source and store.task(source).get('retest_of'):
             raise ValueError('复测仅保留所选范围，请从原始任务重放或复测')
         spec = normalize_task(data)
-        obj, secrets = resolve_object(spec['object_id'], source)
+        obj, secrets = resolve_object(spec['object_id'], source, expected=data.object_updated)
         targets.bind(store, spec, data, store.task(source)['spec'] if source else None)
         target_b = None
         if spec['mode'] == 'consistency' and spec['options']['operation'] == 'direct':
-            target_b, second_secrets = resolve_object(spec['target_b']['object_id'], source, 'b')
+            target_b, second_secrets = resolve_object(spec['target_b']['object_id'], source, 'b', data.target_b_updated)
             secrets['api_key_b'] = second_secrets.get('api_key', '')
         if data.judge_api_key is not None:
             secrets['judge_api_key'] = data.judge_api_key

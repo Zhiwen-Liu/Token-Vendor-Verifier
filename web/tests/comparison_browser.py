@@ -56,7 +56,7 @@ def seed(console):
             'Output Throughput (tok/s)':82-idx,'Total Throughput (tok/s)':356}))
         (folder / 'benchmark_stream_stats.json').write_text(json.dumps(dict(
             total=4, success=4, ttft_p95=4, ttft_p99=5, rate_mean=105.75 if not idx else None,
-            rate_p95=112, rate_p99=122, itl_p99=.021)))
+            rate_p5=43+idx*2, rate_p95=112, rate_p99=122, itl_p99=.021)))
         (folder / 'benchmark_percentile.json').write_text(json.dumps([
             {'Percentiles':'95%', 'TPOT (ms)':12}, {'Percentiles':'99%', 'TPOT (ms)':14}]))
         if not idx:
@@ -280,7 +280,7 @@ def test_comparison_workspace(console):
                 if name == 'perf':
                     bounds = host.locator('.cmp-segments button').evaluate_all(
                         'els => els.map(b => [b.offsetTop, b.scrollWidth, b.clientWidth])')
-                    assert len(bounds) == 5 and all(
+                    assert len(bounds) == 6 and all(
                         y == bounds[0][0] and w <= available for y,w,available in bounds), (width,bounds)
                 if dest := os.environ.get('TVV_CMP_SCREENSHOTS'):
                     host.screenshot(path=Path(dest) / f'{name}-{width}.png')
@@ -366,6 +366,7 @@ def test_comparison_workspace(console):
             loc(f'[data-compare-task="{tid}"]').check()
         page.click('#cmp-selected')
         expect(host.get_by_label('差值对照',exact=True)).to_have_value(extra[1])
+        expect(host.get_by_role('button', name='P5', exact=True)).to_have_count(0)
         expect(table).to_contain_text('+24.00%')
         expect(table).to_contain_text('并发 8')
         expect(table).to_contain_text('并发 1')
@@ -390,6 +391,9 @@ def test_comparison_workspace(console):
             host.locator('option',has_text='供应商 A').first.get_attribute('value'))
         expect(table.locator('.cmp-reference')).to_contain_text('供应商 A')
         expect(b.last).to_contain_text('−1.22%')
+        levels.get_by_role('button', name='P5', exact=True).click()
+        expect(b.nth(2)).to_contain_text('+4.65%')
+        levels.get_by_role('button',name='平均值').click()
         expect(host.locator('[aria-label="请求统计"]')).to_contain_text('成功请求')
         host.get_by_label('差值对照',exact=True).select_option('')
         expect(a).to_have_text(['2350.00','10.50','105.75','82.00'])

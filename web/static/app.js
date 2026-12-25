@@ -72,6 +72,7 @@
   });
   const interfaceUI=window.TVVInterface({
     root,api,esc,
+    isActive:()=>state.mode==='consistency',
     legacyProtocol:()=>q('#th-protocol').value||'openai',
     objects:()=>state.connections,
     objectsReady:()=>state.connectionsLoaded,
@@ -83,7 +84,7 @@
     feedback:(m,k)=>feedback(m,k),
     displayDate:v=>displayDate(v),
     tasks:()=>tasks,
-    currentTask:()=>currentTask?.id===state.taskId?currentTask:null,
+    currentTask:displayedTask,
     exportTask:(id,format)=>assessment.exportTask(id,format),
     getRetest:()=>retest,
     navigateToStage:(stageNum,modeOverride,blTab)=>{
@@ -184,18 +185,24 @@
     q('#web-evalscope-restore').hidden=!overridden;
   }
   const tokenizerKey=()=> (q('#th-standard-model').value.trim()||q('#th-model').value.trim()).toLowerCase();
+  const parseBuckets=value=>value.trim().toLowerCase().split(/[\s,，、;/|]+/).filter(Boolean).map(b=>b.replace(/档$/,''));
+  // Match measurements.freeze() and run.sh's per-bucket token budget.
+  function warmupPreview(bucket){
+    const requested=Number(q('#th-warmup').value||8);
+    const tokens=parseInt(bucket,10)*(bucket.endsWith('m')?1024*1024:1024);
+    const effective=Math.min(requested,Math.max(4,Math.floor(2000000/tokens)));
+    return String(effective)+(effective<requested?'（按输入长度调整）':q('#th-warmup').value?'':'（代码默认）');
+  }
   let lastModel=null;
   function syncTokenizer(){
     const key=tokenizerKey(),field=q('#th-tokenizer');
     if(lastModel!==key){
-      if(!state.replay){
-        try {field.value=key?localStorage.getItem('tvv-tokenizer:'+key)||'':'';} catch {field.value='';}
-      }
+      try {field.value=key?localStorage.getItem('tvv-tokenizer:'+key)||'':'';} catch {field.value='';}
       lastModel=key;
     }
     const detected=tokenizerRules.find(([pattern])=>pattern.test(key));
-    const buckets=q('#th-perf-command').value==='bench-all'?q('#th-buckets').value.trim():q('#th-bucket').value;
-    const longOnly=buckets&&buckets.split(/[\s,，、;/|]+/).every(b=>['512k','1m'].includes(b.toLowerCase()));
+    const inputs=parseBuckets(q('#th-perf-command').value==='bench-all'?q('#th-buckets').value:q('#th-bucket').value);
+    const longOnly=inputs.length>0&&inputs.every(b=>['512k','1m'].includes(b));
     const name=longOnly?'zai-org/GLM-4.6':detected?.[2];
     field.required=Boolean(key&&!name);
     if(field.required&&!field.value.trim())field.closest('details').open=true;
@@ -251,7 +258,7 @@
     q('#th-dependencies').hidden=!notes.length;q('#th-dependencies').textContent=notes.join(' ');
     if(perf){
       const bucket=q('#th-bucket').value;
-      const rawTokens=q('#th-buckets').value.trim()?q('#th-buckets').value.trim().toLowerCase().split(/[\s,，、;/|]+/).map(s=>s.replace(/档$/,'')).filter(Boolean):[];
+      const rawTokens=parseBuckets(q('#th-buckets').value);
       const effectiveList=rawTokens.length?[...new Set(rawTokens)]:['1k','9k','16k','32k','64k','128k','200k','512k'];
       const invalidTokens=rawTokens.filter(t=>!buckets.includes(t));
       const normBuckets=effectiveList.join(' ');
@@ -277,7 +284,7 @@
       const totalStages=planParts.reduce((s,x)=>s+x.ps.length,0);
       const planPreview=planParts.map(x=>x.b+'('+x.ps.join('/')+')').join(' · ');
       q('#th-selection-summary').textContent=all?(invalidTokens.length?'⚠️ 输入长度列表含无效档位：'+invalidTokens.join('、'):'执行框架多档压测 · '+effectiveList.length+' 档 · 共 '+totalStages+' 个阶段'):bucket?'单档压测：'+bucket:'请选择压测输入长度';
-      q('#th-selection-detail').textContent=all?(invalidTokens.length?'当前仅支持：'+buckets.join(' ')+'（注意是 9k 而非 8k）。':'预计阶段：'+planPreview):'请求数 '+(q('#th-number').value||'500（代码默认）')+' · 并发 '+(q('#th-parallel').value||'10（代码默认）')+' · 预热 '+(q('#th-warmup').value||'8（代码默认）');
+      q('#th-selection-detail').textContent=all?(invalidTokens.length?'当前仅支持：'+buckets.join(' ')+'（注意是 9k 而非 8k）。':'预计阶段：'+planPreview):'请求数 '+(q('#th-number').value||'500（代码默认）')+' · 并发 '+(q('#th-parallel').value||'10（代码默认）')+' · 预热 '+(bucket?warmupPreview(bucket):'待选择档位');
     }else{
       q('#th-selection-summary').textContent=chosen.length?'已选择 '+chosen.length+' 个数据集':'请选择评测数据集';
       const r=q('#th-repeats').value,b=q('#th-batch').value,l=q('#th-limit').value;
@@ -286,7 +293,7 @@
     }
   }
   const statusNames={queued:'排队中',running:'运行中',paused:'已暂停',succeeded:'执行完成',partial:'部分完成',early_stopped:'达到阈值早停',failed:'执行失败',interrupted:'已中断'};
-  let tasks=[],currentTask=null,loadingTask=false,tasksRequest=null,tasksKnown=false;
+  let tasks=[],currentTask=null,taskView=null,tasksRequest=null,tasksKnown=false;
   let environmentJob=null,environmentBusy=false,starting=false,environmentSelection={},connectionSelection='',judgeSelection='';
   let environmentFlowScopes=new Set();
   let environmentRowsSignature={};
@@ -294,9 +301,9 @@
   const pendingButtons=new Set();
   const displayDate=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'—';
   const comparison=window.TVVComparisons({q,api,state,displayDate,renderStages,viewTask,renderHistory,showError,
-    current:()=>currentTask,tasks:()=>tasks});
+    current:displayedTask,tasks:()=>tasks});
   const taskQueue=window.TVVTaskQueue({q,esc,tasks:()=>tasks,statusNames,taskModelLabel,taskTargetSummary,providerExtra,duration,formatBytes});
-  const retest=window.TVVRetest({root,q,api,esc,displayDate,tasks:()=>tasks,taskQueue,ensureReady,renderHistory,showError,
+  const retest=window.TVVRetest({root,q,api,esc,displayDate,tasks:()=>tasks,current:displayedTask,taskQueue,ensureReady,renderHistory,showError,
     onCreated:async(task,trigger)=>{
       state.taskTab='results';
       assessment.trackRetest(task.id,trigger);
@@ -375,7 +382,16 @@
   }
   function save(){
     for(const id of fields)state.fields[id]=q('#'+id).value;
-    try{localStorage.setItem('tvv-test-form',JSON.stringify({mode:state.mode,datasets:state.datasets,all:state.all,fields:state.fields,connectionId:state.connectionId,interface:interfaceUI.snapshot()}));}catch{}
+    const draft={mode:state.mode,datasets:state.datasets,all:state.all,fields:state.fields,connectionId:state.connectionId,interface:interfaceUI.snapshot()};
+    try{
+      // Replays belong to this tab. Only persist the source ID, never its snapshot or keys.
+      if(state.replay){
+        sessionStorage.setItem('tvv-replay-form',JSON.stringify({...draft,replayId:state.replay.id}));
+      }else{
+        sessionStorage.removeItem('tvv-replay-form');
+        localStorage.setItem('tvv-test-form',JSON.stringify(draft));
+      }
+    }catch{}
   }
   function renderConnections(){
     let items=state.connections.map(c=>({value:c.id,label:c.name+(c.is_official?' · 模型原厂':''),sub:c.url+(c.has_api_key?' · 已保存密钥':'')}));
@@ -461,6 +477,7 @@
     items[index].focus({preventScroll:true});items[index].scrollIntoView({block:'nearest'});
   });
   function renderStages(){
+    if(state.stage!==4 && taskView)clearTaskView();
     const obj=state.replay?.object||state.connections.find(c=>c.id===state.connectionId);
     qa('[data-stage-panel]').forEach(p=>p.hidden=Number(p.dataset.stagePanel)!==state.stage);
     qa('.th-stages button').forEach(b=>{const s=Number(b.dataset.stage);if(s===([4,7].includes(state.stage)?3:state.stage))b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
@@ -481,6 +498,7 @@
     q('#interface-target-a-heading').hidden=!isInterface;
     q('#interface-pair-note').hidden=!isInterface;
     if(!isInterface){
+      interfaceUI.cancelPreview();
       q('#interface-archive-a-card').hidden=true;
       q('#interface-archive-b-card').hidden=true;
       q('#interface-target-a-card').hidden=false;
@@ -499,7 +517,46 @@
     q('#web-start-note').textContent=isInterface?interfaceUI.startNoteText():'提交后按顺序自动执行。运行前核对环境、数据和模型连通性，不会自动安装或下载。';
     renderConnections();renderDatasets();update();renderStages();
   }
-  async function loadObjects(){state.connections=await api('/objects');state.connectionsLoaded=true;if(!state.connections.some(c=>c.id===state.connectionId))state.connectionId='';await targetUI.reload();connectionSelection='';q('#web-connection-result').textContent='尚未检查';renderConnections();renderStages();update();}
+  const objectVersion=id=>state.connections.find(c=>c.id===id)?.updated;
+  let objectRequest=0;
+  async function loadObjects(background=false){
+    const request=++objectRequest;
+    const objects=await api('/objects');
+    if(request!==objectRequest)return;
+    if(background&&JSON.stringify(objects)===JSON.stringify(state.connections))return;
+    const replaced=id=>id&&objectVersion(id)!==objects.find(c=>c.id===id)?.updated;
+    const changedA=background&&!state.replay&&replaced(state.connectionId);
+    const changedB=background&&!state.replay?.target_b&&replaced(interfaceUI.targetB().object_id);
+    state.connections=objects;
+    state.connectionsLoaded=true;
+    if(changedA||!objects.some(c=>c.id===state.connectionId))state.connectionId='';
+    if(changedB)interfaceUI.clearTargetB();
+    await targetUI.reload();
+    // Returning to a tab can dispatch both focus and visibilitychange. A second
+    // identical response must not cancel rendering the first one.
+    if(state.connections!==objects)return;
+    connectionSelection='';
+    q('#web-connection-result').textContent='尚未检查';
+    renderConnections();renderStages();update();
+    if(changedA||changedB){
+      // An inactive tab must not overwrite the active tab's test draft.
+      invalidateChecks();
+      showError(new Error('其他页面已修改或删除测试对象，请重新选择并核对地址和原厂标记。'));
+    }
+  }
+  function refreshObjectsOnReturn(){
+    if(state.connectionsLoaded&&!document.hidden&&!leavingSession)loadObjects(true).catch(showError);
+  }
+  window.addEventListener('focus',refreshObjectsOnReturn);
+  document.addEventListener('visibilitychange',refreshObjectsOnReturn);
+  // Same-origin windows can remain visible at once. Broadcast only a change
+  // signal, then reload the authoritative object list (including deletions).
+  function notifyObjectChange(){
+    try{localStorage.setItem('tvv-objects-changed',String(Date.now()));}catch{}
+  }
+  window.addEventListener('storage',event=>{
+    if(event.key==='tvv-objects-changed'&&state.connectionsLoaded&&!leavingSession)loadObjects(true).catch(showError);
+  });
   function editConnection(id){
     const c=state.connections.find(c=>c.id===id);editingId=c?.id||'';
     q('#th-is-official').checked=!!c?.is_official;
@@ -513,6 +570,7 @@
       const key=q('#web-api-key').value;
       if(q('#web-clear-key').checked)body.api_key='';else if(key||!editingId)body.api_key=key;
       const obj=await api('/objects'+(editingId?'/'+editingId:''),editingId?'PATCH':'POST',body);
+      notifyObjectChange();
       if(returnToTest){state.connectionId=obj.id;state.replay=null;state.stage=2;returnToTest=false;}
       editConnection('');await loadObjects();q('#th-connection-message').textContent='测试对象已保存。';save();feedback('测试对象已保存');
     }finally{b.disabled=false;}
@@ -520,6 +578,7 @@
   async function deleteConnection(){
     if(!pendingDeleteId)return;
     await api('/objects/'+pendingDeleteId,'DELETE');
+    notifyObjectChange();
     if(editingId===pendingDeleteId)editConnection('');pendingDeleteId='';q('#th-delete-object-confirm').hidden=true;await loadObjects();save();feedback('测试对象已删除');
   }
   async function openArchiveTaskPicker(){
@@ -536,7 +595,12 @@
       : '暂无已结束且支持转存的接口任务。旧套件的报告可在「结论与历史」中查看。';
     q('#web-arc-history').showModal();
   }
+  const historyMarkup=new WeakMap();
   function renderHistory(){
+    if(state.stage!==3){
+      if(state.stage===4)comparison.history([]);
+      return;
+    }
     const tabLabels={consistency:'接口一致性',eval:'效果评测',perf:'性能压测'};
     const counts={consistency:0,eval:0,perf:0};
     for(const t of tasks){const m=t.spec.mode==='consistency'?'consistency':t.spec.mode==='perf'?'perf':'eval';counts[m]++;}
@@ -555,8 +619,23 @@
     if(countEl)countEl.textContent=search?'显示 '+filtered.length+' / '+tabTasks.length+' 条':'共 '+tabTasks.length+' 条';
     const emptyMsg=search?'没有匹配的'+tabLabels[state.historyTab]+'任务。':'暂无'+tabLabels[state.historyTab]+'任务。';
     const protoLabels={openai:'Chat',anthropic:'Messages',responses:'Responses'};
-    const focusedBatch=document.activeElement?.dataset?.compareTask;
-    q('#web-history-rows').innerHTML=filtered.length?filtered.map(t=>{
+    const rows=q('#web-history-rows');
+    const focused=rows.contains(document.activeElement)?document.activeElement:null;
+    const previous=new Map([...rows.rows].map(r=>[r.dataset.taskId,r]));
+    let index=0;
+    function updateRow(id,markup){
+      const row=previous.get(id)||document.createElement('tr');
+      previous.delete(id);
+      if(historyMarkup.get(row)!==markup){
+        row.dataset.taskId=id;
+        row.innerHTML=markup;
+        historyMarkup.set(row,markup);
+      }
+      if(rows.rows[index]!==row)rows.insertBefore(row,rows.rows[index]||null);
+      index++;
+    }
+    if(!filtered.length)updateRow('','<td colspan="5">'+esc(emptyMsg)+'</td>');
+    filtered.forEach(t=>{
         let dsNames=[];
         if(t.spec.mode==='consistency'){
           const op=t.spec.options?.operation;
@@ -605,25 +684,39 @@
         const replayBtn=t.retest_of||isActive?'':'<button type="button" class="th-task-action" data-replay-task="'+t.id+'">重放</button>';
         const viewBtn='<button type="button" class="th-task-action" data-view-task="'+t.id+'">'+(isActive||t.startup_failed?'查看任务':'查看结果')+'</button>';
         const timing=t.queued_resume?'<br>续跑入队 '+esc(displayDate(t.queued_at)):t.finished?'<br>'+esc(displayDate(t.finished)):'';
-        return '<tr><td>'+taskCell+'</td><td><div class="th-dataset-tags" style="margin-top:0">'+dsTags+'</div></td><td>'+statusBadge+progress+'</td><td><small class="th-note">'+esc(displayDate(t.created))+timing+'</small></td><td><div class="th-task-actions">'+viewBtn+replayBtn+taskQueue.actions(t)+importBtn+deleteBtn+'</div></td></tr>';
-      }).join(''):'<tr><td colspan="5">'+esc(emptyMsg)+'</td></tr>';
+        updateRow(t.id,'<td>'+taskCell+'</td><td><div class="th-dataset-tags" style="margin-top:0">'+dsTags+'</div></td><td>'+statusBadge+progress+'</td><td><small class="th-note">'+esc(displayDate(t.created))+timing+'</small></td><td><div class="th-task-actions">'+viewBtn+replayBtn+taskQueue.actions(t)+importBtn+deleteBtn+'</div></td>');
+      });
+    previous.forEach(row=>row.remove());
     comparison.history(filtered);
-    if(focusedBatch)qa('[data-compare-task]').find(n=>n.dataset.compareTask===focusedBatch)?.focus({preventScroll:true});
+    if(focused && focused!==document.activeElement){
+      const key=Object.keys(focused.dataset)[0];
+      if(key)[...rows.querySelectorAll('button,input')].find(el=>el.dataset[key]===focused.dataset[key])?.focus({preventScroll:true});
+    }
   }
   async function loadTasks(){
     if(tasksRequest)return tasksRequest;
     tasksRequest=(async()=>{
       tasks=await api('/tasks');
       renderHistory();
+      if(displayedTask())retest.refreshLinks(currentTask);
       interfaceUI.history(tasks);tasksKnown=true;renderTaskAvailability();
     })();
     try{return await tasksRequest;}catch(error){tasksKnown=false;environmentButtons();throw error;}finally{tasksRequest=null;}
   }
   function taskBody(){
     const target={object_id:state.replay?.object.id||state.connectionId,model:q('#th-model').value.trim(),standard_model:q('#th-standard-model').value.trim(),mode:state.mode};
-    if(state.mode==='consistency')return {...target,...interfaceUI.body()};
+    if(!state.replay)target.object_updated=objectVersion(target.object_id);
+    if(state.mode==='consistency'){
+      const body={...target,...interfaceUI.body()};
+      if(body.target_b&&!state.replay?.target_b)body.target_b_updated=objectVersion(body.target_b.object_id);
+      return body;
+    }
     const perfCmd=q('#th-perf-command').value||'bench';
-    const evalFields=new Set(['th-judge-model','th-judge-url','th-sandbox','th-provider-name','th-channel','th-limit','th-repeats','th-batch','th-timeout']);
+    const chosen=selected();
+    const needsJudge=chosen.some(d=>d.judge);
+    const evalFields=new Set(['th-provider-name','th-channel','th-limit','th-repeats','th-batch','th-timeout']);
+    if(needsJudge){evalFields.add('th-judge-model');evalFields.add('th-judge-url');}
+    if(chosen.some(d=>d.sandbox))evalFields.add('th-sandbox');
     const perfCommon=new Set(['th-perf-command','th-provider-name','th-channel','th-warmup','th-warmup-max-tokens','th-tokenizer']);
     const perfSingle=new Set(['th-bucket','th-number','th-parallel']);
     const perfAll=new Set(['th-buckets','th-ladder','th-cooldown','th-success',...buckets.map(b=>'th-n-'+b)]);
@@ -636,14 +729,23 @@
     }
     if(state.mode==='perf'&&target.standard_model)options['admission-model']=target.standard_model;
     const body={...target,independent:true,protocol:q('#th-protocol').value||'openai',datasets:state.mode==='eval'?state.datasets:[],all:state.mode==='eval'?state.all:false,options};
-    if(state.mode==='eval'&&q('#web-judge-key').value)body.judge_api_key=q('#web-judge-key').value;
+    if(state.mode==='eval'&&needsJudge&&q('#web-judge-key').value)body.judge_api_key=q('#web-judge-key').value;
     return body;
   }
   async function startTask(){
-    if(starting)return;
+    if(starting||!initialized)return;
+    if(state.mode!=='consistency'){
+      if(q('#interface-target-a-card').hidden||!q('#interface-archive-a-card').hidden||
+          !q('#interface-archive-b-card').hidden||!q('#interface-target-b-card').hidden||
+          !q('#interface-record-target-card').hidden){
+        render();
+        throw new Error('表单已恢复，请核对本次测试对象和模型后再开始');
+      }
+      if(!protocolSupported())throw new Error('当前测试仅支持 OpenAI 兼容协议');
+    }
     const b=q('#web-start');starting=true;b.disabled=true;q('#web-error').hidden=true;
-    const body=taskBody(),replayId=state.replay?.id;
     try{
+      const body=taskBody(),replayId=state.replay?.id;
       if(state.mode==='consistency'&&interfaceUI.operation()==='offline_compare'){
         buttonBusy(b,true,'正在离线对比…');
         const task=await interfaceUI.startOfflineCompare();
@@ -686,11 +788,12 @@
       let task;
       try { task=await submit(); }
       catch(err){
+        if(err.status===409&&err.message.startsWith('测试对象'))await loadObjects(true);
         if(!err.message.startsWith('存档来源不一致'))throw err;
         if(!confirm(err.message+'\n继续测试并允许混合来源？'))return;
         body.options['allow-mixed']='1'; task=await submit();
       }
-      if(body.mode==='perf'&&body.model) {
+      if(!replayId&&body.mode==='perf'&&body.model) {
         try{
           const key='tvv-tokenizer:'+(body.standard_model||body.model).trim().toLowerCase();
           if(body.options.tokenizer)localStorage.setItem(key,body.options.tokenizer);
@@ -713,13 +816,16 @@
     const chA=q('#th-channel').value.trim();
     const liveA={object_id:state.connectionId,replay_id:state.replay?.id||null,model:q('#th-model').value.trim(),side:'a',...(chA?{channel:chA}:{})};
     const targets=state.mode==='consistency'?interfaceUI.connectionTargets(liveA):[liveA];
-    return targets.flatMap(t=>protocols.map(protocol=>({...t,protocol})));
+    return targets.flatMap(t=>protocols.map(protocol=>({...t,protocol,
+      object_updated:t.replay_id&&(t.side==='a'||state.replay?.target_b)?undefined:objectVersion(t.object_id)})));
   }
   function judgeBody(){
     const body={model:q('#th-judge-model').value.trim(),url:q('#th-judge-url').value.trim(),replay_id:state.replay?.id||null};
     if(q('#web-judge-key').value)body.api_key=q('#web-judge-key').value;
     return body;
   }
+  let initialized=false;
+  const protocolSupported=()=>state.mode==='consistency'||(q('#th-protocol').value||'openai')==='openai';
   function environmentButtons(){
     const busy=environmentBusy||environmentJob?.status==='running';
     const action=environmentBusy?environmentAction:environmentJob?.action;
@@ -739,12 +845,41 @@
       if(stopBtn){stopBtn.hidden=!(busy&&activeScope===scope);stopBtn.disabled=false;}
     }
     const isOffline=state.mode==='consistency'&&interfaceUI.operation()==='offline_compare';
-    q('#web-start').disabled=isOffline?starting:(busy||starting||!tasksKnown);
+    q('#web-start').disabled=!initialized||!protocolSupported()||starting||(!isOffline&&(busy||!tasksKnown));
     if(!starting){
       const idleLabel=state.mode==='consistency'?interfaceUI.startButtonLabel():'开始测试';
-      buttonText(q('#web-start'),isOffline||tasksKnown?idleLabel:'正在确认任务状态…');
+      buttonText(q('#web-start'),initialized&&(isOffline||tasksKnown)?idleLabel:'正在确认任务状态…');
     }
     q('#web-confirm-cleanup').disabled=busy||starting||active||!cleanupPlan?.items.length;
+  }
+  // After a reload only the server can match the persisted result to this draft.
+  let dataStatusRequest='',dataStatusTimer,dataExpiryTimer;
+  function dataWarning(job){
+    if(state.mode==='consistency'||job.status==='running')return '';
+    const body=environmentBody(),selection=JSON.stringify(body);
+    const remaining=(job.finished+300)*1000-Date.now();
+    clearTimeout(dataExpiryTimer);
+    if(job.ready&&remaining<=0)return '上次数据检查已过期，请重新检查。';
+    if(job.ready&&remaining>0)dataExpiryTimer=setTimeout(renderEnvironment,remaining+1);
+    if(environmentSelection.data?.id===job.id&&environmentSelection.data.value===selection){
+      dataStatusRequest='';
+      clearTimeout(dataStatusTimer);
+      return environmentSelection.data.ready?'':'配置已变更或检查结果失效，请重新检查数据。';
+    }
+    if(!job.ready)return '';
+    const key=JSON.stringify([job.id,selection]);
+    if(dataStatusRequest!==key){
+      dataStatusRequest=key;
+      clearTimeout(dataStatusTimer);
+      dataStatusTimer=setTimeout(async()=>{
+        let ready=false;
+        try{ready=(await api('/environment/readiness','POST',body)).data;}catch{}
+        if(dataStatusRequest!==key||environmentJob?.groups?.data?.id!==job.id)return;
+        environmentSelection.data={id:job.id,value:selection,ready};
+        renderEnvironment();
+      },200);
+    }
+    return environmentSelection.data?.id===job.id?'配置已变更，正在核对数据检查结果…':'正在核对当前配置与上次数据检查结果…';
   }
   function renderEnvironment(){
     environmentButtons();
@@ -752,13 +887,13 @@
     for(const scope of ['environment','data']){
       const job=environmentJob?.groups?.[scope];
       if(!job){q('#web-'+scope+'-status').textContent='尚未检查';q('#web-'+scope+'-items').innerHTML='';q('#web-'+scope+'-log-panel').hidden=true;const pEl=q('#web-'+scope+'-progress');if(pEl)pEl.hidden=true;delete environmentRowsSignature[scope];continue;}
-      const changed=scope==='data'&&environmentSelection[scope]&&environmentSelection[scope]!==JSON.stringify(environmentBody());
+      const warning=scope==='data'?dataWarning(job):'';
       const seconds=Math.max(0,(job.finished||Date.now()/1000)-(job.started||Date.now()/1000));
       const items=job.items||[];
       const done=items.filter(i=>['ready','online','missing','blocked','manual','skipped'].includes(i.state)).length;
       const total=items.length;
       const isRunning=job.status==='running';
-      let statusLine=(changed?'配置已变更，以下为上次选择的检查结果。':'')+job.message+' · '+(job.finished?'用时 '+seconds.toFixed(1)+' 秒':'已用 '+Math.floor(seconds)+' 秒');
+      let statusLine=warning||job.message+' · '+(job.finished?'用时 '+seconds.toFixed(1)+' 秒':'已用 '+Math.floor(seconds)+' 秒');
       if(isRunning&&total>0)statusLine+=' · '+done+'/'+total+' 项';
       q('#web-'+scope+'-status').textContent=statusLine;
       const progressEl=q('#web-'+scope+'-progress');
@@ -827,10 +962,15 @@
     if(!fromFlow)environmentFlowScopes=new Set();
     const myGen=++envFollowGen;
     const reqBody=bodyOverride||environmentBody();
-    environmentBusy=true;environmentScope=scope;environmentAction=prepare?'prepare':'check';environmentSelection[scope]=JSON.stringify(reqBody);environmentButtons();
+    environmentBusy=true;environmentScope=scope;environmentAction=prepare?'prepare':'check';environmentButtons();
     q('#web-'+scope+'-status').textContent='正在提交操作，请稍候…';
     try{
       const job=await api('/environment/'+(version?'evalscope':environmentAction),'POST',{...reqBody,scope,...(version?{version}:{} )});
+      if(scope==='data'){
+        dataStatusRequest='';
+        clearTimeout(dataStatusTimer);
+        environmentSelection.data={id:job.id,value:JSON.stringify(reqBody),ready:true};
+      }
       const result=await followEnvironment(job,myGen);
       if(myGen!==envFollowGen)return result;
       if(version){evalscopePolicy=(await api('/meta')).evalscope_policy;renderEnginePolicy();}
@@ -922,7 +1062,7 @@
     environmentFlowScopes=new Set();
     if(connectionSelection&&connectionSelection!==JSON.stringify(connectionBody()))q('#web-connection-result').textContent='对象、模型或用例协议已变更，请重新检查';
     if(judgeSelection&&judgeSelection!==JSON.stringify(judgeBody()))q('#web-judge-connection-result').textContent='Judge 模型、地址或密钥已变更，请重新检查';
-    if(environmentJob)renderEnvironment();
+    if(environmentJob)renderEnvironment();else environmentButtons();
   }
   async function replayTask(id){
     const task=await api('/tasks/'+id);state.replay=task;state.mode=task.spec.mode;state.datasets=task.spec.datasets;state.all=task.spec.all;state.connectionId=task.spec.object_id;
@@ -931,12 +1071,12 @@
     if(task.spec.mode==='consistency')interfaceUI.replay(task);
     targetUI.a.restore();
     targetUI.b.restore();
-    q('#th-perf-command').value=task.spec.options['perf-command']||'bench';q('#web-judge-key').value='';state.stage=2;syncAllDropdowns();render();
+    q('#th-perf-command').value=task.spec.options['perf-command']||'bench';q('#web-judge-key').value='';lastModel=state.mode==='perf'?tokenizerKey():null;state.stage=2;syncAllDropdowns();render();
     q('#web-judge-key').placeholder='留空沿用原任务裁判密钥';
-    invalidateChecks();feedback('原任务配置已带入，点击“开始测试”重新运行');
+    save();invalidateChecks();feedback('原任务配置已带入，点击“开始测试”重新运行');
   }
   function renderTask(){
-    const t=currentTask;if(!t)return;
+    const t=displayedTask();if(!t)return;
     comparison.report(t);
     const isLive=['queued','running'].includes(t.status);
     const reportUrl='/api/tasks/'+encodeURIComponent(t.id)+'/report';
@@ -951,11 +1091,12 @@
     const issue=t.queued_resume?'':[t.error,t.archive_error&&'存档写入异常，可从本任务重新转存。'+t.archive_error].filter(Boolean).join(' · ');
     q('#web-task-error').hidden=!issue;q('#web-task-error').textContent=issue;
     q('#web-task-progress').innerHTML=taskProgressMarkup(t);
+    q('#web-task-progress').hidden=false;
     const waiting=t.status==='queued'||t.starting||(t.startup_failed&&!hasSummary&&!t.interface_results);
     const selectedTab=waiting&&state.taskTab==='results'?'config':state.taskTab;
     q('[data-task-tab="results"]').hidden=waiting;
     for(const tab of ['results','config','reports'])q('#web-task-'+tab).hidden=selectedTab!==tab;
-    qa('[data-task-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.taskTab===selectedTab)));
+    qa('[data-task-tab]').forEach(b=>{b.disabled=false;b.setAttribute('aria-pressed',String(b.dataset.taskTab===selectedTab));});
     let results=t.spec.mode==='consistency'?interfaceUI.results(t,state.reportCase):'';
     if(t.independent&&t.measurement){
       const m=t.measurement, measured=m.scores?.length||m.stages?.length;
@@ -1124,7 +1265,7 @@
       const preview=hasSummary&&!t.independent?'<a class="th-link-button" href="'+reportUrl+'" target="_blank" rel="noopener">预览当前阶段报告</a>':'';
       results='<div class="qa-task-heading"><h3>'+title+livePill+'</h3><div class="rt-actions">'+(isLive?preview:retest.button(t)+assessment.exportMenu(t.id))+'</div></div>'+results;
     }
-    results=retest.links(t)+results;
+    if(t.retest_of)results=retest.links(t)+results;
     const existingFrame=q('#interface-report-frame');
     const keepSameFrame=lastResultsMarkup&&t.spec.mode==='consistency'&&!['queued','running'].includes(t.status)&&existingFrame&&existingFrame.dataset.taskId===t.id;
     const resultsKey=t.id+':'+results+(t.measurement?JSON.stringify(t.measurement):'');
@@ -1139,6 +1280,7 @@
       }
       lastResultsMarkup=resultsKey;
     }
+    retest.refreshLinks(t);
     const protocols=t.spec.mode==='consistency'?(t.spec.protocols||[t.spec.protocol]):[t.spec.protocol];
     const view={测试对象:t.object.name,接口基础地址:t.object.url+(t.object.anthropic_url?'（Anthropic：'+t.object.anthropic_url+'）':''),
       请求模型:t.spec.model,接口协议:protocols.map(p=>({openai:'Chat Completions',anthropic:'Messages',responses:'Responses'}[p])).join('、'),
@@ -1180,10 +1322,27 @@
     }
     q('#web-artifacts').innerHTML=files.join('')||'<p class="th-note">报告尚未生成。</p>';
   }
-  let lastTaskRenderStatus=null,lastResultsMarkup='',pendingTaskRefresh=false;
+  let lastResultsMarkup='';
+  function displayedTask(){
+    return state.stage===4 && currentTask?.id===state.taskId ? currentTask : null;
+  }
+  function clearTaskView(){
+    taskView=null;
+    currentTask=null;
+    state.taskId='';
+    lastResultsMarkup='';
+    retest.dismiss();
+    for(const name of ['actions','meta','error','progress','results','config'])q('#web-task-'+name).replaceChildren();
+    q('#web-artifacts').replaceChildren();
+    for(const name of ['error','progress','results','config','reports'])q('#web-task-'+name).hidden=true;
+    qa('[data-task-tab]').forEach(b=>{b.disabled=true;b.hidden=false;b.setAttribute('aria-pressed','false');});
+    const log=q('#web-task-log');
+    delete log.dataset.lastLog;
+    log.textContent='正在加载运行日志…';
+    log.scrollTop=0;
+  }
   function leaveCancelledTask(id){
     if(state.taskId!==id)return;
-    state.taskId='';currentTask=null;
     if(state.stage===4){
       state.stage=3;
       renderStages();
@@ -1199,40 +1358,67 @@
     feedback(result.restored?'已取消续跑，原中断记录已保留':'已取消排队');
   }
   async function viewTask(id,caseId=''){
+    clearTaskView();
     state.reportCase=caseId;
-    state.taskId=id;state.stage=4;lastTaskRenderStatus=null;lastResultsMarkup='';
-    q('#web-task-actions').replaceChildren();
-    const logEl=q('#web-task-log');
-    if(logEl){delete logEl.dataset.lastLog;logEl.textContent='正在加载运行日志…';logEl.scrollTop=0;}
+    state.taskId=id;state.stage=4;
+    taskView={id};
     renderStages();q('#web-task-title').textContent='正在加载任务…';
     // A long history can leave the document scrolled past the new report overview.
     if(!caseId)q('#qa-return').scrollIntoView({block:'nearest'});
+    const view=taskView;
     await refreshTask();
+    return view===taskView && displayedTask();
+  }
+  async function refreshTaskLog(view,task){
+    const live=taskQueue.active(task);
+    if(view.logRequest && live)return;
+    // A terminal log supersedes any outstanding partial response.
+    const request=view.logRequest={};
+    const el=q('#web-task-log');
+    try{
+      const log=await api('/tasks/'+task.id+'/logs');
+      if(view!==taskView || view.logRequest!==request)return;
+      renderLogView(el,log.text||'等待运行日志…',live);
+      view.logFailed=false;
+    }catch(error){
+      if(view!==taskView || view.logRequest!==request)return;
+      view.logFailed=true;
+      if(!el.dataset.lastLog)el.textContent='运行日志暂时无法加载，请重新打开「报告与日志」重试。';
+    }finally{
+      if(view.logRequest===request)view.logRequest=null;
+    }
   }
   async function refreshTask(){
-    if(!state.taskId)return;
-    if(loadingTask){pendingTaskRefresh=true;return;}
-    loadingTask=true;
-    const id=state.taskId;
-    try{const [task,log]=await Promise.all([api('/tasks/'+id),api('/tasks/'+id+'/logs')]);if(id===state.taskId){
+    // Each opening has its own identity, including an A → B → A round trip.
+    const view=taskView;
+    if(!view || view.loading || state.stage!==4)return;
+    const id=view.id;
+    if(currentTask && !taskQueue.active(currentTask)){
+      const latest=tasks.find(t=>t.id===id);
+      if(latest?.status===currentTask.status && latest.finished===currentTask.finished &&
+        JSON.stringify(latest.archive_classification)===JSON.stringify(currentTask.archive_classification))return;
+    }
+    view.loading=true;
+    try{
+      const task=await api('/tasks/'+id);
+      if(view!==taskView || state.stage!==4)return;
+      if(task.id!==id)throw new Error('任务编号发生变化，请重新打开报告。');
       const prevStatus=currentTask?.status;
-      const statusChanged=!currentTask||currentTask.status!==task.status||lastTaskRenderStatus!==task.status;
       currentTask=task;
       if(prevStatus&&['queued','running'].includes(prevStatus)&&!['queued','running'].includes(task.status)&&task.spec.mode==='consistency'){
         interfaceUI.loadArchives().catch(()=>{});
       }
       state.historyTab=task.spec.mode==='consistency'?'consistency':task.spec.mode==='perf'?'perf':'eval';
-      if(statusChanged||['queued','running'].includes(task.status)){renderTask();lastTaskRenderStatus=task.status;}
-      renderLogView(q('#web-task-log'),log.text||'等待运行日志…',['queued','running'].includes(task.status));
-    }}catch(err){
-      if(id!==state.taskId)return;
+      renderTask();
+      refreshTaskLog(view,task);
+    }catch(err){
+      if(view!==taskView || state.stage!==4)return;
       if(err.status!==404)throw err;
       leaveCancelledTask(id);
       await loadTasks();
       feedback('任务已移除','warning');
     }finally{
-      loadingTask=false;
-      if(pendingTaskRefresh){pendingTaskRefresh=false;refreshTask().catch(()=>{});}
+      view.loading=false;
     }
   }
   root.addEventListener('click',async e=>{
@@ -1270,7 +1456,7 @@
       if(b.dataset.bucketToggle){
         const tok=b.dataset.bucketToggle;
         const curRaw=q('#th-buckets').value.trim();
-        const cur=curRaw?curRaw.toLowerCase().split(/[\s,，、;/|]+/).map(s=>s.replace(/档$/,'')).filter(s=>buckets.includes(s)):['1k','9k','16k','32k','64k','128k','200k','512k'];
+        const cur=curRaw?parseBuckets(curRaw).filter(s=>buckets.includes(s)):['1k','9k','16k','32k','64k','128k','200k','512k'];
         const set=new Set(cur);
         if(set.has(tok)){if(set.size>1)set.delete(tok);}else{set.add(tok);}
         q('#th-buckets').value=buckets.filter(x=>set.has(x)).join(' ');
@@ -1283,11 +1469,9 @@
         const id=transfer?q('#web-arc-task').value:b.dataset.viewTask;
         if(transfer)q('#web-arc-history').close();
         state.taskTab='results';
-        await withButton(b,'加载中…',async()=>{
-          if(b.closest('.rt-comparison,.rt-records'))assessment.followRelated(id);
-          await viewTask(id);
-          if(transfer&&state.taskId===id&&currentTask?.id===id)interfaceUI.openTaskSave(currentTask);
-        });
+        if(b.closest('.rt-comparison,.rt-records'))assessment.followRelated(id);
+        const opened=await viewTask(id);
+        if(transfer&&opened)interfaceUI.openTaskSave(opened);
         return;
       }
       if(b.dataset.evalscopeVersion){
@@ -1299,6 +1483,10 @@
         return;
       }
       if(b.dataset.skipItem){await api('/environment/stop-item','POST',{item_id:b.dataset.skipItem});return;}
+      if(b.closest('[data-stage-panel="4"]')){
+        const target=b.dataset.cancelTask||b.dataset.stopTask||b.dataset.pauseTask||b.dataset.resumeTask||b.dataset.continueTask||b.dataset.retryFailed||b.dataset.importTask;
+        if(target && target!==displayedTask()?.id)return;
+      }
       if(b.dataset.replayTask){await withButton(b,'载入中…',()=>replayTask(b.dataset.replayTask));return;}
       if(b.dataset.deleteTask){if(confirm('确定删除此任务及其报告？'))await withButton(b,'删除中…',async()=>{await api('/tasks/'+b.dataset.deleteTask,'DELETE');await loadTasks();feedback('任务及报告已删除');});return;}
       if(b.dataset.cancelTask){await withButton(b,'取消中…',()=>cancelQueued(b.dataset.cancelTask));return;}
@@ -1309,7 +1497,15 @@
       if(b.dataset.retryFailed){await withButton(b,'检查并创建…',async()=>{const detail=await api('/tasks/'+b.dataset.retryFailed);const failedDs=[...new Set((detail.eval_results||[]).filter(r=>(r.skipped_count||0)>0&&r.dataset).map(r=>r.dataset))];if(failedDs.length)await ensureEvalReadyForTask(detail,failedDs);const created=await api('/tasks/'+b.dataset.retryFailed+'/retry-failed','POST');await loadTasks();if(created?.id){state.taskTab='results';await viewTask(created.id);}feedback('已创建补跑任务，将只重跑失败样本，已成功的直接复用');});return;}
       if(b.dataset.importTask){references.importTask(b);return;}
       if(b.dataset.blTab){switchBaselineTab(b.dataset.blTab);return;}
-      if(b.dataset.taskTab){state.taskTab=b.dataset.taskTab;lastTaskRenderStatus=null;renderTask();if(state.taskTab==='reports'&&currentTask&&['queued','running'].includes(currentTask.status)){const logEl=q('#web-task-log');if(logEl)logEl.scrollTop=logEl.scrollHeight;}return;}
+      if(b.dataset.taskTab){
+        if(!displayedTask())return;
+        state.taskTab=b.dataset.taskTab;renderTask();
+        if(state.taskTab==='reports'){
+          if(taskView.logFailed&&!taskView.logRequest)refreshTaskLog(taskView,currentTask);
+          if(taskQueue.active(currentTask)){const logEl=q('#web-task-log');logEl.scrollTop=logEl.scrollHeight;}
+        }
+        return;
+      }
       if(b.dataset.historyTab){state.historyTab=b.dataset.historyTab;renderHistory();return;}
       if(b.dataset.stage){state.stage=Number(b.dataset.stage);returnToTest=false;render();if(state.stage===3)await withButton(b,'加载历史…',loadTasks);if(state.stage===5)refreshSystemStats(true);if(state.stage===6){switchBaselineTab(currentBlTab);}return;}
       if(b.dataset.mode){state.mode=b.dataset.mode;render();save();invalidateChecks();}
@@ -1327,13 +1523,27 @@
   root.addEventListener('input',e=>{if(e.target.id==='web-history-search'){renderHistory();return;}if(fields.includes(e.target.id)||e.target.id==='web-judge-key'){update();invalidateChecks();}});
   async function init(){
     try{
-      const saved=JSON.parse(localStorage.getItem('tvv-test-form')||'null');
+      let saved=null;
+      try{saved=JSON.parse(sessionStorage.getItem('tvv-replay-form')||localStorage.getItem('tvv-test-form')||'null');}catch{}
+      if(saved?.replayId){
+        try{
+          const source=await api('/tasks/'+encodeURIComponent(saved.replayId));
+          if(!source.object||source.id!==saved.replayId)throw new Error('无法读取原任务快照');
+          state.replay=source;
+        }catch(error){
+          saved=null;
+          try{sessionStorage.removeItem('tvv-replay-form');}catch{}
+          showError(new Error('无法恢复重放草稿，请重新选择测试对象或从历史任务重放。'+error.message));
+        }
+      }
       if(saved){state.mode=['consistency','eval','perf'].includes(saved.mode)?saved.mode:'consistency';state.datasets=Array.isArray(saved.datasets)?saved.datasets:[];state.all=!!saved.all;state.connectionId=saved.connectionId||'';for(const id of fields)if(typeof saved.fields?.[id]==='string')q('#'+id).value=saved.fields[id];}
       if(saved?.mode==='perf'&&!q('#th-standard-model').value)q('#th-standard-model').value=saved.fields?.['th-admission-model']||'';
+      if(state.replay&&state.mode==='perf')lastModel=tokenizerKey();
       syncAllDropdowns();
       render();
       const meta=await api('/meta');
       await interfaceUI.load(saved?.interface?{...saved.interface,protocol:saved.interface.protocol||saved.fields?.['th-protocol']}:undefined);
+      if(state.replay?.spec.mode==='consistency')interfaceUI.replay(state.replay,saved.interface);
       evalscopePolicy=meta.evalscope_policy||'1.9.0';renderEnginePolicy();
       for(const [id,value] of meta.judge_defaults?[['th-judge-model',meta.judge_defaults.model],['th-judge-url',meta.judge_defaults.url]]:[]){
         q('#'+id).placeholder='框架默认：'+value;
@@ -1350,8 +1560,10 @@
         renderDatasets();update();
       }
       if(!meta.engine.ready){q('#web-status').textContent='页面已就绪。可在下方分别检查、准备运行环境和数据。';q('#web-status').hidden=false;}
-      await Promise.all([loadObjects(),loadTasks(),references.load()]);
+      await Promise.all([loadObjects(),loadTasks(),references.load().catch(showError)]);
       environmentJob=await api('/environment');
+      initialized=true;
+      render();
       refreshSystemStats();
       if(environmentJob&&environmentJob.status==='running'){
         environmentBusy=true;environmentScope=environmentJob.scope||'environment';environmentAction=environmentJob.action||'check';
@@ -1376,9 +1588,8 @@
   }
   let sysStats=null;
   let _prevNet={},_prevNetTime=0;
-  const CHART_POINTS=60;
-  const _history={cpu:[],mem:[],netRx:[],netTx:[]};
-  function _pushHist(arr,v){arr.push(v);if(arr.length>CHART_POINTS)arr.shift();}
+  const CHART_SECONDS=180, SAMPLE_GAP=4;
+  const _history={time:[],cpu:[],mem:[],netRx:[],netTx:[]};
 
   function drawChart(canvasId,series,maxY,labels){
     const canvas=q('#'+canvasId);if(!canvas)return;
@@ -1408,31 +1619,33 @@
     ctx.strokeStyle=lineBg;ctx.lineWidth=0.8;
     ctx.beginPath();ctx.moveTo(pad.left,pad.top);ctx.lineTo(pad.left,pad.top+ch);ctx.lineTo(pad.left+cw,pad.top+ch);ctx.stroke();
     ctx.fillStyle=mutedColor;ctx.textAlign='left';ctx.textBaseline='top';
-    ctx.fillText('3 分钟前',pad.left,pad.top+ch+6);
-    ctx.textAlign='right';ctx.fillText('现在',pad.left+cw,pad.top+ch+6);
-    ctx.textAlign='center';ctx.fillText(Math.floor(CHART_POINTS/2*3/60)+'分钟前',pad.left+cw/2,pad.top+ch+6);
+    ctx.fillText(CHART_SECONDS/60+' 分钟前',pad.left,pad.top+ch+6);
+    ctx.textAlign='right';ctx.fillText('最新采样',pad.left+cw,pad.top+ch+6);
+    ctx.textAlign='center';ctx.fillText(CHART_SECONDS/2+' 秒前',pad.left+cw/2,pad.top+ch+6);
     const colors=['#4c8bf5','#f5a623','#34c759','#ff3b30'];
     const fills=['rgba(76,139,245,0.12)','rgba(245,166,35,0.10)','rgba(52,199,89,0.10)','rgba(255,59,48,0.10)'];
+    const times=_history.time, end=times.at(-1);
     series.forEach((data,si)=>{
-      if(!data.length)return;
-      const step=cw/(CHART_POINTS-1);const offset=CHART_POINTS-data.length;
       ctx.strokeStyle=colors[si%colors.length];ctx.lineWidth=2;ctx.lineJoin='round';ctx.lineCap='round';
-      ctx.beginPath();
+      let firstX;
       data.forEach((v,i)=>{
-        const x=pad.left+(offset+i)*step;
+        if(v==null)return;
+        const x=pad.left+cw*(1-(end-times[i])/CHART_SECONDS);
         const y=pad.top+ch*(1-Math.min(v,maxY)/maxY);
-        i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+        if(firstX===undefined){ctx.beginPath();ctx.moveTo(x,y);firstX=x;}
+        ctx.lineTo(x,y);
+        if(data[i+1]!=null && times[i+1]-times[i]<=SAMPLE_GAP)return;
+        ctx.stroke();
+        ctx.lineTo(x,pad.top+ch);ctx.lineTo(firstX,pad.top+ch);ctx.closePath();
+        ctx.fillStyle=fills[si%fills.length];ctx.fill();
+        firstX=undefined;
       });
-      ctx.stroke();
-      const lastX=pad.left+(offset+data.length-1)*step;const firstX=pad.left+offset*step;
-      ctx.lineTo(lastX,pad.top+ch);ctx.lineTo(firstX,pad.top+ch);ctx.closePath();
-      ctx.fillStyle=fills[si%fills.length];ctx.fill();
     });
   }
 
   function formatBytes(b){if(!b&&b!==0)return '—';if(b>=1073741824)return (b/1073741824).toFixed(1)+'G';if(b>=1048576)return (b/1048576).toFixed(0)+'M';return (b/1024).toFixed(0)+'K';}
   function formatDuration(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'天 ':'')+(h?h+'小时 ':'')+(m?m+'分钟':'<1分钟');}
-  function fmtRate(v){return v>=1048576?(v/1048576).toFixed(1)+' MB/s':v>=1024?(v/1024).toFixed(0)+' KB/s':'0 KB/s';}
+  function fmtRate(v){return v==null?'—':v>=1048576?(v/1048576).toFixed(1)+' MB/s':v>=1024?(v/1024).toFixed(0)+' KB/s':'0 KB/s';}
   function meterHTML(value,max,label){
     const pct=max?Math.round(100*value/max):0;
     const warn=pct>=70&&pct<90?'data-warn':'';const danger=pct>=90?'data-danger':'';
@@ -1448,13 +1661,22 @@
   function renderSystemPanel(){
     if(!sysStats||state.stage!==5)return;
     const s=sysStats,sys=s.system,cpu=s.cpu,mem=s.memory,disk=s.disk||[];
-    const net=s.network||{},ifaces=net.interfaces||[];
-    const rxRate=ifaces.reduce((sum,n)=>{const prev=_prevNet[n.name];return sum+(prev?Math.max(0,(n.rx_bytes-prev.rx_bytes)/((s.timestamp-(_prevNetTime||s.timestamp))||1)):0);},0);
-    const txRate=ifaces.reduce((sum,n)=>{const prev=_prevNet[n.name];return sum+(prev?Math.max(0,(n.tx_bytes-prev.tx_bytes)/((s.timestamp-(_prevNetTime||s.timestamp))||1)):0);},0);
+    // The server can return a cached sample. Do not invent another point or
+    // compute a rate across time spent away from the monitor.
+    if(!Number.isFinite(s.timestamp)||s.timestamp<=_prevNetTime)return;
+    const dt=s.timestamp-_prevNetTime;
+    const ifaces=s.network?.interfaces||[];
+    const rates=ifaces.map(n=>{
+      const prev=dt<=SAMPLE_GAP && _prevNet[n.name];
+      const rate=key=>prev?Math.max(0,(n[key]-prev[key])/dt):null;
+      return {name:n.name,rx:rate('rx_bytes'),tx:rate('tx_bytes')};
+    });
+    const totalRate=key=>rates.some(n=>n[key]!=null)?rates.reduce((sum,n)=>sum+(n[key]??0),0):null;
+    const rxRate=totalRate('rx'),txRate=totalRate('tx');
     const memPct=mem.total>0?Math.round(100*mem.used/mem.total):0;
-    _pushHist(_history.cpu,cpu.total_percent);
-    _pushHist(_history.mem,memPct);
-    _pushHist(_history.netRx,rxRate);_pushHist(_history.netTx,txRate);
+    const sample={time:s.timestamp,cpu:cpu.total_percent,mem:memPct,netRx:rxRate,netTx:txRate};
+    for(const key in sample)_history[key].push(sample[key]);
+    while(_history.time[0]<s.timestamp-CHART_SECONDS)for(const values of Object.values(_history))values.shift();
     q('#web-sys-info').textContent=sys.os+' · '+sys.arch+' · '+cpu.count+' 核 · '+sys.hostname+' · 运行 '+formatDuration(s.uptime)+' · 负载 '+s.load['1m']+'/'+s.load['5m']+'/'+s.load['15m'];
     const worstDisk=disk.reduce((a,b)=>((b.total>0?b.used/b.total:0)>(a.total>0?a.used/a.total:0)?b:a),disk[0]);
     const diskPct=worstDisk&&worstDisk.total>0?Math.round(100*worstDisk.used/worstDisk.total):0;
@@ -1472,7 +1694,7 @@
     q('#web-sys-cpu-detail').innerHTML='<div style="display:flex;flex-wrap:wrap;gap:4px;justify-content:center">'+cpu.cores.map((pct,i)=>'<span style="display:inline-block;padding:2px 7px;border-radius:4px;font-size:11px;font-variant-numeric:tabular-nums;background:'+(pct>=90?'#fff3f3':pct>=70?'#fff8ec':'var(--th-bg)')+';color:'+(pct>=90?'#d64545':pct>=70?'#e8a630':'var(--th-muted)')+'">核心'+i+' '+pct+'%</span>').join('')+'</div>';
     q('#web-sys-mem-detail').innerHTML='<div style="display:flex;gap:16px;flex-wrap:wrap;justify-content:center;font-size:12px;color:var(--th-muted)"><span>可用 '+formatBytes(mem.available)+'</span><span>缓存 '+formatBytes(mem.cached)+'</span><span>Swap '+formatBytes(mem.swap_used)+' / '+formatBytes(mem.swap_total)+'</span></div>';
     const netLegend='<span style="display:inline-block;width:10px;height:3px;background:#4c8bf5;border-radius:2px;vertical-align:middle;margin-right:3px"></span>接收 <span style="display:inline-block;width:10px;height:3px;background:#f5a623;border-radius:2px;vertical-align:middle;margin:0 3px 0 10px"></span>发送';
-    let netDetail=ifaces.map(n=>{const prev=_prevNet[n.name];const dt=(s.timestamp-(_prevNetTime||s.timestamp))||1;const rx=prev?Math.max(0,(n.rx_bytes-prev.rx_bytes)/dt):0;const tx=prev?Math.max(0,(n.tx_bytes-prev.tx_bytes)/dt):0;return esc(n.name)+' ↓'+fmtRate(rx)+' ↑'+fmtRate(tx);}).join(' · ');
+    const netDetail=rates.map(n=>esc(n.name)+' ↓'+fmtRate(n.rx)+' ↑'+fmtRate(n.tx)).join(' · ');
     q('#web-sys-net-detail').innerHTML='<div style="font-size:12px;color:var(--th-muted)">'+netLegend+'<span style="margin-left:14px">'+netDetail+'</span></div>';
     const _newNet={};ifaces.forEach(n=>{_newNet[n.name]={rx_bytes:n.rx_bytes,tx_bytes:n.tx_bytes};});
     _prevNet=_newNet;_prevNetTime=s.timestamp;
@@ -1487,7 +1709,7 @@
   async function refreshSystemStats(full=false){
     if(statsLoading)return;
     statsLoading=true;
-    try{const data=await api('/system/stats'+(full?'':'?light=1'));if(data){sysStats=data;renderSystemBar();renderSystemPanel();}}catch{}finally{statsLoading=false;}
+    try{const data=await api('/system/stats'+(full?'':'?light=1'));if(data){sysStats=data;renderSystemBar();if(full)renderSystemPanel();}}catch{}finally{statsLoading=false;}
   }
   setInterval(()=>{if(document.hidden||leavingSession)return;refreshSystemStats(state.stage===5);},1000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!leavingSession)loadTasks().catch(showError);});

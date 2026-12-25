@@ -294,6 +294,74 @@ def test_ambiguous_import_does_not_supply_a_reference(console):
     assert _scores(store, _target(store, provider='vendor'))['arxivmath']['status'] == '缺少基线'
 
 
+@pytest.mark.parametrize('mode', ['eval', 'perf'])
+def test_imported_vendor_overrides_official_role_for_both_views_but_not_raw_task(console, mode):
+    client, store, _ = console
+    tid = _run(console, mode, official=True, provider='reclassified')
+    _run(console, mode, provider='vendor')
+    if mode == 'eval':
+        store.execute("INSERT INTO baselines VALUES('legacy','arxivmath',70,?,'t0')", ('task:' + tid,))
+    items = client.get('/api/comparisons/' + mode).json()['items']
+    assert next(i for i in items if i['task_id'] == tid)['is_official']
+    assert _target(store, provider='reclassified')['is_official']
+    for kind in ('vendor_test', 'official_test'):
+        result = client.post('/api/baselines/import', json=dict(
+            task_id=tid, kind=kind, model='glm-5.4 · ' + kind if mode == 'eval' else 'glm-5.4'))
+        assert result.status_code == 200, result.text
+        # A vendor designation and a subsequent conflicting import both exclude
+        # this batch from automatic original selection, even for an official object.
+        items = client.get('/api/comparisons/' + mode).json()['items']
+        assert not next(i for i in items if i['task_id'] == tid)['is_official']
+        assert not _target(store, provider='reclassified')['is_official']
+        target = _target(store, provider='vendor')
+        section = assessment.report(store, target['id'], {}, {})['sections'][mode]
+        assert section['reference_id'] == 'none' and not section['references']
+        assert assessment.raw(store, store.task(tid))['task']['is_official']
+
+
+def test_suggestion_skips_failed_supplier_datasets_but_allows_manual_reference(console):
+    _, store, _ = console
+    match = _run(console, official=True)
+    other = _run(console, official=True)
+    vendor = _run(console)
+    _publish(store, match, _score(.80))
+    _publish(store, other, _score(.77, 'mmlu_pro'))
+    _publish(store, vendor, _score(.75), _score(None, 'mmlu_pro', success=False))
+    target = _target(store, is_official=False)
+    row = _scores(store, target)['arxivmath']
+    assert (row['reference_id'], row['delta']) == (match, -5)
+    rows = _scores(store, target, reference_id=other)
+    assert rows['arxivmath']['delta'] is None and rows['mmlu_pro']['reference_id'] == other
+    _publish(store, match, _score(None, success=False))
+    assert assessment.report(store, target['id'], {}, {})['sections']['eval']['reference_id'] == 'none'
+
+
+def test_suggestion_excludes_planned_supplier_stages_and_keeps_manual_choice(console):
+    _, store, _ = console
+    match = _run(console, 'perf', official=True)
+    other = _run(console, 'perf', official=True)
+    vendor = _run(console, 'perf')
+    _stats(store, match, .5, 86)
+    _stats(store, vendor, .52, 90)
+    # Only the newer reference ran concurrency 8.
+    folder = _stage(store, other, 1)
+    folder.rename(folder.with_name('parallel_8_number_4'))
+    _stage(store, other, 8)
+    execution = store.task(vendor)['execution']
+    execution['stages'] = [dict(bucket='32k', parallel=p, number=4) for p in (1, 8)]
+    store.task_update(vendor, execution=execution)
+    target = _target(store, is_official=False)
+    auto = assessment.report(store, target['id'], {}, {})['sections']['perf']
+    assert auto['reference_id'] == match
+    measured, missing = auto['data']['stages']
+    assert missing['state'] == 'not_run'
+    assert _metric(measured, 'ttft')['delta'] == 4
+    assert _metric(measured, 'tps', 'P5')['delta'] == 4.65
+    manual = assessment.report(store, target['id'], {}, {}, references={'perf': other})['sections']['perf']
+    assert manual['reference_id'] == other
+    assert _metric(manual['data']['stages'][0], 'ttft')['delta'] is None
+
+
 def test_partial_official_import_only_provides_selected_stages(console):
     client, store, _ = console
     original = _run(console, 'perf', provider='legacy-origin')

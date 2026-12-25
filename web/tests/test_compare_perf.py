@@ -201,6 +201,7 @@ def test_independent_live_measurements_use_work_only_while_running(console, monk
     assert (row['planned'], row['sent'], row['success_count']) == (4, 4, 4)
     assert row['ttft']['平均值'] == row['ttft']['P50'] == 2.5
     assert row['ttft']['P95'] == 3.85 and row['tps']['平均值'] == row['tps']['P50'] == 25
+    assert row['tps']['P5'] == 11.5
     assert 'ignored-payload' not in json.dumps(row)
     # A cached item from another scene or a previous request count is not evidence.
     task = store.task(tid)
@@ -209,12 +210,14 @@ def test_independent_live_measurements_use_work_only_while_running(console, monk
         task['perf_results'] = [{**cached, **patch}]
         row, = compare_perf.single(root, task)['stages']
         assert row['tps']['平均值'] is row['ttft']['P95'] is None
+        assert 'P5' not in row['tps']
     (live / 'benchmark_stream_stats.json').write_text(json.dumps(dict(total=4, success=4, rate_p50=52)))
     row, = client.get(url).json()['measurement']['stages']
     assert row['tps']['P50'] == 52 and row['ttft']['P95'] is None
     store.execute("UPDATE tasks SET status='succeeded' WHERE id=?", (tid,))
     row, = client.get(url).json()['measurement']['stages']
     assert row['tps']['P50'] == 90  # published artifacts, never stale work
+    assert row['tps']['P5'] == _load(store)['tps']['P5'] == 65
 
 
 @pytest.mark.parametrize('link', ['work', 'work/perf', 'work/perf/results'])
@@ -263,6 +266,7 @@ def test_event_path_and_frozen_counts_match_across_reports_and_saved_measurement
     row = _load(store)
     assert row['planned'] is row['sent'] is row['success_count'] is row['success'] is None
     assert row['tps']['P50'] == 100  # archived percentiles are still usable
+    assert row['tps']['P5'] == 50
 
 
 def test_zero_success_retains_counts_but_no_placeholder_metrics(console):

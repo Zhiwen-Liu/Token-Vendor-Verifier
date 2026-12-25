@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
-from . import assessment_perf, baselines, compare_consistency, compare_eval, compare_perf, engine
+from . import assessment_perf, baselines, compare_consistency, compare_eval, compare_origin, compare_perf, engine
 from . import interface_archives as archives
 from . import perf_measurements
 
@@ -67,8 +67,7 @@ def _batch(task, *, origin='', standard='', side=None):
     oid = obj.get('id') or config.get('object_id') or side.get('object_id') or ''
     classification = task.get('archive_classification') or {}
     kind = side.get('source_kind') or classification.get('source_kind') or opts.get('sync-archive-source-kind')
-    official = (kind == 'official' if kind else
-                obj.get('is_official') is True or origin == 'official_test')
+    official = kind == 'official' if kind else compare_origin.is_official(obj, origin)
     frozen = classification.get('standard_model') or opts.get('sync-archive-standard-model')
     model = _model(config.get('standard_model') or side.get('standard_model') or frozen
                    or standard or opts.get('admission-model') or requested)
@@ -205,14 +204,15 @@ def _imports(store):
     scores = defaultdict(list)
     for row in store.rows('SELECT * FROM baselines ORDER BY updated DESC'):
         kind, _, tid = row['source'].removesuffix(':raw').partition(':')
-        if kind in ('official_test', 'vendor_test') and tid:
+        if kind in ('official_test', 'vendor_test') and tid and compare_eval._number(row['score']) is not None:
             origins[tid].add((kind, ''))
             scores[tid].append(row)
     for row in perf_measurements.measurements(store):
-        if row['kind'] in ('official_test', 'vendor_test') and row['task_id']:
+        if (row['kind'] in ('official_test', 'vendor_test') and row['task_id']
+                and row['bucket'] in engine.BUCKETS and row['parallel']):
             origins[row['task_id']].add((row['kind'], row['model']))
             measurements[row['task_id']].append(row)
-    return {tid: next(iter(values)) for tid, values in origins.items() if len(values) == 1}, measurements, scores
+    return {tid: compare_origin.imported_identity(values) for tid, values in origins.items()}, measurements, scores
 
 
 def _read(store, task, imported, *, all_results=False):
@@ -361,10 +361,10 @@ def _suggested(record, candidate):
     if record.batch['protocol'] != candidate.batch['protocol']:
         return False
     if record.batch['mode'] == 'eval':
-        wanted = {row['id'] for row in record.data['scores']}
+        wanted = {row['id'] for row in record.data['scores'] if row['score'] is not None}
         return any(row['id'] in wanted and row['score'] is not None and not row.get('skipped')
                    for row in candidate.data['scores'])
-    scenes = {_row_key(row) for row in record.data['stages']}
+    scenes = {_row_key(row) for row in record.data['stages'] if row['eligible']}
     stages = [row for row, _, _ in candidate.data['sources']]
     return (all(row['eligible'] and row['success_count'] == row['total'] for row in stages)
             and any(_row_key(row) in scenes for row in stages))
