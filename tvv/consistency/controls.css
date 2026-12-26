@@ -23,6 +23,8 @@
     overflow:hidden;
     white-space:nowrap;
     appearance:none;
+  }
+  :is(#tvv-concept,#report,#qr-report) :is(select:not([multiple]):not([size]),.th-dropdown-btn,.tvv-expand) {
     /* Draw the same chevron inside the report's restrictive sandbox. */
     background-image:linear-gradient(45deg,transparent 42%,var(--control-muted) 43% 64%,transparent 65%),
                      linear-gradient(-45deg,transparent 42%,var(--control-muted) 43% 64%,transparent 65%);

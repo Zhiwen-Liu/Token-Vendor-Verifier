@@ -54,6 +54,11 @@ def test_model_picker_across_objects_channels_and_modes(console):
         page.click('#request-a .tvv-recent button')
         expect(page.locator('#th-model')).to_have_value('alias')
         expect(page.locator('#th-standard-model')).to_have_value('glm-5.4')
+        page.click('#request-a .tvv-expand')
+        expect(page.locator('#choices-a')).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(page.locator('#choices-a')).to_be_hidden()
+        expect(page.locator('#th-model')).to_be_focused()
         assert not fetched
         page.click('#request-a .tvv-discover')
         expect(page.locator('#choices-a')).to_be_visible()
@@ -96,7 +101,15 @@ def test_model_picker_across_objects_channels_and_modes(console):
         expect(page.locator('#th-model')).to_have_value('')
         expect(page.locator('#th-provider-name')).to_have_value('测试网关')
         expect(page.locator('#request-a .tvv-recent')).to_be_hidden()
-        page.set_viewport_size(dict(width=390, height=850))
-        assert page.locator('#th-target-panel').evaluate('e => e.scrollWidth <= e.clientWidth + 1')
+        for width in (1366, 390):
+            page.set_viewport_size(dict(width=width, height=850))
+            assert page.locator('#th-target-panel').evaluate('e => e.scrollWidth <= e.clientWidth + 1')
+            for side in ('a', 'b'):
+                row = page.locator(f'#request-{side} .tvv-request-row')
+                field = row.locator('input').bounding_box()
+                arrow = row.locator('.tvv-expand').bounding_box()
+                assert abs(arrow['x'] + arrow['width'] - field['x'] - field['width']) <= 1
+                assert abs(arrow['y'] - field['y']) <= 1
+                assert arrow['width'] >= 32
         assert errors == []
         browser.close()

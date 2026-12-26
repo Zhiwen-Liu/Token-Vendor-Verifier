@@ -1,14 +1,15 @@
 #tvv-concept .th-target-grid .th-target-fields {grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 #tvv-concept .th-target-grid .th-target-fields .th-wide {grid-column:1/-1;min-width:0}
-#tvv-concept .tvv-request-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:stretch}
-#tvv-concept .tvv-request-row input {border-radius:7px 0 0 7px;min-width:0}
-#tvv-concept .tvv-request-row button {font-size:13px;background:var(--th-panel);border:1px solid var(--th-line);border-radius:7px;color:var(--th-accent);padding:0 12px}
-#tvv-concept .tvv-request-row .tvv-expand {border-left:0;border-radius:0 7px 7px 0;margin-right:10px;font-size:16px}
+#tvv-concept .tvv-request-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+#tvv-concept .tvv-request-row input[type=text] {grid-area:1/1;padding-right:40px}
+#tvv-concept .tvv-request-row .tvv-expand {grid-area:1/1;justify-self:end;width:36px;padding:0;border:0;border-radius:7px;background-color:transparent}
+#tvv-concept .tvv-request-row .tvv-expand:is(:hover,:focus-visible,:active) {--control-muted:var(--th-accent);box-shadow:none;transform:none}
+#tvv-concept .tvv-request-row .tvv-discover {font-size:13px;background:var(--th-panel);border:1px solid var(--th-line);border-radius:7px;color:var(--th-accent);padding:0 12px}
 #tvv-concept .tvv-request-row button:disabled {color:var(--th-muted);opacity:.6}
 #tvv-concept .tvv-choices {padding:10px;border:1px solid var(--th-line);border-radius:8px;background:var(--th-panel);box-shadow:0 4px 14px #0c22320d}
 #tvv-concept .tvv-choice-rows {max-height:238px;overflow:auto;margin-top:8px;font-weight:400;color:var(--th-muted);font-size:13px}
 #tvv-concept .tvv-choice-rows button {background:none;display:flex;text-align:left;justify-content:space-between;gap:12px;align-items:baseline;border:none;border-radius:6px;padding:9px;width:100%;color:var(--th-ink);overflow-wrap:anywhere}
-#tvv-concept .tvv-choice-rows button:hover, #tvv-concept .tvv-request-row button:enabled:hover {background:var(--th-tint)}
+#tvv-concept .tvv-choice-rows button:hover, #tvv-concept .tvv-request-row .tvv-discover:enabled:hover {background:var(--th-tint)}
 #tvv-concept .tvv-choice-rows small {color:var(--th-muted);text-align:right}
 #tvv-concept .tvv-recent {display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--th-muted);font-weight:400}
 #tvv-concept .tvv-recent button {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:transparent;border:0;color:var(--th-accent);padding:3px 0}
@@ -17,6 +18,6 @@
 #tvv-concept .tvv-request label small {font-weight:400;margin-left:6px}
 @media(max-width:520px){
   #tvv-concept .th-target-grid .th-target-fields {grid-template-columns:minmax(0,1fr)}
-  #tvv-concept .tvv-request-row button {padding-inline:7px}
+  #tvv-concept .tvv-request-row .tvv-discover {padding-inline:7px}
 }
 #tvv-concept .tvv-group {color:var(--th-muted);font-size:12px;line-height:1.55;font-weight:500;overflow-wrap:anywhere}

@@ -38,6 +38,24 @@ def browser_page(client):
         assert not errors
 
 
+def test_archive_summary_stays_with_its_picker(console):
+    record(console[:2], 'glm-5.3', '智谱原厂 GLM-5.3')
+    with browser_page(console[0]) as page:
+        page.click('.th-stages [data-stage="2"]')
+        page.click('[data-interface-op="compare"]')
+        summary = page.locator('#interface-archive-a-summary')
+        expect(summary).to_contain_text('智谱原厂 GLM-5.3')
+        expect(summary.locator('.th-arc-coverage dt')).to_contain_text(['Chat Completions', 'Messages', 'Responses'])
+        for width in (1366, 761, 390, 320):
+            page.set_viewport_size(dict(width=width, height=900))
+            picker = page.locator('#interface-archive-a-btn').bounding_box()
+            card = page.locator('#interface-archive-a-card').bounding_box()
+            box = summary.bounding_box()
+            assert 0 < box['y'] - (picker['y'] + picker['height']) <= 24
+            assert 0 < (card['y'] + card['height']) - (box['y'] + box['height']) <= 24
+            assert page.locator('#th-target-grid').evaluate('g => g.scrollWidth <= g.clientWidth + 1')
+
+
 def test_shared_target_survives_reloading_all_non_interface_forms(console):
     with browser_page(console[0]) as page:
         page.click('.th-stages [data-stage="2"]')

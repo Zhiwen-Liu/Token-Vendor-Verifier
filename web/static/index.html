@@ -35,19 +35,22 @@
 #tvv-concept .th-meter{margin:8px 0}#tvv-concept .th-meter progress{display:block;width:100%;height:8px;accent-color:var(--th-accent)}#tvv-concept .th-meter[data-warn] progress{accent-color:#e8a630}#tvv-concept .th-meter[data-danger] progress{accent-color:#d64545}#tvv-concept .th-meter-label{display:flex;justify-content:space-between;font-size:12px;color:var(--th-muted);margin-top:4px}
 #tvv-concept .interface-check-table td{height:auto;padding:10px 8px;text-align:left;vertical-align:top;border-bottom:1px solid var(--th-line);overflow-wrap:anywhere}#tvv-concept .interface-check-table{table-layout:fixed;min-width:580px}#tvv-concept .interface-check-table th{padding:10px 8px;text-align:left}#tvv-concept .interface-check-table th:last-child{width:90px}
 #tvv-concept #th-target-panel>.th-mode{margin-top:0;margin-bottom:16px}
-#tvv-concept .th-target-grid.is-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
-#tvv-concept .is-pair>.th-target-card{min-width:0;display:grid;grid-template-rows:auto 1fr auto;padding:18px;border:1px solid var(--th-line);border-radius:9px;border-top:3px solid var(--th-accent)}
+#tvv-concept .th-target-grid.is-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:16px;margin-top:16px}
+#tvv-concept .is-pair>.th-target-card{min-width:0;padding:18px;border:1px solid var(--th-line);border-radius:9px;border-top:3px solid var(--th-accent)}
 #tvv-concept .is-pair>#interface-target-b-card{border-top-color:#8463c4}
 #tvv-concept .th-target-heading{display:flex;align-items:center;gap:9px;margin-bottom:18px}
 #tvv-concept .th-target-heading small{font-size:12px;color:var(--th-muted);font-weight:400;margin-left:auto}
 #tvv-concept .th-target-letter{display:inline-grid;place-items:center;width:27px;height:27px;border-radius:6px;background:var(--th-tint);color:var(--th-accent);font-size:13px}
 #tvv-concept #interface-target-b-card .th-target-letter{background:#f0ebfa;color:#7651ad}
-#tvv-concept .is-pair .th-target-fields{grid-template-columns:1fr;gap:14px}
-#tvv-concept .is-pair .th-target-choice{min-height:86px}
+#tvv-concept #interface-record-target-card .th-target-fields{grid-template-columns:minmax(0,1fr)}
+@media(max-width:1059px){#tvv-concept .is-pair .th-target-fields{grid-template-columns:minmax(0,1fr)}}
+@media(min-width:761px){#tvv-concept .is-pair .th-target-choice:has(+ .th-target-fields){min-height:86px}}
+@media(max-width:360px){#tvv-concept .th-target-heading{flex-wrap:wrap}#tvv-concept .th-target-heading small{width:100%}}
+#tvv-concept .th-target-card>.th-space:empty{margin-top:0}
 #tvv-concept .is-pair .th-object-picker{flex-wrap:nowrap;gap:8px}
 #tvv-concept .is-pair .th-object-picker .th-field{min-width:0}
-#tvv-concept .is-pair #th-new-object{flex-shrink:0;min-height:40px}
-@media(max-width:760px){#tvv-concept .th-target-grid.is-pair{grid-template-columns:1fr}#tvv-concept .is-pair>.th-target-card{padding:15px}#tvv-concept .is-pair .th-target-choice{min-height:0}}
+#tvv-concept .is-pair :is(#th-new-object,#interface-manage-archives){flex-shrink:0;min-height:40px}
+@media(max-width:760px){#tvv-concept .th-target-grid.is-pair{grid-template-columns:1fr}#tvv-concept .is-pair>.th-target-card{padding:15px}}
 #tvv-concept .th-dropdown-btn[aria-expanded=true]{border-color:var(--th-accent);box-shadow:0 0 0 3px rgba(43,90,215,0.12)}
 #tvv-concept .th-dropdown-btn:disabled{background-color:var(--th-bg);color:var(--th-muted);cursor:not-allowed;box-shadow:none}
 #tvv-concept .th-dropdown-item{position:relative;padding-right:36px}
@@ -91,8 +94,13 @@
 #tvv-concept .th-arc-badge.is-official{background:var(--th-tint);color:var(--th-accent)}
 #tvv-concept .th-arc-alert{margin-top:12px;padding:12px 14px;border-radius:8px;border:1px solid light-dark(#e9c786,#6e5320);background:light-dark(#fff9ec,#262014);color:light-dark(#795515,#f3d082);font-size:13px}
 #tvv-concept .th-arc-alert-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-#tvv-concept .th-arc-proto-strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-#tvv-concept .th-arc-proto-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;background:var(--th-bg);border:1px solid var(--th-line);font-size:12px;font-variant-numeric:tabular-nums}
+#tvv-concept .th-arc-summary{display:grid;gap:12px;padding:14px;border:1px solid var(--th-line);border-radius:8px;background:var(--th-bg);font-size:13px;overflow-wrap:anywhere}
+#tvv-concept .th-arc-summary>div{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#tvv-concept .th-arc-summary dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 16px;margin:0}
+#tvv-concept .th-arc-summary dt{color:var(--th-muted)}
+#tvv-concept .th-arc-summary dd{margin:0}
+#tvv-concept .th-arc-summary .th-arc-coverage{grid-template-columns:minmax(0,1fr) auto;border-block:1px solid var(--th-line);padding-block:12px}
+#tvv-concept .th-arc-coverage dd{text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
 #tvv-concept .th-arc-case-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
 #tvv-concept .th-arc-case-table th,#tvv-concept .th-arc-case-table td{padding:7px 8px;text-align:left;border-bottom:1px solid var(--th-line);vertical-align:middle}
 #tvv-concept .th-arc-case-table td{color:var(--th-text)}
@@ -172,7 +180,7 @@
             </div>
             <p class="th-note" id="interface-archive-a-note">可到「基线管理 → 接口存档」导入已有结果，或在「采集 / 重测存档」中重新实测。</p>
           </div>
-          <label id="interface-replay-ref" class="th-check" hidden><input type="checkbox" id="interface-latest">改用当前存档（默认复用原任务参考快照）</label>
+          <label id="interface-replay-ref" class="th-check th-space" hidden><input type="checkbox" id="interface-latest">改用当前存档（默认复用原任务参考快照）</label>
           <div id="interface-archive-a-summary" class="th-space"></div>
         </section>
         <section id="interface-target-a-card" class="th-target-card" aria-label="测试对象配置">
@@ -189,7 +197,7 @@
             <label for="th-model">请求模型 <small class="th-note">实际发送的模型 ID</small></label>
             <div class="tvv-request-row">
               <input type="text" maxlength="300" id="th-model" data-native="MODEL_NAME" placeholder="输入模型 ID，或从列表选择" autocomplete="off">
-              <button type="button" class="tvv-expand" aria-label="展开或收起候选模型" aria-controls="choices-a" aria-expanded="false">⌄</button>
+              <button type="button" class="tvv-expand" aria-label="展开或收起候选模型" aria-controls="choices-a" aria-expanded="false"></button>
               <button type="button" class="tvv-discover">获取模型列表</button>
             </div>
             <div class="tvv-choices" id="choices-a" hidden>
@@ -230,7 +238,7 @@
             <label for="interface-model-b">请求模型 <small class="th-note">实际发送的模型 ID</small></label>
             <div class="tvv-request-row">
               <input type="text" maxlength="300" id="interface-model-b" placeholder="输入模型 ID，或从列表选择" autocomplete="off">
-              <button type="button" class="tvv-expand" aria-label="展开或收起候选模型" aria-controls="choices-b" aria-expanded="false">⌄</button>
+              <button type="button" class="tvv-expand" aria-label="展开或收起候选模型" aria-controls="choices-b" aria-expanded="false"></button>
               <button type="button" class="tvv-discover">获取模型列表</button>
             </div>
             <div class="tvv-choices" id="choices-b" hidden>

@@ -223,30 +223,30 @@ window.TVVInterface = function({
       .filter(Boolean).join(' · ');
   }
 
-  function archiveSummaryMarkup(arc, labelPrefix = '') {
+  function archiveSummaryMarkup(arc) {
     if (!arc) return '';
-    const pills = protocolOrder.map(p => {
+    const details = [
+      ['标准模型', arc.standard_model !== arc.model && arc.standard_model],
+      ['请求模型', arc.model],
+      ['供应商', arc.provider_name !== 'unknown' && arc.provider_name],
+      ['渠道', arc.channel],
+    ].filter(([, value]) => value).map(([label, value]) => '<dt>' + label + '</dt><dd>' + esc(value) + '</dd>').join('');
+    const coverage = protocolOrder.map(p => {
       const cov = arc.protocol_coverage?.[p];
       if (!cov || !cov.total) return '';
-      return '<span class="th-arc-proto-pill">' + esc(meta.protocols[p]) + ' <strong>' + cov.valid + '/' + cov.total + '</strong></span>';
+      return '<dt>' + esc(meta.protocols[p]) + '</dt><dd>' + cov.valid + '/' + cov.total + '</dd>';
     }).join('');
     const warnParts = [];
     if (arc.replay_count) warnParts.push('<span class="th-arc-badge is-valid">可离线复核 ' + arc.replay_count + ' 项</span>');
     if (arc.recapture_count) warnParts.push('<span class="th-arc-badge is-warn">需重采 ' + arc.recapture_count + ' 项</span>');
     if (arc.expired_count) warnParts.push('<span class="th-arc-badge is-warn">超 ' + (meta?.expiry_days || 30) + ' 天 ' + arc.expired_count + ' 项</span>');
     const tagCls = arc.mixed ? 'is-warn' : arc.source_kind === 'official' ? 'is-official' : 'is-miss';
-    return '<div style="padding:10px 12px;border-radius:8px;background:var(--th-bg);border:1px solid var(--th-line);font-size:12px">'
-      + '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">'
-      + (labelPrefix ? '<span class="th-small">' + esc(labelPrefix) + '</span>' : '')
-      + '<strong>' + esc(arc.name) + '</strong>'
-      + '<span class="th-arc-badge ' + tagCls + '">' + esc(configSourceLabel(arc)) + '</span>'
-      + (arc.standard_model && arc.standard_model !== arc.model ? '<span class="th-small">标准模型 ' + esc(arc.standard_model) + '</span>' : '')
-      + (arc.model ? '<span class="th-small">请求模型 ' + esc(arc.model) + '</span>' : '')
-      + (arc.provider_name && arc.provider_name !== 'unknown' ? '<span class="th-small">供应商 ' + esc(arc.provider_name) + '</span>' : '')
-      + (arc.channel ? '<span class="th-arc-badge is-miss">渠道 ' + esc(arc.channel) + '</span>' : '')
-      + '</div>'
-      + '<div class="th-arc-proto-strip">' + pills + '</div>'
-      + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">'
+    return '<div class="th-arc-summary">'
+      + '<div><strong>' + esc(arc.name) + '</strong>'
+      + '<span class="th-arc-badge ' + tagCls + '">' + esc(configSourceLabel(arc)) + '</span></div>'
+      + (details ? '<dl>' + details + '</dl>' : '')
+      + (coverage ? '<dl class="th-arc-coverage" aria-label="各协议有效用例数与总数">' + coverage + '</dl>' : '')
+      + '<div>'
       + '<span class="th-small">有效 ' + arc.valid_count + '/' + arc.total_catalog + ' 项 · 最近更新 ' + esc(shortDate(arc.last_captured_at)) + '</span>'
       + warnParts.join('')
       + '</div></div>';
