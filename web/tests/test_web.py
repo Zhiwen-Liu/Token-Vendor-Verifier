@@ -38,6 +38,23 @@ def add_object(c, key='secret-original-123'):
     return r.json()
 
 
+def test_console_compression_preserves_data_and_access_headers(client):
+    c, _ = client
+    for path in ('/', '/app.js', '/api/interface/catalog'):
+        plain = c.get(path, headers={'Accept-Encoding': 'gzip;q=0, identity'})
+        encoded = c.get(path, headers={'Accept-Encoding': 'gzip, deflate'})
+        assert encoded.status_code == plain.status_code == 200
+        assert 'content-encoding' not in plain.headers
+        assert encoded.headers['content-encoding'] == 'gzip'
+        assert encoded.headers['cache-control'] == 'no-store'
+        assert 'accept-encoding' in encoded.headers['vary'].lower()
+        assert encoded.content == plain.content
+        assert 0 < encoded.num_bytes_downloaded < len(plain.content)
+    partial = c.get('/app.js', headers={'Accept-Encoding': 'gzip', 'Range':'bytes=0-4999'})
+    assert partial.status_code == 206 and 'content-encoding' not in partial.headers
+    assert len(partial.content) == 5000
+
+
 def spec(obj):
     return {'object_id': obj['id'], 'model': 'test/model', 'mode': 'eval', 'protocol': 'openai', 'datasets': ['arxivmath'], 'options': {}}
 

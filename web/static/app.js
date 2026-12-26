@@ -455,6 +455,11 @@
     if(btn.disabled)return;
     const menu=btn.closest('.th-dropdown').querySelector('.th-dropdown-menu');closeDropdowns();
     menu.hidden=false;btn.setAttribute('aria-expanded','true');
+    const bounds=btn.getBoundingClientRect();
+    const below=window.innerHeight-bounds.bottom-12,above=bounds.top-12;
+    const flip=below<Math.min(260,menu.scrollHeight+2)&&above>below;
+    menu.toggleAttribute('data-above',flip);
+    menu.style.maxHeight=Math.min(260,Math.max(88,flip?above:below))+'px';
     const items=[...menu.querySelectorAll('.th-dropdown-item:not(:disabled)')];
     const selected=edge==='first'?items[0]:edge==='last'?items.at(-1):items.find(i=>i.getAttribute('aria-selected')==='true')||items[0];
     if(selected){selected.focus({preventScroll:true});selected.scrollIntoView({block:'nearest'});}
@@ -547,9 +552,9 @@
   }
   const objectVersion=id=>state.connections.find(c=>c.id===id)?.updated;
   let objectRequest=0;
-  async function loadObjects(background=false){
+  async function loadObjects(background=false,initial){
     const request=++objectRequest;
-    const objects=await api('/objects');
+    const objects=initial?.objects??await api('/objects');
     if(request!==objectRequest)return;
     if(background&&JSON.stringify(objects)===JSON.stringify(state.connections))return;
     const replaced=id=>id&&objectVersion(id)!==objects.find(c=>c.id===id)?.updated;
@@ -559,7 +564,7 @@
     state.connectionsLoaded=true;
     if(changedA||!objects.some(c=>c.id===state.connectionId))state.connectionId='';
     if(changedB)interfaceUI.clearTargetB();
-    await targetUI.reload();
+    await targetUI.reload(initial?.targets);
     // Returning to a tab can dispatch both focus and visibilitychange. A second
     // identical response must not cancel rendering the first one.
     if(state.connections!==objects)return;
@@ -1672,8 +1677,13 @@
       if(state.mode==='perf'&&(state.replay||saved?.fields?.['th-tokenizer']))lastModel=tokenizerKey();
       syncAllDropdowns();
       render();
-      const meta=await api('/meta');
-      await interfaceUI.load(saved?.interface?{...saved.interface,protocol:saved.interface.protocol||saved.fields?.['th-protocol']}:undefined);
+      // Fetch independent resources together, but restore the target selection only
+      // after interface defaults, archive choices and any replay are in place.
+      const [meta,objects,targets,job]=await Promise.all([
+        api('/meta'),api('/objects'),api('/targets'),api('/environment'),
+        interfaceUI.load(saved?.interface?{...saved.interface,protocol:saved.interface.protocol||saved.fields?.['th-protocol']}:undefined),
+        loadTasks(),references.load().catch(showError)
+      ]);
       if(state.replay?.spec.mode==='consistency')interfaceUI.replay(state.replay,saved.interface);
       evalscopePolicy=meta.evalscope_policy||'1.9.0';renderEnginePolicy();
       for(const [id,value] of meta.judge_defaults?[['th-judge-model',meta.judge_defaults.model],['th-judge-url',meta.judge_defaults.url]]:[]){
@@ -1691,8 +1701,8 @@
         renderDatasets();update();
       }
       if(!meta.engine.ready){q('#web-status').textContent='页面已就绪。可在下方分别检查、准备运行环境和数据。';q('#web-status').hidden=false;}
-      await Promise.all([loadObjects(),loadTasks(),references.load().catch(showError)]);
-      environmentJob=await api('/environment');
+      await loadObjects(false,{objects,targets});
+      environmentJob=job;
       initialized=true;
       render();
       const firstPage=navigation.start();

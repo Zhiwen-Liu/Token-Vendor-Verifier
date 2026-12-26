@@ -7,11 +7,13 @@
 #tvv-concept .cmp-api-source {position:relative;min-width:0;max-width:calc(100% - 300px)}
 #tvv-concept .cmp-api-source select {
   position:absolute;inset:0;max-width:100%;height:100%;width:100%;
-  padding-right:24px;font-size:14px;color:var(--th-accent);
+  /* The adjacent label wraps the full value. Hide only the duplicated closed text. */
+  padding-right:24px;font-size:14px;color:transparent;overflow:hidden;
 }
+#tvv-concept :where(.cmp-api-source) option {color:var(--th-text)}
 #tvv-concept .cmp-api-source span {
   position:relative;display:block;pointer-events:none;
-  margin:2px 21px 2px 2px;padding:5px 0 5px 10px;border-radius:6px;
+  margin:2px 32px 2px 2px;padding:5px 0 5px 10px;border-radius:6px;
   color:var(--th-accent);background:var(--th-panel);font-weight:550;text-wrap:balance;
 }
 #tvv-concept .cmp-api-reference .cmp-good {font-size:12px;font-weight:550}

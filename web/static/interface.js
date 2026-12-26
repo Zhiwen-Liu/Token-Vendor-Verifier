@@ -835,8 +835,10 @@ window.TVVInterface = function({
       archivesLoaded = true;
       dropdownSig = '';
       lastCatalogKey = '';
-      if (meta) update();
-      renderArchiveManager(focusId);
+      if (meta) {
+        update();
+        renderArchiveManager(focusId);
+      }
     } catch (e) {
       if (request !== archiveRequest) return;
       q('#web-arc-load-error').hidden = false;
@@ -1645,12 +1647,13 @@ window.TVVInterface = function({
 
   return {
     async load(saved) {
-      meta = await api('/interface/catalog');
+      const [catalog] = await Promise.all([api('/interface/catalog'), loadArchives()]);
+      meta = catalog;
       q('#interface-timeout').value = meta.defaults.timeout;
       q('#interface-profile').value = defaultProfile();
       if (saved?.timeout_default === undefined && String(saved?.options?.timeout) === '60') saved = {...saved, options: {...saved.options, timeout: String(meta.defaults.timeout)}};
       renderDropdown('interface-profile', Object.entries(meta.profiles).map(([value, p]) => ({value, label: p.name})), activeProfile());
-      await loadArchives();
+      if (archivesLoaded) renderArchiveManager();
       if (!saved?.options?.operation && archives.some(a => a.profile === activeProfile())) op = 'compare';
       restore(saved);
       update();

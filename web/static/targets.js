@@ -208,9 +208,9 @@ window.TVVTargets = function ({q, state, api, targetB}) {
       a.updateDiscovery();
       b.updateDiscovery();
     },
-    async reload() {
+    async reload(initial) {
       const id = ++reloadId;
-      const response = await api('/targets');
+      const response = initial ?? await api('/targets');
       if (id !== reloadId) return;
       prefs = response;
       a.restore({reset:true});

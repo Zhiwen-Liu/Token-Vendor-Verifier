@@ -60,6 +60,28 @@ def dropdown(page, name, value):
     page.click(f'#th-{name}-menu [data-dropdown-value="{value}"]')
 
 
+def test_dropdown_fits_the_viewport_and_keeps_keyboard_focus(config_page):
+    page, _ = config_page
+    page.set_viewport_size({'width': 390, 'height': 630})
+    page.click('[data-mode="perf"]')
+    trigger = page.locator('#th-bucket-btn')
+    menu = page.locator('#th-bucket-menu')
+    for align, above in [('end', True), ('start', False)]:
+        trigger.evaluate('(el,block) => el.scrollIntoView({block})', align)
+        trigger.press('ArrowDown')
+        expect(menu).to_be_visible()
+        assert menu.evaluate("el => el.hasAttribute('data-above')") == above
+        page.keyboard.press('End')
+        assert menu.evaluate("""el=>{
+            const box=el.getBoundingClientRect(), item=document.activeElement.getBoundingClientRect();
+            return box.top>=0 && box.bottom<=innerHeight && el.contains(document.activeElement)
+              && item.top>=box.top && item.bottom<=box.bottom;
+        }""")
+        page.keyboard.press('Escape')
+        expect(menu).to_be_hidden()
+        expect(trigger).to_be_focused()
+
+
 def test_replay_is_tab_scoped_and_restored_before_submit(console, config_page):
     client, store, oid = console
     page, requests = config_page

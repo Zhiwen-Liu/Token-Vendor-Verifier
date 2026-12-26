@@ -1,0 +1,142 @@
+/* Shared by the console, the sandboxed task view and standalone reports.
+   Keep printed evidence independent of the interactive control sizes. */
+@media screen {
+  :is(#tvv-concept,#report,#qr-report) {
+    --control-border:var(--th-line,#dbe3ef);
+    --control-ink:var(--th-text,#24313d);
+    --control-accent:var(--th-accent,#2b5ad7);
+    --control-fill:var(--th-panel,#fff);
+    --control-tint:var(--th-tint,#edf3ff);
+    --control-muted:var(--th-muted,#637183);
+    --control-height:36px;
+    --control-ring:0 0 0 3px rgb(43 90 215 / 13%);
+    --menu-shadow:0 8px 24px rgb(23 35 59 / 14%);
+  }
+  :is(#tvv-concept,#report,#qr-report) :is(select:not([multiple]):not([size]),.th-dropdown-btn) {
+    box-sizing:border-box;
+    min-height:var(--control-height);
+    border-radius:7px;
+    cursor:pointer;
+    padding-inline:11px 32px;
+    text-align:left;
+    text-overflow:ellipsis;
+    overflow:hidden;
+    white-space:nowrap;
+    appearance:none;
+    /* Draw the same chevron inside the report's restrictive sandbox. */
+    background-image:linear-gradient(45deg,transparent 42%,var(--control-muted) 43% 64%,transparent 65%),
+                     linear-gradient(-45deg,transparent 42%,var(--control-muted) 43% 64%,transparent 65%);
+    background-position:right 16px center,right 11px center;
+    background-size:5px 6px;
+    background-repeat:no-repeat;
+  }
+  :is(#tvv-concept,#report,#qr-report) :is(select,.th-dropdown-btn):disabled {
+    background-color:var(--th-bg,#f6f8fb);
+    color:var(--control-muted);
+    cursor:not-allowed;
+  }
+  :is(#tvv-concept,#report,#qr-report) :is(select,.th-dropdown-btn,input[type=search]):enabled:hover {
+    border-color:var(--control-accent);
+  }
+  :is(#tvv-concept,#report,#qr-report) :is(select,.th-dropdown-btn,input[type=search]):focus {
+    outline:none;
+    border-color:var(--control-accent);
+    box-shadow:var(--control-ring);
+  }
+  #tvv-concept :is(.th-dropdown-menu,.tvv-choices) {
+    border:1px solid var(--control-border);
+    border-radius:9px;
+    box-shadow:var(--menu-shadow);
+    overscroll-behavior:contain;
+  }
+  #tvv-concept .th-dropdown .th-dropdown-menu {padding:4px}
+  #tvv-concept .th-dropdown-menu[data-above] {top:auto;bottom:calc(100% + 4px)}
+  #tvv-concept .th-dropdown .th-dropdown-item {
+    min-height:var(--control-height);
+    padding:8px 32px 8px 10px;
+    border-radius:5px;
+    white-space:normal;
+    overflow-wrap:anywhere;
+    font-size:14px;
+  }
+  #tvv-concept .th-dropdown .th-dropdown-item:hover {box-shadow:none;background:var(--control-tint)}
+  #tvv-concept :is(.th-mode,.th-op-tabs) button[aria-pressed],
+  #tvv-concept :is(.cmp-button,.ev-btn,.th-link-button,.th-save-button),
+  #report .hero .export-html-btn {
+    min-height:var(--control-height);
+    border-radius:7px;
+    font-size:13px;
+    line-height:1.5;
+  }
+  #tvv-concept :is(.th-mode,.th-op-tabs) button[aria-pressed=false] {
+    background-color:var(--control-fill);
+    color:var(--control-ink);
+  }
+  :is(#report,#tvv-concept) #qa-task-export {
+    font-size:13px;
+    padding-inline:8px 25px;
+    background-position:right 12px center,right 7px center;
+  }
+  #tvv-concept :is(.th-mode,.th-op-tabs) button[aria-pressed=true] {
+    font-weight:600;
+    border-color:var(--control-accent);
+    color:var(--control-accent);
+    background-color:var(--control-tint);
+  }
+  #tvv-concept :is(.qa-tabs,.ev-tabs,#arc-detail nav) button[aria-pressed] {
+    border-radius:0;
+    border-bottom-width:3px;
+    font-weight:550;
+    box-shadow:none;
+  }
+  #tvv-concept :is(.qa-tabs,.ev-tabs,#arc-detail nav) button[aria-pressed=true] {
+    color:var(--control-accent);
+    border-bottom-color:currentColor;
+  }
+  :is(#tvv-concept,#report,#qr-report) summary:focus-visible {
+    outline:2px solid var(--control-accent);
+    outline-offset:2px;
+  }
+}
+
+/* On touch devices leave the choice list to the platform. Desktop browsers
+   with a customizable select retain native focus, typeahead and form events. */
+@media screen and (pointer:fine) {
+  @supports (appearance:base-select) and selector(select::picker(select)) {
+    :is(#tvv-concept,#report,#qr-report) select:not([multiple]):not([size]),
+    :is(#tvv-concept,#report,#qr-report) select::picker(select) { appearance:base-select }
+    :is(#tvv-concept,#report,#qr-report) select::picker-icon {display:none}
+    :is(#tvv-concept,#report,#qr-report) select::picker(select) {
+      max-height:min(320px,48vh);
+      max-width:min(620px,94vw);
+      padding:4px;
+      margin-block:4px;
+      border-radius:9px;
+      border:1px solid var(--control-border);
+      background:var(--control-fill);
+      box-shadow:var(--menu-shadow);
+      overscroll-behavior:contain;
+    }
+    :is(#tvv-concept,#report,#qr-report) select option {
+      display:flex;
+      align-items:center;
+      gap:10px;
+      padding:8px 10px;
+      min-height:var(--control-height);
+      border-radius:5px;
+      color:var(--control-ink);
+      font:400 14px/1.45 system-ui,sans-serif;
+      white-space:normal;
+      overflow-wrap:anywhere;
+      cursor:pointer;
+    }
+    :is(#tvv-concept,#report,#qr-report) option::checkmark {order:1;margin-left:auto;content:'✓'}
+    :is(#tvv-concept,#report,#qr-report) option:checked {color:var(--control-accent);font-weight:600}
+    :is(#tvv-concept,#report,#qr-report) option:is(:checked,:enabled:hover,:focus-visible) {background:var(--control-tint)}
+    :is(#tvv-concept,#report,#qr-report) option:disabled {color:var(--control-muted);cursor:not-allowed}
+  }
+}
+@media screen and (pointer:coarse) {
+  :is(#tvv-concept,#report,#qr-report) {--control-height:44px}
+  :is(#tvv-concept,#report,#qr-report) select:not([multiple]):not([size]) {font-size:16px}
+}

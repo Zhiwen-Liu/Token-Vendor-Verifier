@@ -65,6 +65,9 @@
     const list = directory.querySelector('.wire-entries');
     const entries = [...list.querySelectorAll('[data-wire-jump]')].map(link => {
       const row = document.getElementById(link.hash.slice(1));
+      // A saved local copy may have a previously active case.
+      row.setAttribute('data-wire-inactive', '');
+      link.setAttribute('aria-current','false');
       const label = link.querySelector('.wire-idx').textContent + ' ' + row.dataset.wireTitle;
       const option = new Option(label + ' · ' + link.querySelector('b').textContent, row.id);
       return {link, row, option};
@@ -72,11 +75,13 @@
     let visible = [], active;
 
     function display(entry) {
-      if (active !== entry) active?.row.classList.remove('wire-located');
-      active = entry;
-      for (const item of entries) {
-        item.row.toggleAttribute('data-wire-inactive', item !== active);
-        item.link.setAttribute('aria-current', String(item === active));
+      if (active !== entry) {
+        active?.row.classList.remove('wire-located');
+        active?.row.setAttribute('data-wire-inactive', '');
+        active?.link.setAttribute('aria-current', 'false');
+        active = entry;
+        active?.row.removeAttribute('data-wire-inactive');
+        active?.link.setAttribute('aria-current', 'true');
       }
       const pos = visible.indexOf(active);
       previous.disabled = pos <= 0;

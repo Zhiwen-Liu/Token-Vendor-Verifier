@@ -2,7 +2,8 @@
  const root=document.getElementById('report');
  function height(){if(window.parent!==window)window.parent.postMessage({type:'tvv-report-height',height:Math.ceil(root.getBoundingClientRect().height)+16},'*');}
  document.querySelectorAll('time').forEach(t=>{const date=new Date(t.textContent);if(!Number.isNaN(date.getTime()))t.textContent=date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' 北京时间';});
- document.addEventListener('toggle',height,true);new ResizeObserver(height).observe(root);height();
+ // A group of disclosures can toggle together. Report the resulting size once per layout.
+ new ResizeObserver(height).observe(root);
  const printButton=document.getElementById('print-report');
  printButton.hidden=window.parent!==window;
  printButton.addEventListener('click',window.tvvPrintReport);

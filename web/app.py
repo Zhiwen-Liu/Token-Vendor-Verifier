@@ -23,6 +23,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.datastructures import Headers
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from typing import Literal
 
@@ -43,6 +45,24 @@ PERF_METRICS = ['TTFT (ms)', 'TPOT (ms)', 'ITL (ms)', 'Output Throughput (tok/s)
 _BUCKET_DIR_RE = re.compile(r'^perf-([0-9a-zA-Z]+)-\d{8}-\d{4}$')
 _PERF_ENRICH_CACHE: dict[tuple, dict] = {}
 _PERF_ENRICH_CACHE_LOCK = threading.Lock()
+
+
+class ConsoleCompression(GZipMiddleware):
+    """Compress large page resources without changing downloads or range responses."""
+    pages = re.compile(
+        r'/(?:[\w-]+\.(?:html|css|js)|api/(?:interface/(?:catalog|archives)|official-baselines|'
+        r'tasks(?:/[a-f0-9]{32}(?:/interface-report)?)?|assessments(?:/[a-f0-9]+)?|'
+        r'comparisons/(?:consistency|eval|perf)))?'
+    )
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] == 'http' and self.pages.fullmatch(scope['path']):
+            headers = Headers(scope=scope)
+            # Only opt in for clients explicitly accepting gzip at the default weight.
+            if ('range' not in headers and b'download=' not in scope['query_string']
+                    and 'gzip' in (v.strip() for v in headers.get('accept-encoding', '').split(','))):
+                return await super().__call__(scope, receive, send)
+        await self.app(scope, receive, send)
 
 
 def _iter_perf_summaries(root: Path) -> list[Path]:
@@ -908,6 +928,7 @@ def create_app(data_dir=None, run_jobs=True):
     app.state.environment = environment
     app.state.auth = auth
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=['*'])
+    app.add_middleware(ConsoleCompression, minimum_size=4096, compresslevel=3)
 
     @app.middleware('http')
     async def local_mutation_guard(request: Request, call_next):
@@ -935,6 +956,12 @@ def create_app(data_dir=None, run_jobs=True):
     async def invalid_fields(request, exc):
         # Pydantic's default errors include the input, which may be an API key.
         return JSONResponse({'detail': '参数格式不正确，请检查表单字段'}, 422)
+
+    @app.get('/controls.css', include_in_schema=False)
+    def shared_controls():
+        # The same stylesheet is embedded into self-contained interface reports.
+        from tvv.consistency import evidence
+        return Response(evidence.controls_css(), media_type='text/css')
 
     @app.get('/login', include_in_schema=False)
     def login_page(request: Request):

@@ -40,7 +40,9 @@
 }
 #tvv-concept .cmp-toolbar .th-save-button {font-size:13px;min-height:36px;padding:7px 14px}
 #tvv-concept .cmp-toolbar label {font-size:13px;max-width:100%;color:var(--th-muted);gap:7px}
-#tvv-concept .cmp-toolbar select {max-width:min(100%,390px);text-overflow:ellipsis;appearance:auto}
+#tvv-concept .cmp-toolbar select {max-width:min(100%,390px);text-overflow:ellipsis}
+#tvv-concept .cmp-toolbar label > select {min-width:min(145px,100%)}
+#tvv-concept .cmp-content[aria-busy=true] {opacity:.58;cursor:progress}
 #tvv-concept .cmp-link {background:transparent;border:0;padding:3px 0;color:var(--th-accent);text-align:inherit;font-size:13px}
 #tvv-concept .cmp-link:hover {text-decoration:underline;text-underline-offset:3px;box-shadow:none}
 #tvv-concept :is(.cmp-muted,.cmp-sub,.cmp-note) {font-size:12px;color:var(--th-muted);font-weight:400}

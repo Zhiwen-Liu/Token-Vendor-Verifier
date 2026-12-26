@@ -155,8 +155,12 @@ def _assets(*names):
     return f'<style>{css}</style><script>{js}</script>'
 
 
+def controls_css():
+    return Path(__file__).with_name('controls.css').read_text(encoding='utf-8')
+
+
 def assets():
-    return _assets('evidence', 'steps')
+    return _assets('evidence', 'steps') + '<style>' + controls_css() + '</style>'
 
 
 def print_assets():

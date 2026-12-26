@@ -515,7 +515,20 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     const prior=s.results;
     if (isInterface && ref) revisions[ref]=prior.comparison.references.find(r=>r.id===ref).revision;
     s.draft=chosen.slice();
-    header(s,'读取对比结果…');
+    const previous=prior && s.screen==='results' ? host.querySelector('.cmp-content') : null;
+    const focus=document.activeElement?.dataset.focus;
+    const scroll=previous?.querySelector('.cmp-scroll')?.scrollLeft;
+    if (previous) {
+      // Keep the displayed rows paired with their original reference while recalculating.
+      const control=previous.querySelector(isInterface?'#cmp-api-source':'select[data-focus="差值对照"]');
+      if (control) control.value=isInterface?prior.comparison.reference:prior.ref;
+      previous.inert=true;
+      previous.setAttribute('aria-busy','true');
+      host.querySelector('[data-focus="adjust"]').disabled=true;
+      const status=el('span','正在切换对照，当前显示上次结果…','cmp-muted');
+      status.setAttribute('role','status');
+      host.querySelector('.cmp-heading').append(status);
+    } else header(s,'读取对比结果…');
     try {
       const response=await api('/comparisons/'+s.mode,'POST',{ids,revisions,reference:s.mode==='perf'?'':ref});
       if (session!==s) return;
@@ -524,12 +537,18 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
       s.columnMenu=false;
       showResults(s);
       if (isInterface && !s.origin) marked.consistency=new Set(ids);
-      host.scrollIntoView({block:'start'});
+      if (!previous) host.scrollIntoView({block:'start'});
     } catch (e) {
       if (session!==s) return;
       s.results=prior;
       if (prior) showResults(s); else picker(s);
       notice(s,e.message,true);
+    } finally {
+      if (previous && session===s) {
+        const grid=host.querySelector('.cmp-scroll');
+        if (grid && scroll) grid.scrollLeft=scroll;
+        if (document.activeElement===document.body) restoreFocus(focus,host.querySelector('#cmp-api-source'));
+      }
     }
   }
   function columns(s,label,options,selected,onChange,draw=()=>refresh(s),parent=host) {

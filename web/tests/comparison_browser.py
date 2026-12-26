@@ -178,8 +178,18 @@ def _check_interface(page, layout, *, direct, child, official, offline, vendor, 
 
     # A narrower official snapshot leaves BASIC unverifiable, never a pass.
     narrow = reference.locator('option', has_text='流式原厂').first.get_attribute('value')
+    previous = reference.input_value()
+    pending = []
+    page.route('**/api/comparisons/consistency', lambda route: pending.append(route), times=1)
     reference.select_option(narrow)
+    expect(host.locator('.cmp-content')).to_have_attribute('aria-busy', 'true')
+    expect(reference).to_have_value(previous)
+    expect(batch(direct).locator('td')).to_have_text(['2 / 2', '1', '0', '1', '0'])
+    expect(host.locator('[data-focus="adjust"]')).to_be_disabled()
+    pending.pop().fallback()
     expect(batch(direct).locator('td')).to_have_text(['1 / 2', '1', '0', '0', '1'])
+    expect(reference).to_have_value(narrow)
+    expect(host.locator('[data-focus="adjust"]')).to_be_enabled()
     expect(batch(child).locator('td')).to_have_text(['0 / 1', '0', '0', '0', '1'])
     expect(table).to_have_count(0)
     host.get_by_role('button', name='查看全部用例').click()
