@@ -40,6 +40,7 @@ def browser_page(client):
 
 def test_shared_target_survives_reloading_all_non_interface_forms(console):
     with browser_page(console[0]) as page:
+        page.click('.th-stages [data-stage="2"]')
         for op in ('direct', 'compare', 'record', 'offline_compare'):
             for mode in ('eval', 'perf'):
                 page.click('[data-mode="consistency"]')
@@ -64,6 +65,7 @@ def test_restore_offline_sources_and_ignore_superseded_plan(console):
     b, _ = record((client, store), 'glm-delta')
     values = {'a': f"task:{a['id']}:a", 'b': f"task:{b['id']}:a"}
     with browser_page(client) as page:
+        page.click('.th-stages [data-stage="2"]')
         def check_sources():
             for side, value in values.items():
                 expect(page.locator('#interface-archive-' + side)).to_have_value(value)

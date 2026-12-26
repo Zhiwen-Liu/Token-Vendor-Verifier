@@ -49,6 +49,7 @@ def config_page(console):
         page.on('pageerror', lambda e: errors.append(str(e)))
         with page.expect_response('**/api/environment'):
             page.goto('http://testserver/')
+        page.click('.th-stages [data-stage="2"]')
         yield page, pending
         browser.close()
     assert not errors

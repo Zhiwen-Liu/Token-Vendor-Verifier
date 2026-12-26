@@ -15,6 +15,29 @@ from web.tests.test_assessment_logic import _run, _score
 from web.tests.test_compare_eval import _publish
 
 
+def test_reload_never_selects_a_placeholder_page(screen):
+    p = screen.page
+    # Observe both the initial HTML and the first render, before the API replies.
+    screen.blocked.update(['/app.js', '/api/meta'])
+    with p.expect_request('**/app.js'):
+        p.reload(wait_until='commit')
+    p.wait_for_selector('#route-loading', state='attached')
+    current = p.locator('.th-stages [aria-current="page"]')
+    visible = p.locator('[data-stage-panel]:visible')
+    assert current.count() == 0
+    expect(visible).to_have_count(0)
+    expect(p.locator('#route-loading')).to_be_visible()
+    with p.expect_request('**/api/meta'):
+        screen.release('/app.js')
+    assert current.count() == 0
+    expect(visible).to_have_count(0)
+    screen.release('/api/meta')
+    expect(visible).to_have_attribute('data-stage-panel', '3')
+    expect(current).to_have_attribute('data-stage', '3')
+    expect(p.locator('[data-history-tab=eval]')).to_have_attribute('aria-pressed', 'true')
+    expect(p.locator('#route-loading')).to_be_hidden()
+
+
 def test_report_link_history_search_and_tabs_survive_reload(screen):
     p, tid = screen.page, screen.a
     search = p.locator('#web-history-search')
@@ -81,7 +104,8 @@ def test_missing_task_and_invalid_hash_fall_back(screen):
     expect(p.locator('#web-feedback')).to_contain_text('移除')
     assert missing not in p.url
     p.goto('http://testserver/#/tasks/../../stop')
-    expect(p.locator('[data-stage-panel="2"]')).to_be_visible()
+    expect(p.locator('[data-stage-panel="1"]')).to_be_visible()
+    expect(p).to_have_url('http://testserver/#/objects')
     assert not any(path.endswith('/stop') for path in screen.counts)
 
 
@@ -135,6 +159,10 @@ def test_open_report_after_login_and_keep_two_tabs_separate(console):
         expect(first).to_have_url(link)
         second=ctx.new_page()
         second.goto(origin+'/')
+        expect(second.locator('[data-stage-panel="1"]')).to_be_visible()
+        expect(second.locator('.th-stages [aria-current="page"]')).to_have_text('测试对象')
+        expect(second).to_have_url(origin+'/#/objects')
+        second.click('.th-stages [data-stage="2"]')
         expect(second.locator('#web-start')).to_be_enabled()
         expect(second.locator('[data-stage-panel="2"]')).to_be_visible()
         second.click('[data-mode="perf"]')

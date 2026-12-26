@@ -38,6 +38,7 @@ def _perf_page(console, post_task):
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('dialog', lambda d: (errors.append(d.message), d.dismiss()))
         page.goto('http://testserver/')
+        page.click('.th-stages [data-stage="2"]')
         page.click('[data-mode="perf"]')
         page.click('#th-test-object-btn')
         page.click(f'#th-test-object-menu [data-dropdown-value="{obj}"]')

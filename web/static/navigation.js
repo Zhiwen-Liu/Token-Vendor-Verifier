@@ -51,7 +51,7 @@ window.TVVNavigation = function ({snapshot, restore, showError}) {
     applying=true;
     let pending;
     try {
-      pending=restore(route||{stage:2},entry,current);
+      pending=restore(route||{stage:1},entry,current);
     } finally {
       applying=false;
     }

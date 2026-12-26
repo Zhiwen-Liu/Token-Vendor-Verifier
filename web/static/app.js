@@ -27,7 +27,7 @@
   const buckets=['1k','9k','16k','32k','64k','128k','200k','512k','1m'];
   const fields=['th-judge-model','th-judge-url','th-sandbox','th-model','th-standard-model','th-protocol','th-provider-name','th-channel','th-perf-command','th-bucket','th-number','th-parallel','th-buckets','th-ladder','th-cooldown','th-success','th-warmup','th-warmup-max-tokens','th-tokenizer','th-limit','th-repeats','th-batch','th-timeout',...buckets.map(b=>'th-n-'+b)];
   let evalscopePolicy='1.9.0';
-  const state={version:7,stage:2,mode:'consistency',historyTab:'consistency',datasets:[],all:false,fields:{},connections:[],connectionsLoaded:false,connectionId:'',taskId:'',replay:null,taskTab:'results'};
+  const state={version:7,stage:1,mode:'consistency',historyTab:'consistency',datasets:[],all:false,fields:{},connections:[],connectionsLoaded:false,connectionId:'',taskId:'',replay:null,taskTab:'results'};
   let editingId='',returnToTest=false,pendingDeleteId='';
   const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const logPctRe=/^(?:\s*\[stderr\]\s*)?(?:[^\n|]{1,120}?:\s*(\d{1,3})%\|[^|\n]*\|.+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s*-\s*evalscope\s*-\s*INFO:\s*[A-Za-z_][A-Za-z0-9_]*\[[^\]\n]+\]\s+(\d{1,3})%\|\s*.*\[Elapsed:.*|(?:Downloading LFS objects|Filtering content|Uploading LFS objects|Updating files|Resolving deltas|Receiving objects|Checking out files|Compressing objects|Counting objects|Writing objects|Downloading|Fetching):\s*(\d{1,3})%\s*\([^)\n]+\).*)$/;
@@ -483,12 +483,20 @@
     const index=e.key==='Home'?0:e.key==='End'?items.length-1:Math.max(0,Math.min(items.length-1,current+(e.key==='ArrowDown'?1:-1)));
     items[index].focus({preventScroll:true});items[index].scrollIntoView({block:'nearest'});
   });
+  function showStage(){
+    const active=[4,7].includes(state.stage)?3:state.stage;
+    qa('[data-stage-panel]').forEach(p=>p.hidden=Number(p.dataset.stagePanel)!==state.stage);
+    qa('.th-stages button').forEach(b=>{
+      if(Number(b.dataset.stage)===active)b.setAttribute('aria-current','page');
+      else b.removeAttribute('aria-current');
+    });
+  }
   let lastScreen='';
   function renderStages({replace=false}={}){
     if(state.stage!==4 && taskView)clearTaskView();
     const obj=state.replay?.object||state.connections.find(c=>c.id===state.connectionId);
-    qa('[data-stage-panel]').forEach(p=>p.hidden=Number(p.dataset.stagePanel)!==state.stage);
-    qa('.th-stages button').forEach(b=>{const s=Number(b.dataset.stage);if(s===([4,7].includes(state.stage)?3:state.stage))b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+    // Startup renders prepare the forms before the URL has selected a page.
+    if(!root.hasAttribute('aria-busy'))showStage();
     comparison.stageChanged();
     assessment.stageChanged();
     if(state.stage===4&&taskView){
@@ -1639,15 +1647,12 @@
   async function init(){
     const loading=q('#route-loading');
     const showPage=()=>{
+      if(loading.hidden)return;
+      showStage();
       loading.hidden=true;
       q('.th-stages').inert=false;
       root.removeAttribute('aria-busy');
     };
-    if(location.hash){
-      loading.hidden=false;
-      q('.th-stages').inert=true;
-      root.setAttribute('aria-busy','true');
-    }
     try{
       let saved=null;
       try{saved=JSON.parse(sessionStorage.getItem('tvv-replay-form')||sessionStorage.getItem('tvv-tab-form')||localStorage.getItem('tvv-test-form')||'null');}catch{}

@@ -156,6 +156,7 @@ def test_queue_controls(console):
         page.route('**/*', intercept)
         page.on('pageerror', lambda exc: errors.append(str(exc)))
         page.goto('http://testserver/')
+        page.click('.th-stages [data-stage="2"]')
         _check_queued(page, obj, perf)
         _check_resume(page, store, original)
         _check_retest(page, parent)
