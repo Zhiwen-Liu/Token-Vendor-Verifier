@@ -1,6 +1,5 @@
 (() => {
   // Embedded reports can contain several completed tasks.
-  const roots = [...document.querySelectorAll('.wire-evidence')];
   async function restore(pre) {
     const button = pre.closest('.wire-code').querySelector('[data-wire-copy]');
     try {
@@ -32,11 +31,10 @@
     status.textContent = ok ? '已复制' : '已选中，请手动复制';
     setTimeout(() => {status.textContent = '';}, 2800);
   }
-  const ready = [window.tvvWireReady];
-  for (const root of roots) {
-    if (root.wireBound) continue;
+  function bind(root) {
+    if (root.wireBound) return;
     root.wireBound = true;
-    ready.push(...[...root.querySelectorAll('[data-wire-gzip]')].map(restore));
+    const ready = [...root.querySelectorAll('[data-wire-gzip]')].map(restore);
     root.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button) return;
@@ -49,8 +47,10 @@
         });
       }
     });
+    return Promise.all(ready);
   }
-  window.tvvWireReady = Promise.all(ready);
+  window.tvvBindEvidence = bind;
+  window.tvvWireReady = Promise.all([window.tvvWireReady, ...Array.from(document.querySelectorAll('.wire-evidence'), bind)]);
 
   function overview(root) {
     const directory = root.querySelector('.wire-directory');
@@ -89,6 +89,7 @@
       picker.disabled = !active;
       if (!active) return;
       picker.value = active.row.id;
+      window.tvvLoadCase?.(active.row);
       // Keep only the directory scrolled to the selected item, not the whole page.
       const rect = active.link.getBoundingClientRect();
       const box = list.getBoundingClientRect();

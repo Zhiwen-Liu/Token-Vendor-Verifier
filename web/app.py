@@ -28,7 +28,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from typing import Literal
 
-from . import compare_eval, compare_perf, comparisons, connectivity, engine, interface, interface_archives, measurements
+from . import compare_eval, compare_perf, comparisons, connectivity, engine, interface, interface_archives, interface_view, measurements
 from .auth import Auth, COOKIE, SESSION_SECONDS
 from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
@@ -51,7 +51,7 @@ class ConsoleCompression(GZipMiddleware):
     """Compress large page resources without changing downloads or range responses."""
     pages = re.compile(
         r'/(?:[\w-]+\.(?:html|css|js)|api/(?:interface/(?:catalog|archives)|official-baselines|'
-        r'tasks(?:/[a-f0-9]{32}(?:/interface-report)?)?|assessments(?:/[a-f0-9]+)?|'
+        r'tasks(?:/[a-f0-9]{32}(?:/interface-(?:report|details))?)?|assessments(?:/[a-f0-9]+)?|'
         r'comparisons/(?:consistency|eval|perf)))?'
     )
 
@@ -1804,18 +1804,37 @@ def create_app(data_dir=None, run_jobs=True):
                 text = tail.split('\n', 1)[1] if '\n' in tail[:-1] else tail
         return {'text': text}
 
-    @app.get('/api/tasks/{task_id}/interface-report')
-    def interface_report(task_id: str, download: int = 0):
+    report_views = interface_view.ReportViews()
+
+    def interface_source(task_id):
         task = store.task(task_id)
         if task['spec']['mode'] != 'consistency': raise HTTPException(404, '此任务没有接口一致性报告')
+        folder = store.directory / 'tasks' / task_id
+        directory = interface_archives._task_results_dir(folder)
+        if folder.is_symlink() or directory.resolve() != folder.resolve() / directory.relative_to(folder):
+            raise HTTPException(409, '接口报告路径无效')
+        return task, directory
+
+    @app.get('/api/tasks/{task_id}/interface-details')
+    def interface_details(task_id: str, version: str, number: int, response: int = 0):
+        task, directory = interface_source(task_id)
+        if task['status'] in ('queued', 'running'):
+            raise HTTPException(409, '任务正在执行，请等待完成')
+        try:
+            return JSONResponse(interface_view.details(directory, task, version, number, response))
+        except (ValueError, KeyError, OSError, TypeError):
+            raise HTTPException(409, '无法读取已保存的接口明细')
+
+    @app.get('/api/tasks/{task_id}/interface-report')
+    def interface_report(task_id: str, download: int = 0, embedded: bool = False):
         from urllib.parse import quote
         from tvv.consistency.report import render
-        folder = task_folder(task_id)
-        report_dir = folder / 'artifacts/consistency'
-        if not (report_dir / 'summary.json').is_file() and (folder / 'work/consistency/results/summary.json').is_file():
-            report_dir = folder / 'work/consistency/results'
+        task, report_dir = interface_source(task_id)
         try:
-            html = render(report_dir, task)
+            if embedded and not download and task['status'] not in ('queued', 'running'):
+                html = report_views.page(report_dir, task)
+            else:
+                html = render(report_dir, task)
         except (ValueError, KeyError, OSError, TypeError):
             raise HTTPException(409, '报告数据损坏或不完整，无法生成页面')
         if download:

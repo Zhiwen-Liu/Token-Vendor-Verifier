@@ -1,5 +1,5 @@
 window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback, datasets, withButton, onBaselineNavigate = () => {}}) {
-  let catalog, mode = 'interface';
+  let catalog, pending, mode = 'interface', selection = 0;
   const labels = {seed:'原有初始值',manual:'手工',task:'待确认来源',official_test:'原厂 API 实测',vendor_test:'供应商实测',official:'上游副本'};
 
   const evalUI = window.TVVEvalBaselines({
@@ -19,9 +19,25 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
   }
 
   const active = () => mode === 'eval' ? evalUI : mode === 'perf' ? perfUI : null;
-  function show(tab) {
+  async function show(tab) {
     mode = tab;
-    if (catalog) return active()?.open();
+    const ticket = ++selection;
+    if (!active()) return;
+    const panel = q('#web-bl-' + tab + '-panel');
+    if (!catalog) {
+      panel.inert = true;
+      panel.setAttribute('aria-busy', 'true');
+      try {
+        await reload();
+      } catch (error) {
+        if (ticket === selection) showError(error);
+        return;
+      } finally {
+        panel.inert = false;
+        panel.removeAttribute('aria-busy');
+      }
+    }
+    if (ticket === selection) return active().open();
   }
 
   function importTask(button) {
@@ -49,16 +65,14 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     };
     dialog.showModal();
   }
-  async function reload() {
-    catalog = await api('/official-baselines');
+  function reload() {
+    if (!pending) pending = api('/official-baselines').then(data => { catalog = data; })
+      .finally(() => { pending = null; });
+    return pending;
   }
 
   return {source, show, importTask,
     baselineRoute: () => active()?.baselineRoute(),
-    restoreBaseline: route => catalog && active()?.restoreBaseline(route),
-    async load() {
-      await reload();
-      show(mode);
-    }
+    restoreBaseline: route => catalog && active()?.restoreBaseline(route)
   };
 };

@@ -7,7 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from web.interface_archives import get_archive_case
 from web.tests.perf_browser import seed_performance
-from web.tests.test_review_regressions import record
+from web.tests.test_review_regressions import BASIC, STREAM, record
 from web.tests.test_versioned_baselines import console
 
 
@@ -54,6 +54,80 @@ def test_archive_summary_stays_with_its_picker(console):
             assert 0 < box['y'] - (picker['y'] + picker['height']) <= 24
             assert 0 < (card['y'] + card['height']) - (box['y'] + box['height']) <= 24
             assert page.locator('#th-target-grid').evaluate('g => g.scrollWidth <= g.clientWidth + 1')
+
+
+def test_report_and_baseline_requests_follow_visible_tabs(console):
+    task, _ = record(console[:2], 'sample')
+    with browser_page(console[0]) as page:
+        paths = []
+        page.on('request', lambda req: paths.append(urlsplit(req.url).path))
+        page.goto(f'http://testserver/#/tasks/{task["id"]}/config')
+        expect(page.locator('#web-task-config')).to_be_visible()
+        paths.clear()
+        page.reload()
+        expect(page.locator('#web-task-config')).to_be_visible()
+        path = f'/api/tasks/{task["id"]}'
+        assert paths.count(path) == 1
+        assert '/api/official-baselines' not in paths
+        assert '/api/interface/plan' not in paths
+        assert path + '/interface-report' not in paths
+        page.click('[data-task-tab=results]')
+        expect(page.frame_locator('#interface-report-frame').locator('#wire-overview')).to_be_visible()
+        page.click('[data-task-tab=config]')
+        page.click('[data-task-tab=results]')
+        assert paths.count(path + '/interface-report') == 1
+        page.click('.th-stages [data-stage="6"]')
+        page.click('[data-bl-tab=eval]')
+        expect(page.locator('#ev-models')).to_be_visible()
+        page.click('[data-bl-tab=perf]')
+        expect(page.locator('#pf-band')).to_be_visible()
+        assert paths.count('/api/official-baselines') == 1
+
+
+def test_report_case_switch_retry_and_response_cache(console):
+    client, _, _ = console
+    task, _ = record(console[:2], 'sample', cases=(BASIC, STREAM))
+    with browser_page(client) as page:
+        requests, delayed = [], []
+
+        def details(route):
+            requests.append(route.request.url)
+            if len(requests) == 1:
+                delayed.append(route)
+            elif len(requests) == 2:
+                route.fulfill(status=503, json={'detail': '稍后重试'})
+            else:
+                route.fallback()
+
+        page.route('**/interface-details?*', details)
+        page.click('.th-stages [data-stage="3"]')
+        page.click(f'[data-view-task="{task["id"]}"]')
+        frame = page.frame_locator('#interface-report-frame')
+        entries = frame.locator('.wire-entries [data-wire-jump]')
+        expect(frame.locator('#case-001 .wire-step').first).to_be_visible()
+        expect(frame.locator('#case-002 .wire-step')).to_have_count(0)
+        assert requests == []
+        with page.expect_request('**/interface-details?*'):
+            entries.last.click()
+        expect(frame.locator('#case-002 .wire-wait')).to_be_visible()
+        entries.first.click()
+        url = urlsplit(requests[0])
+        delayed[0].fulfill(json=client.get(url.path, params=url.query).json())
+        expect(frame.locator('#case-002 .wire-step').first).to_be_attached()
+        expect(frame.locator('#case-001')).to_be_visible()
+        entries.last.click()
+        frame.locator('#case-002 .wire-step > summary').first.click()
+        raw = frame.locator('#case-002 .wire-raw').filter(has_text='完整响应').first
+        assert len(requests) == 1
+        raw.locator('summary').click()
+        expect(raw).to_contain_text('稍后重试')
+        raw.get_by_role('button', name='重试').click()
+        expect(raw.locator('pre')).to_be_visible()
+        assert len(requests) == 3 and 'response=1' in requests[2]
+        raw.locator('summary').click()
+        raw.locator('summary').click()
+        expect(raw.locator('pre')).to_be_visible()
+        assert len(requests) == 3
 
 
 def test_shared_target_survives_reloading_all_non_interface_forms(console):

@@ -1,6 +1,6 @@
 /* Interface consistency testing: 4 execution modes (compare archive / offline compare / record archive / live direct) + Archive Manager. */
 window.TVVInterface = function({
-  root, api, esc, legacyProtocol, objects, objectsReady, replayTargetB, replay, isActive,
+  root, api, esc, legacyProtocol, objects, objectsReady, replayTargetB, replay, isActive, isConfigVisible,
   changed, showError, withButton, renderDropdown, setDropdown, getRetest, onBaselineNavigate = () => {},
   feedback, displayDate, tasks: getTasks, currentTask: getCurrentTask, exportTask, navigateToStage, onTaskCreated, selectLiveTarget, onTargetBChanged,
 }) {
@@ -683,7 +683,7 @@ window.TVVInterface = function({
   function update() {
     if (!isActive()) return;
     syncTargets();
-    if (!meta) return;
+    if (!meta || !isConfigVisible()) return;
     applyModeLayout();
     const profile = activeProfile();
     q('#interface-profile').value = profile;
@@ -1566,7 +1566,23 @@ window.TVVInterface = function({
     // for actions, and the console supplies the task identity and download URL.
     const task = getCurrentTask();
     if (!task || task.id !== frame.dataset.taskId || ['queued','running'].includes(task.status)) return;
-    if (e.data?.type === 'tvv-report-ready') {
+    if (e.data?.type === 'tvv-report-details') {
+      const {version, number, response} = e.data;
+      const port = e.ports[0];
+      if (!port || !Number.isSafeInteger(number) || !Number.isSafeInteger(response) ||
+          typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version)) return;
+      try {
+        const path = '/tasks/' + encodeURIComponent(task.id) + '/interface-details?'
+          + new URLSearchParams({version, number, response});
+        const rows = await api(path);
+        if (frame === q('#interface-report-frame')) port.postMessage({rows});
+      } catch (error) {
+        port.postMessage({error:error.message});
+      } finally {
+        port.close();
+      }
+    } else if (e.data?.type === 'tvv-report-ready') {
+      q('#interface-report-loading')?.remove();
       const unavailable = !supportsArchive(task) ? '旧套件 · 仅查看报告'
         : !task.interface_results?.cases?.length ? '暂无可转存的接口证据' : '';
       frame.contentWindow.postMessage({type:'tvv-report-controls', unavailable, canRetest:!!getRetest().can(task)}, '*');
@@ -1602,16 +1618,16 @@ window.TVVInterface = function({
   }
 
   function results(task, caseId) {
-    const url = '/api/tasks/' + encodeURIComponent(task.id) + '/interface-report' +
-      (caseId ? '#case=' + esc(encodeURIComponent(caseId)) : '');
+    const url = '/api/tasks/' + encodeURIComponent(task.id) + '/interface-report';
     if (['queued', 'running'].includes(task.status)) {
       const done = task.interface_results?.cases?.length || 0;
       return '<p class="th-note">接口一致性测试正在执行中（已采集 ' + done + ' 项），完成后自动展示完整报告' + (task.interface_results ? '；也可 <a href="' + url + '" target="_blank" rel="noopener">在新窗口查看当前进度报告</a>' : '') + '。</p>';
     }
     if (!task.interface_results) return '<p class="th-note">未找到该任务的接口结果摘要，请在「报告与日志」中核对原始文件。</p>';
     const saveHost = '<div id="task-save-archive-host">' + renderTaskSavePanel(task) + '</div>';
-    return saveHost
-      + '<iframe id="interface-report-frame" data-task-id="' + esc(task.id) + '" title="接口一致性报告" src="' + url + '" style="width:100%;height:1000px;border:0;border-radius:12px;background:#f6f8fb"></iframe>';
+    const source = url + '?embedded=1' + (caseId ? '#case=' + esc(encodeURIComponent(caseId)) : '');
+    return saveHost + '<div class="th-report-view"><div id="interface-report-loading" role="status">正在加载报告总览…</div>'
+      + '<iframe id="interface-report-frame" data-task-id="' + esc(task.id) + '" title="接口一致性报告" src="' + source + '" style="width:100%;height:1000px;border:0;border-radius:12px;background:#f6f8fb"></iframe></div>';
   }
 
   async function startOfflineCompare() {

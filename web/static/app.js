@@ -72,7 +72,7 @@
   });
   const interfaceUI=window.TVVInterface({
     root,api,esc,
-    isActive:()=>state.mode==='consistency',onBaselineNavigate,
+    isActive:()=>state.mode==='consistency',isConfigVisible:()=>state.stage===2,onBaselineNavigate,
     legacyProtocol:()=>q('#th-protocol').value||'openai',
     objects:()=>state.connections,
     objectsReady:()=>state.connectionsLoaded,
@@ -726,10 +726,15 @@
       if(key)[...rows.querySelectorAll('button,input')].find(el=>el.dataset[key]===focused.dataset[key])?.focus({preventScroll:true});
     }
   }
-  async function loadTasks(){
+  let lastTaskList='';
+  async function loadTasks(background=false){
     if(tasksRequest)return tasksRequest;
     tasksRequest=(async()=>{
-      tasks=await api('/tasks');
+      const latest=await api('/tasks');
+      const snapshot=JSON.stringify(latest);
+      if(background && tasksKnown && snapshot===lastTaskList && !hasActiveTasks())return;
+      lastTaskList=snapshot;
+      tasks=latest;
       renderHistory();
       if(displayedTask())retest.refreshLinks(currentTask);
       interfaceUI.history(tasks);tasksKnown=true;renderTaskAvailability();
@@ -1131,7 +1136,8 @@
     q('[data-task-tab="results"]').hidden=waiting;
     for(const tab of ['results','config','reports'])q('#web-task-'+tab).hidden=selectedTab!==tab;
     qa('[data-task-tab]').forEach(b=>{b.disabled=false;b.setAttribute('aria-pressed',String(b.dataset.taskTab===selectedTab));});
-    let results=t.spec.mode==='consistency'?interfaceUI.results(t,state.reportCase):'';
+    // A link to configuration or logs should not start a hidden report request.
+    let results=t.spec.mode==='consistency'&&selectedTab==='results'?interfaceUI.results(t,state.reportCase):'';
     if(t.independent&&t.measurement){
       const m=t.measurement, measured=m.scores?.length||m.stages?.length;
       results=measured?'<div class="cmp-single" id="task-measurement"></div>':
@@ -1305,6 +1311,11 @@
     const resultsKey=t.id+':'+results+(t.measurement?JSON.stringify(t.measurement):'');
     if(!keepSameFrame&&resultsKey!==lastResultsMarkup){
       q('#web-task-results').innerHTML=results;
+      const frame=q('#interface-report-frame');
+      frame?.addEventListener('load',()=>{
+        // Also clear the placeholder when the server returns an error document.
+        if(frame===q('#interface-report-frame'))q('#interface-report-loading')?.remove();
+      },{once:true});
       const measured=q('#task-measurement');
       if(measured){
         const opts=t.spec.options, provider=opts['provider-name'];
@@ -1423,6 +1434,7 @@
       if(view.logRequest===request)view.logRequest=null;
     }
   }
+  let initialTask;
   async function refreshTask(){
     // Each opening has its own identity, including an A → B → A round trip.
     const view=taskView;
@@ -1435,7 +1447,9 @@
     }
     view.loading=true;
     try{
-      const task=await api('/tasks/'+id);
+      const early=initialTask;
+      initialTask=null;
+      const task=await (early?.id===id ? early.request : api('/tasks/'+id));
       if(view!==taskView || state.stage!==4)return;
       if(task.id!==id)throw new Error('任务编号发生变化，请重新打开报告。');
       const prevStatus=currentTask?.status;
@@ -1552,7 +1566,16 @@
         if(state.stage===3)navigation.record({replace:true});
         return;
       }
-      if(b.dataset.stage){state.stage=Number(b.dataset.stage);returnToTest=false;render();if(state.stage===3)await withButton(b,'加载历史…',loadTasks);if(state.stage===5)refreshSystemStats(true);if(state.stage===6){switchBaselineTab(currentBlTab);}return;}
+      if(b.dataset.stage){
+        state.stage=Number(b.dataset.stage);
+        returnToTest=false;
+        if(state.stage===2)render();
+        else renderStages();
+        if(state.stage===3)await loadTasks(true);
+        if(state.stage===5)refreshSystemStats(true);
+        if(state.stage===6)switchBaselineTab(currentBlTab);
+        return;
+      }
       if(b.dataset.mode){state.mode=b.dataset.mode;render();save();invalidateChecks();}
     }catch(error){showError(error);}
   });
@@ -1614,16 +1637,16 @@
       if(route.operation&&route.operation!==interfaceUI.operation())interfaceUI.restoreOperation(route.operation);
     }
     if(route.stage===3&&route.mode)state.historyTab=route.mode;
-    render();
+    if(route.stage===2)render();
+    else renderStages();
     if(route.stage===2){
       invalidateChecks();
     }else if(route.stage===3){
       await assessment.restoreHistory({sub:route.sub,filters:entry.filters});
-      if(current())renderHistory();
     }else if(route.stage===5){
       refreshSystemStats(true);
     }else if(route.stage===6){
-      await switchBaselineTab(route.tab);
+      await switchBaselineTab(route.tab, {initial:root.hasAttribute('aria-busy')});
       if(!current()||state.stage!==6||currentBlTab!==route.tab)return;
       const panel=route.tab==='interface'?interfaceUI:references;
       await panel.restoreBaseline({sub:route.sub,filters:entry.filters});
@@ -1677,12 +1700,18 @@
       if(state.mode==='perf'&&(state.replay||saved?.fields?.['th-tokenizer']))lastModel=tokenizerKey();
       syncAllDropdowns();
       render();
+      const route=navigation.initialRoute();
+      if(route?.stage===4){
+        const request=api('/tasks/'+route.id);
+        request.catch(()=>{}); // refreshTask handles errors if this route is still current.
+        initialTask={id:route.id,request};
+      }
       // Fetch independent resources together, but restore the target selection only
       // after interface defaults, archive choices and any replay are in place.
       const [meta,objects,targets,job]=await Promise.all([
         api('/meta'),api('/objects'),api('/targets'),api('/environment'),
         interfaceUI.load(saved?.interface?{...saved.interface,protocol:saved.interface.protocol||saved.fields?.['th-protocol']}:undefined),
-        loadTasks(),references.load().catch(showError)
+        loadTasks()
       ]);
       if(state.replay?.spec.mode==='consistency')interfaceUI.replay(state.replay,saved.interface);
       evalscopePolicy=meta.evalscope_policy||'1.9.0';renderEnginePolicy();
@@ -1706,6 +1735,7 @@
       initialized=true;
       render();
       const firstPage=navigation.start();
+      initialTask=null;
       showPage();
       await firstPage;
       refreshSystemStats();
@@ -1719,17 +1749,17 @@
     }catch(error){showError(error);}
     finally{showPage();}
   }
-  setInterval(()=>{if(document.hidden||leavingSession)return;loadTasks().catch(showError);if(state.stage===4)refreshTask().catch(showError);if(!environmentBusy&&environmentJob?.status==='running')api('/environment').then(job=>{environmentJob=job;renderEnvironment();}).catch(showError);},2000);
+  setInterval(()=>{if(document.hidden||leavingSession||!initialized)return;loadTasks(true).catch(showError);if(state.stage===4)refreshTask().catch(showError);if(!environmentBusy&&environmentJob?.status==='running')api('/environment').then(job=>{environmentJob=job;renderEnvironment();}).catch(showError);},2000);
 
   let currentBlTab='interface';
-  function switchBaselineTab(tab){
+  function switchBaselineTab(tab,{initial=false}={}){
     currentBlTab=tab;
     qa('[data-bl-tab]').forEach(t=>t.setAttribute('aria-pressed',String(t.dataset.blTab===currentBlTab)));
     q('#web-bl-eval-panel').hidden=currentBlTab!=='eval';
     q('#web-bl-perf-panel').hidden=currentBlTab!=='perf';
     q('#web-bl-interface-panel').hidden=currentBlTab!=='interface';
     const loading=references.show(tab);
-    return tab==='interface'?interfaceUI.loadArchives():loading;
+    return tab==='interface'&&!initial?interfaceUI.loadArchives():loading;
   }
   let sysStats=null;
   let _prevNet={},_prevNetTime=0;
@@ -1850,13 +1880,21 @@
     const procs=s.processes||[];
     q('#web-sys-proc-detail').innerHTML=procs.length?'<div class="th-table-wrap"><table><thead><tr><th>标签</th><th>PID</th><th>进程</th><th>CPU 时间</th><th>内存</th><th>线程</th></tr></thead><tbody>'+procs.map(p=>'<tr><td style="text-align:left">'+esc(p.label)+'</td><td>'+p.pid+'</td><td>'+esc(p.comm)+'</td><td>'+p.cpu_seconds+'s</td><td>'+formatBytes(p.rss_bytes)+'</td><td>'+p.threads+'</td></tr>').join('')+'</tbody></table></div>':'<p class="th-note">无活跃子进程</p>';
   }
-  let statsLoading=false;
+  let statsLoading=false, lastStatsPoll=0;
   async function refreshSystemStats(full=false){
     if(statsLoading)return;
     statsLoading=true;
-    try{const data=await api('/system/stats'+(full?'':'?light=1'));if(data){sysStats=data;renderSystemBar();if(full)renderSystemPanel();}}catch{}finally{statsLoading=false;}
+    lastStatsPoll=performance.now();
+    try{const data=await api('/system/stats'+(full?'':'?light=1'));if(data){sysStats=data;renderSystemBar();if(full)renderSystemPanel();}}catch{}finally{
+      statsLoading=false;
+      if(!full&&state.stage===5&&!document.hidden&&!leavingSession)refreshSystemStats(true);
+    }
   }
-  setInterval(()=>{if(document.hidden||leavingSession)return;refreshSystemStats(state.stage===5);},1000);
+  setInterval(()=>{
+    if(document.hidden||leavingSession||!initialized)return;
+    if(state.stage!==5&&!hasActiveTasks()&&performance.now()-lastStatsPoll<4500)return;
+    refreshSystemStats(state.stage===5);
+  },1000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!leavingSession)loadTasks().catch(showError);});
   window.addEventListener('pageshow',event=>{if(event.persisted)window.location.reload();});
   const backTopBtn=q('#web-back-to-top');

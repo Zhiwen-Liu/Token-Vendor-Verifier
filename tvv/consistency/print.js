@@ -86,6 +86,7 @@
   }
   window.addEventListener('afterprint', restore);
   window.tvvPrintReport = async () => {
+    if (window.tvvPreparePrint && !await window.tvvPreparePrint()) return;
     await window.tvvWireReady;
     window.print();
     // A dismissed or unavailable print dialog can return without afterprint.

@@ -583,7 +583,7 @@ def _saved_targets(report, task, reference):
     return {'a': live, 'b': {**(task.get('target_b') or {}), **(spec.get('target_b') or {})}}
 
 
-def load_report(directory, task, *, task_folder=None):
+def load_report(directory, task, *, task_folder=None, number=0):
     """Read saved rows only. Historical tasks can also have a task-level reference snapshot."""
     report=read(directory,'summary.json')
     if not report: return {}, {}, []
@@ -594,7 +594,10 @@ def load_report(directory, task, *, task_folder=None):
     reference_rows={c['id']:c for c in reference.get('cases',[])}
     targets=_saved_targets(report, task, reference)
     rows=[]
-    for entry in report.get('cases',[]):
+    entries = report.get('cases', [])
+    for position, entry in enumerate(entries, 1):
+        if number and position != number:
+            continue
         stored=read(directory,entry['id']+'.json') or entry
         if operation in {'direct','offline_compare'}:
             a={**(stored.get('platform_a') or {}), **read(directory,entry['id']+'.a.json')}
@@ -603,9 +606,13 @@ def load_report(directory, task, *, task_folder=None):
             a=stored if operation=='record' else reference_rows.get(entry['id'],{})
             b={} if operation=='record' else stored
         rows.append((entry,a,b))
-    existing={r[0]['id'] for r in rows}
+    existing={entry['id'] for entry in entries}
+    position = len(entries)
     for id in spec.get('case_ids',[]):
         if id in existing: continue
+        position += 1
+        if number and position != number:
+            continue
         # A stopped task may have saved an exchange before its case reached the summary.
         a, b = {}, {}
         if operation in {'direct','offline_compare'}:
@@ -853,7 +860,38 @@ def _case_navigation(total, numbers, label):
         yield '<nav class="wire-nav wire-screen">' + ''.join(links) + '</nav>'
 
 
-def render(directory, task):
+def case_body(c, a, b, paired, explanation, findings, *, defer_raw=False):
+    s = case_status(c, a, paired)
+    bad = s != ('consistent' if paired else 'complete')
+    comparison = c.get('comparison', {})
+    sev = comparison.get('severity') if paired and s == 'different' and comparison.get('severity') in SEVERITY_RANK else ''
+    parts = []
+    parts.append(case_purpose(c, a, b))
+    concl_cls='case-conclusion'+(' has-issues' if bad else '')+(' sev-'+sev.lower() if sev else '')
+    parts.append('<div class="'+concl_cls+'"><span class="section-label">'+('对比结论' if paired else '采集状态')+'</span><p>'+esc(conclusion_text(c, explanation))+'</p></div>')
+    parts.append(behavior_table(c, a, paired, b))
+    if findings and not comparison.get('behaviors'):
+        parts.append('<div class="findings"><h4>B 与 A 的具体差异</h4>')
+        for f in findings:
+            f_sev=f.get('severity') or ''
+            parts.append('<section class="finding-row'+(' sev-'+f_sev.lower() if f_sev else '')+'"><h5 class="finding-title"><span>'+esc(f['label'])+'</span>'+(severity_badge(f_sev, short=True) if paired and f_sev else '')+'</h5><div class="finding-values"><div><span>平台 A 实际</span><p>'+esc(short(f['a'],400))+'</p></div>')
+            if paired: parts.append('<div><span>平台 B 实际</span><p>'+esc(short(f['b'],400))+'</p></div>')
+            parts.append('</div><p class="finding-meaning">'+esc(f['meaning'])+'</p></section>')
+        parts.append('</div>')
+    parts.append(evidence.render_steps(a,b,paired,status=s,findings=findings,show_differences=False, defer_raw=defer_raw))
+    check_count=len(set(check['id'] for side in (a,b) for check in side.get('checks',[])))
+    parts.append('<details class="all-checks"><summary>查看全部 '+str(check_count)+' 项字段明细</summary>')
+    parts.append('<div class="side-results">')
+    for side,label,letter in [(a,'平台 A','a')]+([(b,'平台 B','b')] if paired else []):
+        parts.append('<section class="side-result"><div class="side-result-heading"><span class="letter '+letter+'">'+letter.upper()+'</span><strong>'+label+' 实际结果</strong>'+'</div><p>'+esc(observation(side))+'</p>')
+        detail=('与相同请求的其他检查项共用本次采集结果。' if side.get('reused_from') else '已保存 '+str(len(side.get('evidence',[])))+' 次请求的响应。') if paired else side_summary(side)
+        if side.get('continuation_note'): detail+=' '+side['continuation_note']
+        parts.append('<p class="observation">'+esc(detail)+'</p></section>')
+    parts.append('</div>'+checks_table(a,b,comparison,paired)+'</details>')
+    return ''.join(parts)
+
+
+def render(directory, task, *, online=''):
     report, targets, rows = load_report(directory, task)
     if not report: return '<!doctype html><meta charset="utf-8"><p>报告尚未生成。</p>'
     spec=report.get('spec') or {}; operation=report.get('operation'); paired=operation!='record'
@@ -864,7 +902,8 @@ def render(directory, task):
     b_name=(targets.get('b') or {}).get('provider_name') or (targets.get('b') or {}).get('name') or ''
     model_tag=(targets.get('a') or {}).get('model') or spec.get('model') or ''
     doc_title='_'.join(p for p in [title, model_tag, (a_name+'_vs_'+b_name) if paired and a_name and b_name else a_name, task['id'][:8]] if p).replace('/', '-').replace(' ', '')
-    parts=['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(doc_title)+'</title><style>',Path(__file__).with_name('report.css').read_text(),'</style></head><body><main id="report" data-wire-report>']
+    version = f' data-wire-version="{esc(online)}"' if online else ''
+    parts=['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(doc_title)+'</title><style>',Path(__file__).with_name('report.css').read_text(),'</style></head><body><main id="report" data-wire-report'+version+'>']
     op_pill = ''
     if operation == 'offline_compare':
         op_pill = ' · 离线对比（0 请求）'
@@ -948,7 +987,7 @@ def render(directory, task):
         parts.append('<p class="notice">本次为单平台接口存档采集，用于记录该平台各用例的真实行为与原始证据，可供后续对比存档与离线互比复用。</p>')
     parts.append(case_browser(rows, paired))
     for number,(c,a,b) in enumerate(rows,1):
-        s=case_status(c,a,paired); bad=s!='consistent' if paired else s!='complete'
+        s=case_status(c,a,paired)
         comparison=c.get('comparison',{}); proto=c.get('protocol') or spec.get('protocol','openai')
         sev=comparison.get('severity') if (paired and s=='different' and comparison.get('severity') in SEVERITY_RANK) else ''
         name=(c.get('name') or c['id']).split('] ',1)[-1]; group={'special':'厂商专属','advanced':'进阶能力'}.get(c.get('group'),'基础能力')
@@ -961,27 +1000,12 @@ def render(directory, task):
             group += ' · 默认行为'
         attrs = case_attrs(number, c, a, paired, explanation, findings)
         parts.append(f'<article class="case" id="case-{number:03}" tabindex="-1" {attrs}><header class="case-header"><div class="case-heading"><div class="case-tags">'+esc(group)+' · '+esc(PROTOCOLS.get(proto,proto))+'</div><h3><span class="case-number">'+str(number).zfill(2)+'</span>'+esc(name)+'</h3></div>'+outcome_badge+'</header>'+next(nav)+'<div class="case-body">')
-        parts.append(case_purpose(c, a, b))
-        concl_cls='case-conclusion'+(' has-issues' if bad else '')+(' sev-'+sev.lower() if sev else '')
-        parts.append('<div class="'+concl_cls+'"><span class="section-label">'+('对比结论' if paired else '采集状态')+'</span><p>'+esc(conclusion_text(c, explanation))+'</p></div>')
-        parts.append(behavior_table(c, a, paired, b))
-        if findings and not comparison.get('behaviors'):
-            parts.append('<div class="findings"><h4>B 与 A 的具体差异</h4>')
-            for f in findings:
-                f_sev=f.get('severity') or ''
-                parts.append('<section class="finding-row'+(' sev-'+f_sev.lower() if f_sev else '')+'"><h5 class="finding-title"><span>'+esc(f['label'])+'</span>'+(severity_badge(f_sev, short=True) if paired and f_sev else '')+'</h5><div class="finding-values"><div><span>平台 A 实际</span><p>'+esc(short(f['a'],400))+'</p></div>')
-                if paired: parts.append('<div><span>平台 B 实际</span><p>'+esc(short(f['b'],400))+'</p></div>')
-                parts.append('</div><p class="finding-meaning">'+esc(f['meaning'])+'</p></section>')
-            parts.append('</div>')
-        parts.append(evidence.render_steps(a,b,paired,status=s,findings=findings,show_differences=False))
-        check_count=len(set(check['id'] for side in (a,b) for check in side.get('checks',[])))
-        parts.append('<details class="all-checks"><summary>查看全部 '+str(check_count)+' 项字段明细</summary>')
-        parts.append('<div class="side-results">')
-        for side,label,letter in [(a,'平台 A','a')]+([(b,'平台 B','b')] if paired else []):
-            parts.append('<section class="side-result"><div class="side-result-heading"><span class="letter '+letter+'">'+letter.upper()+'</span><strong>'+label+' 实际结果</strong>'+'</div><p>'+esc(observation(side))+'</p>')
-            detail=('与相同请求的其他检查项共用本次采集结果。' if side.get('reused_from') else '已保存 '+str(len(side.get('evidence',[])))+' 次请求的响应。') if paired else side_summary(side)
-            if side.get('continuation_note'): detail+=' '+side['continuation_note']
-            parts.append('<p class="observation">'+esc(detail)+'</p></section>')
-        parts.append('</div>'+checks_table(a,b,comparison,paired)+'</details></div></article>')
+        if online and number != 1:
+            parts.append('<p class="wire-wait" role="status">正在加载用例详情…</p>')
+        else:
+            parts.append(case_body(c, a, b, paired, explanation, findings, defer_raw=bool(online)))
+        parts.append('</div></article>')
+    if online:
+        parts.append('<script>' + Path(__file__).with_name('online.js').read_text() + '</script>')
     parts.append(CASE_BROWSER_END + '<footer>仅说明本次用例覆盖的行为。单次测试不代表全部能力或长期稳定性。报告根据已保存的检查和证据生成，查看不会调用模型，也不会修改历史结果。</footer></main><button type="button" id="back-to-top" class="back-top" hidden title="返回顶部" aria-label="返回顶部">↑</button>'+evidence.assets()+evidence.print_assets()+'<script>'+Path(__file__).with_name('report.js').read_text()+'</script></body></html>')
     return ''.join(parts)

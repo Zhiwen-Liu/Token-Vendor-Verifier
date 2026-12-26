@@ -34,6 +34,11 @@
 #tvv-concept .th-monitor-charts{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:14px}#tvv-concept .th-monitor-charts canvas{width:100%;border-radius:6px}@media(max-width:900px){#tvv-concept .th-monitor-charts{grid-template-columns:1fr}}
 #tvv-concept .th-meter{margin:8px 0}#tvv-concept .th-meter progress{display:block;width:100%;height:8px;accent-color:var(--th-accent)}#tvv-concept .th-meter[data-warn] progress{accent-color:#e8a630}#tvv-concept .th-meter[data-danger] progress{accent-color:#d64545}#tvv-concept .th-meter-label{display:flex;justify-content:space-between;font-size:12px;color:var(--th-muted);margin-top:4px}
 #tvv-concept .interface-check-table td{height:auto;padding:10px 8px;text-align:left;vertical-align:top;border-bottom:1px solid var(--th-line);overflow-wrap:anywhere}#tvv-concept .interface-check-table{table-layout:fixed;min-width:580px}#tvv-concept .interface-check-table th{padding:10px 8px;text-align:left}#tvv-concept .interface-check-table th:last-child{width:90px}
+#tvv-concept .th-report-view {position:relative}
+#tvv-concept #interface-report-loading {position:absolute;inset:0 0 auto;padding:26px;color:var(--th-muted);pointer-events:none}
+#tvv-concept #interface-report-loading::after {content:"";display:block;margin-top:20px;height:140px;border-radius:8px;background:repeating-linear-gradient(var(--th-line) 0 14px,transparent 14px 36px)}
+#tvv-concept [data-stage-panel="6"] [aria-busy=true][inert]::before{display:block;content:"正在加载基线…";padding-block:12px;color:var(--th-muted)}
+#tvv-concept [data-stage-panel="6"] [aria-busy=true][inert]>*{visibility:hidden}
 #tvv-concept #th-target-panel>.th-mode{margin-top:0;margin-bottom:16px}
 #tvv-concept .th-target-grid.is-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:16px;margin-top:16px}
 #tvv-concept .is-pair>.th-target-card{min-width:0;padding:18px;border:1px solid var(--th-line);border-radius:9px;border-top:3px solid var(--th-accent)}

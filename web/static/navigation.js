@@ -66,5 +66,5 @@ window.TVVNavigation = function ({snapshot, restore, showError}) {
     if (location.hash) await read();
     else write(true);
   }
-  return {record,start};
+  return {record,start,initialRoute:()=>parse(location.hash)};
 };

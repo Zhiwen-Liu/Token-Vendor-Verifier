@@ -301,8 +301,21 @@ def _card(ev, role, scale):
             f'{_timeline(ev, scale)}</span>')
 
 
-def render_steps(a, b, paired, *, status='', findings=(), show_differences=True):
+def responses(a, b, paired):
+    """Match the displayed order, including missing sides and fallback attempts."""
+    for _, _, exchanges in records(a, b, paired):
+        for role, ev in zip(roles(paired), exchanges):
+            if ev:
+                yield role, ev
+
+
+def response_code(role, ev):
+    return _code(role + '响应体', raw_body(ev), kind='response')
+
+
+def render_steps(a, b, paired, *, status='', findings=(), show_differences=True, defer_raw=False):
     parts = ['<div class="wire-evidence">']
+    response_number = 0
     labels = roles(paired)
     behavior = a.get('behavior_kind') or b.get('behavior_kind')
     for step, occurrence, exchanges in records(a, b, paired):
@@ -341,7 +354,9 @@ def render_steps(a, b, paired, *, status='', findings=(), show_differences=True)
             if ev:
                 parts.append(_timing_detail(ev, role))
                 label = role + ' · ' + raw_label(ev)
-                parts.append(f'<details class="wire-raw"><summary>{escape(label)}</summary>'
-                             + _code(role + '响应体', raw_body(ev), kind='response') + '</details>')
+                response_number += 1
+                body = (f'<p class="wire-wait" role="status" data-wire-response="{response_number}">正在加载响应…</p>'
+                        if defer_raw else response_code(role, ev))
+                parts.append(f'<details class="wire-raw"><summary>{escape(label)}</summary>{body}</details>')
         parts.append('</details>')
     return ''.join(parts) + '</div>'

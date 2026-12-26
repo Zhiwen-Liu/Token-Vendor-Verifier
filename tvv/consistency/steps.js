@@ -1,8 +1,8 @@
 (() => {
   // Without scripting all summaries and their native disclosure controls still work.
-  for (const root of document.querySelectorAll('.wire-evidence')) {
+  function bind(root) {
     const steps = [...root.querySelectorAll(':scope > .wire-step')];
-    if (steps.length < 2 || root.wireStepsBound) continue;
+    if (steps.length < 2 || root.wireStepsBound) return;
     root.wireStepsBound = true;
     // A locally downloaded copy can already contain a rendered switcher.
     const saved = root.querySelector(':scope > .wire-step-tabs');
@@ -30,4 +30,6 @@
     else root.prepend(bar);
     select(Math.max(0, current));
   }
+  window.tvvBindSteps = bind;
+  document.querySelectorAll('.wire-evidence').forEach(bind);
 })();
