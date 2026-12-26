@@ -1,7 +1,7 @@
 /* Interface consistency testing: 4 execution modes (compare archive / offline compare / record archive / live direct) + Archive Manager. */
 window.TVVInterface = function({
   root, api, esc, legacyProtocol, objects, objectsReady, replayTargetB, replay, isActive,
-  changed, showError, withButton, renderDropdown, setDropdown, getRetest,
+  changed, showError, withButton, renderDropdown, setDropdown, getRetest, onBaselineNavigate = () => {},
   feedback, displayDate, tasks: getTasks, currentTask: getCurrentTask, exportTask, navigateToStage, onTaskCreated, selectLiveTarget, onTargetBChanged,
 }) {
   const q = s => root.querySelector(s);
@@ -912,15 +912,16 @@ window.TVVInterface = function({
   }
 
   // ---- Stage 2 Event Listeners ----
-  q('#interface-op-bar').addEventListener('click', e => {
-    const btn = e.target.closest('[data-interface-op]');
-    if (!btn) return;
-    const nextOp = btn.dataset.interfaceOp;
-    if (nextOp === op) return;
+  function selectOperation(nextOp) {
+    if (nextOp === op || !['direct','compare','record','offline_compare'].includes(nextOp)) return false;
     planOrigin = null;
     op = nextOp;
     lastCatalogKey = ''; dropdownSig = ''; previewKey = '';
-    changed();
+    return true;
+  }
+  q('#interface-op-bar').addEventListener('click', e => {
+    const btn = e.target.closest('[data-interface-op]');
+    if (btn && selectOperation(btn.dataset.interfaceOp)) changed();
   });
   q('#interface-back-to-plan').addEventListener('click', () => {
     if (!planOrigin || recordArchiveVal !== planOrigin.id || !findArchive(planOrigin.id)) return;
@@ -1039,7 +1040,7 @@ window.TVVInterface = function({
   // ---- Stage 6 Archive Manager ----
   const manager = window.TVVArchiveManager({
     root, api, esc, shortDate, displayDate, protocolOrder, fmtTokens, getTasks, configure:jumpToCaptureArchive,
-    refresh:loadArchives, feedback,
+    refresh:loadArchives, feedback, onBaselineNavigate,
   });
   function renderArchiveManager(focusId) {
     manager.render(archives, meta, focusId);
@@ -1073,6 +1074,7 @@ window.TVVInterface = function({
       if (e.target.id === 'web-arc-model') {
         closeArchiveDialog();
         renderArchiveManager();
+        onBaselineNavigate();
       }
       if (e.target.id === 'arc-official') {
         manager.showSelection();
@@ -1106,6 +1108,7 @@ window.TVVInterface = function({
             renderArchiveManager(b.dataset.arcCard);
             q('.arc-board aside').scrollTop = scroll;
             q('[data-arc-card][aria-pressed=true]').focus({preventScroll:true});
+            onBaselineNavigate();
           }
           return;
         }
@@ -1654,6 +1657,9 @@ window.TVVInterface = function({
     },
     loadArchives,
     renderArchiveManager,
+    baselineRoute: manager.baselineRoute,
+    restoreBaseline: route => manager.restoreBaseline(archives, meta, route),
+    restoreOperation(nextOp) { selectOperation(nextOp); update(); },
     supportsArchive,
     openTaskSave,
     update,

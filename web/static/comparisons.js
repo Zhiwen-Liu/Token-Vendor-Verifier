@@ -5,6 +5,34 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
   const labels = {consistency: '接口一致性', eval: '效果', perf: '性能'};
   const renderers = {consistency: window.TVVCompareConsistency, eval: window.TVVCompareEval, perf: window.TVVComparePerf};
   let session = null;
+  // History holds only a page-local key. Never serialize selected rows or evidence.
+  const recent = new Map();
+  let nextId = 0;
+  function activate(s) {
+    session = s;
+    recent.delete(s.navigationId);
+    recent.set(s.navigationId,s);
+    if (recent.size > 3) recent.delete(recent.keys().next().value);
+  }
+  function restoreSession(id, inspect) {
+    const s = recent.get(id);
+    if (!s?.screen || (inspect && !s.results?.rows.some(row=>row.task_id===inspect))) return false;
+    if (s!==session) {
+      // Changing the owner prevents an old, delayed response from updating a
+      // revisited comparison. Rebuild from the last displayed selection only.
+      activate({...s});
+      host.replaceChildren();
+      if (s.screen==='results') showResults(session);
+      else picker(session);
+    }
+    session.inspect=inspect;
+    return true;
+  }
+  function restoreNavigation(id) {
+    if (!restoreSession(id,'')) return false;
+    enter();
+    return true;
+  }
 
   function el(tag, text = '', className = '') {
     const node = document.createElement(tag);
@@ -178,6 +206,8 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     if (state.stage===3) renderHistory();
   }
   function enter() {
+    state.historyTab = session.mode;
+    if (session.origin) state.taskTab = session.originTab;
     state.stage = 7;
     renderStages();
     host.scrollIntoView({block:'start'});
@@ -260,7 +290,8 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
   }
   async function open(mode, taskIds, origin, immediate, previous=null) {
     const s = {mode, origin, originTab:previous?.originTab??state.taskTab, scroll:previous?.scroll??window.scrollY, inspect:'', results:null};
-    session = s;
+    s.navigationId=window.performance.timeOrigin.toString(36)+'-'+(++nextId);
+    activate(s);
     enter();
     header(s,'选择对比批次');
     host.append(el('p','正在读取可用批次…','cmp-note'));
@@ -450,6 +481,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
           a[0].channel.localeCompare(b[0].channel,'zh-CN',{numeric:true}))) area.append(batchGroup(s,rows));
   }
   function picker(s,key) {
+    s.screen='picker';
     const focus=key||document.activeElement?.dataset.focus;
     const scroll=host.querySelector('.cmp-interface-batches')?.scrollTop || 0;
     const editing=!!s.results;
@@ -587,6 +619,7 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     restoreFocus(focus);
   }
   function showResults(s) {
+    s.screen='results';
     const {ids,ref,rows}=s.results;
     const isInterface=s.mode==='consistency';
     const head=header(s,s.scope.model+' · '+(isInterface?'接口对比':labels[s.mode]+'对比'));
@@ -701,5 +734,6 @@ window.TVVComparisons = function ({q, api, state, displayDate, renderStages, vie
     if(reference) rows.push(reference);
     embedded(root,'perf',{rows,reference,assessment:true,nameCell},settings);
   }
-  return {history,report,stageChanged,single,performance,origin:()=>session?.origin};
+  return {history,report,stageChanged,single,performance,origin:()=>session?.origin,
+    navigationId:()=>session?.navigationId || '',restoreNavigation,restoreInspection:restoreSession};
 };

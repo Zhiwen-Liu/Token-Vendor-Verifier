@@ -1,5 +1,5 @@
 /* Saved evidence is read in place. Only an explicit handoff opens the live test form. */
-window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, protocolOrder, fmtTokens, getTasks, configure, refresh, feedback}) {
+window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, protocolOrder, fmtTokens, getTasks, configure, refresh, feedback, onBaselineNavigate}) {
   const picker = root.querySelector('#web-arc-model');
   const models = root.querySelector('#web-arc-model-options');
   const cards = root.querySelector('#web-bl-interface-cards');
@@ -20,6 +20,7 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
     plan:'M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10M9 4v4M16 10v4M9 16v4',
   };
   let current = null, meta, tab = 'cases', detail = null;
+  let position = {};
   let intent = '', singleId = '', issuesOnly = false;
   const picked = new Set();
   const catalog = () => meta?.catalogs?.[current.profile] || [];
@@ -72,7 +73,7 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
     </nav>`;
   }
 
-  function render(archives, metadata, focusId, origin) {
+  function render(archives, metadata, focusId, origin, route) {
     meta = metadata;
     const focus = archives.find(a => a.id === focusId);
     const previous = focus ? key(focus) : picker.disabled ? null : picker.value;
@@ -121,7 +122,34 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
         <div id="arc-view"></div>
       </section>
     </div>`;
-    openTab(tab);
+    openTab(route?.sub || tab, route?.filters);
+  }
+
+  function planSelection() {
+    return {id:current.id, updated:current.updated, intent, singleId, issuesOnly, picked:[...picked]};
+  }
+  function baselineRoute() {
+    if (!current) return {sub:'cases', filters:{}};
+    return {sub:tab, filters:tab === 'plan' ? planSelection() : {id:current.id, ...position}};
+  }
+  function restoreBaseline(archives, metadata, {sub, filters = {}}) {
+    if (!archives.length) return;
+    const saved = archives.find(a => a.id === filters.id);
+    if (filters.id && !saved) {
+      feedback('原存档已不可用，请重新选择。', 'warning');
+      sub = 'cases';
+      filters = {};
+    }
+    if (!Object.hasOwn(tabNames, sub)) sub = 'cases';
+    // Reuse the editor's existing version check. Never replay an action or a confirmation.
+    const plan = sub === 'plan' && saved ? {
+      id:saved.id, updated:filters.updated,
+      intent:['fill','refresh'].includes(filters.intent) ? filters.intent : '',
+      singleId:Object.hasOwn(saved.case_statuses, filters.singleId) ? filters.singleId : '',
+      issuesOnly:filters.issuesOnly === true,
+      picked:protocolOrder.filter(p => Array.isArray(filters.picked) && filters.picked.includes(p))
+    } : null;
+    render(archives, metadata, saved?.id, plan, {sub, filters});
   }
 
   function overview(a) {
@@ -198,12 +226,23 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
   }
 
   function showCases(protocol, returnId) {
+    position = {protocol};
     const back = button('cases', 'tab', '← 返回协议概览');
     if (!detail) return readView(path(), arc => caseList(arc, protocol), back);
     q('#arc-view').innerHTML = back + caseList(detail, protocol);
     const previous = [...cards.querySelectorAll('[data-arc-view-case]')].find(b => b.dataset.caseId === returnId);
     previous?.focus({preventScroll:true});
     if (previous) previous.closest('.arc-scroll').scrollTop = previous.closest('.arc-line').offsetTop;
+  }
+
+  function showEvidence(caseId) {
+    position.caseId = caseId;
+    readView(path() + '/cases/' + encodeURIComponent(caseId), evidence, button(caseId, 'back-list', '← 返回用例'));
+  }
+
+  function showDiff(version) {
+    position = {version};
+    readView(path() + '/versions/' + encodeURIComponent(version) + '/diff', diff, button('versions', 'tab', '← 返回版本记录'));
   }
 
   function evidenceBody(label, text) {
@@ -355,17 +394,25 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
     q('[data-arc-go]').disabled = !rows.length;
   }
 
-  function openTab(id) {
+  function openTab(id, filters = {}) {
     tab = id;
+    position = {};
     q('#web-bl-interface-dialog').replaceChildren();
     q('#web-bl-interface-dialog').hidden = true;
     q('#arc-tools').hidden = true;
     q('[data-arc-more]').setAttribute('aria-expanded','false');
     for (const b of cards.querySelectorAll('nav [data-arc-tab]')) b.setAttribute('aria-pressed', String(b.dataset.arcTab === tab));
     const view = q('#arc-view');
-    if (tab === 'versions') readView(path() + '/versions', versions);
-    else if (tab === 'cases') view.innerHTML = overview(current);
-    else {
+    if (tab === 'versions') {
+      if (/^[a-f0-9]{32}$/.test(filters.version)) showDiff(filters.version);
+      else readView(path() + '/versions', versions);
+    } else if (tab === 'cases') {
+      if (!protocols().includes(filters.protocol)) view.innerHTML = overview(current);
+      else if (Object.hasOwn(current.case_statuses, filters.caseId)) {
+        position.protocol = filters.protocol;
+        showEvidence(filters.caseId);
+      } else showCases(filters.protocol);
+    } else {
       view.innerHTML = plan();
       updatePlan();
     }
@@ -382,7 +429,8 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
       if (input.checked) picked.add(input.dataset.arcProtocol);
       else picked.delete(input.dataset.arcProtocol);
       updatePlan();
-    }
+    } else return;
+    onBaselineNavigate({replace:true});
   });
 
   cards.addEventListener('click', event => {
@@ -403,11 +451,11 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
     } else if (d.arcProtocol) {
       showCases(d.arcProtocol);
     } else if (d.arcViewCase) {
-      readView(path() + '/cases/' + encodeURIComponent(d.caseId), evidence, button(d.caseId, 'back-list', '← 返回用例'));
+      showEvidence(d.caseId);
     } else if (d.arcBackList) {
-      showCases(detail.cases.find(c => c.id === d.arcBackList).protocol, d.arcBackList);
+      showCases(position.protocol, d.arcBackList);
     } else if (d.arcDiff) {
-      readView(path() + '/versions/' + encodeURIComponent(d.arcDiff) + '/diff', diff, button('versions', 'tab', '← 返回版本记录'));
+      showDiff(d.arcDiff);
     } else if (d.arcRecaptureCase) {
       resetPlan('refresh', d.caseId);
       openTab('plan');
@@ -419,10 +467,10 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
       q('[data-arc-plan][aria-pressed=true]').focus({preventScroll:true});
     } else if ('arcGo' in d) {
       const selection = selectedCases();
-      if (selection.length) configure(current.id, selection.map(c => c.id), {
-        id:current.id, updated:current.updated, intent, singleId, issuesOnly, picked:[...picked],
-      });
+      if (selection.length) configure(current.id, selection.map(c => c.id), planSelection());
     }
+    if (d.arcTab || d.arcProtocol || d.arcViewCase || d.arcBackList || d.arcDiff || d.arcRecaptureCase) onBaselineNavigate();
+    if (d.arcPlan || d.arcAllProtocols) onBaselineNavigate({replace:true});
   });
 
   // A catalog match is a preview. The server rechecks both sources and reconstructs the evidence.
@@ -463,5 +511,6 @@ window.TVVArchiveManager = function({root, api, esc, shortDate, displayDate, pro
     note.textContent = count ? `共同有效 ${count} 项${Number(older) ? '，其中 ' + older + ' 项证据已超过 30 天' : ''}` : '';
   }
 
-  return {render, key, officialChoices, comparison, showSelection, selectedModel:() => picker.value ? picker.selectedOptions[0]?.text : ''};
+  return {render, key, officialChoices, comparison, showSelection, baselineRoute, restoreBaseline,
+    selectedModel:() => picker.value ? picker.selectedOptions[0]?.text : ''};
 };

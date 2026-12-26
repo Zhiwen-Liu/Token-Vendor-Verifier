@@ -5,7 +5,7 @@ window.TVVScoreLabel = function(col, id) {
 };
 
 // Shared matrix for upstream scores and local measurements.
-window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
+window.TVVEvalTable = function ({grid, models, stats, hint, onCell, onSelect}) {
   const compact = window.matchMedia('(max-width: 750px)');
   const names = {official: '腾讯上游参考', measured: '本地实测基线'};
   const title = col => [col.model, col.provider].filter(Boolean).join(' · ');
@@ -105,6 +105,7 @@ window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
       dialog.close();
       draw();
       grid.scrollLeft = 0;
+      onSelect?.();
     };
     dialog.onclose = () => { dialog.remove(); if (picker === dialog) picker = null; };
     search.oninput();
@@ -228,6 +229,7 @@ window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
   grid.setAttribute('aria-label', '数据集与模型得分');
   compact.addEventListener('change', () => { if (!selected) draw(); });
   return {
+    selection: () => selected && [...selected],
     render(next) {
       const reset = !view || view.mode !== next.mode || view.key !== next.key;
       if (reset) {
@@ -236,6 +238,9 @@ window.TVVEvalTable = function ({grid, models, stats, hint, onCell}) {
         grid.scrollLeft = 0;
       }
       if (reset || view.changesOnly !== next.changesOnly) grid.scrollTop = 0;
+      if (next.selection !== undefined) {
+        selected = Array.isArray(next.selection) && next.selection.length ? new Set(next.selection) : null;
+      }
       view = next;
       draw();
     }

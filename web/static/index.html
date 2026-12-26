@@ -108,6 +108,7 @@
 #tvv-concept .th-evidence-pre{max-height:360px;overflow:auto;padding:10px;border-radius:6px;background:var(--th-bg);border:1px solid var(--th-line);font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:600px){#tvv-concept .th-interface-protocol-head{flex-wrap:wrap;gap:8px;padding:10px 12px}#tvv-concept .th-interface-protocol-toggle{flex-basis:100%;gap:8px}#tvv-concept .th-interface-protocol-actions{margin-left:20px}#tvv-concept .th-interface-protocol-body{padding:8px}}
 </style>
+<style>#tvv-concept[aria-busy="true"] [data-stage-panel]{display:none!important}</style>
 <div id="tvv-concept" aria-label="TVV 测试页面与接口配置保存">
   <div id="web-feedback" class="th-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></div>
   <button type="button" id="web-back-to-top" class="th-back-top" hidden title="返回顶部" aria-label="返回顶部">↑</button>
@@ -141,7 +142,8 @@
         <p class="th-note" id="th-object-list-message" aria-live="polite"></p>
       </section>
       </div>
-      <div data-stage-panel="2">
+      <p id="route-loading" role="status" class="th-note" hidden>正在加载页面…</p>
+      <div data-stage-panel="2" hidden>
       <div class="th-stage-heading"><h2>模型测试配置</h2><p class="th-small">选择测试对象，按框架默认规则配置后开始测试。</p></div>
       <section class="th-panel" id="web-active-task" aria-label="当前测试任务" hidden>
         <div class="tq-header">
@@ -440,6 +442,7 @@
 <div data-stage-panel="4" hidden>
   <div class="cmp-toolbar">
     <button type="button" id="qa-return" class="th-link-button" data-stage="3">返回历史任务</button>
+    <button type="button" class="th-link-button" id="copy-task-link" hidden>复制报告链接</button>
     <button type="button" class="cmp-button" id="cmp-task" hidden>与其他批次对比</button>
     <button type="button" class="th-save-button" id="cmp-resume" hidden>返回对比</button>
   </div>
@@ -603,4 +606,4 @@
     </main>
   </div>
 </div>
-<script src="/archives.js" defer></script><script src="/interface.js" defer></script><script src="/eval-table.js" defer></script><script src="/upstream-baselines.js" defer></script><script src="/eval-baselines.js" defer></script><script src="/perf-table.js" defer></script><script src="/perf-baselines.js" defer></script><script src="/baselines.js" defer></script><script src="/compare-eval.js" defer></script><script src="/compare-perf.js" defer></script><script src="/compare-consistency.js" defer></script><script src="/comparisons.js" defer></script><script src="/targets.js" defer></script><script src="/task-queue.js" defer></script><script src="/retest.js" defer></script><script src="/assessment.js" defer></script><script src="/app.js" defer></script></body></html>
+<script src="/archives.js" defer></script><script src="/interface.js" defer></script><script src="/eval-table.js" defer></script><script src="/upstream-baselines.js" defer></script><script src="/eval-baselines.js" defer></script><script src="/perf-table.js" defer></script><script src="/perf-baselines.js" defer></script><script src="/baselines.js" defer></script><script src="/compare-eval.js" defer></script><script src="/compare-perf.js" defer></script><script src="/compare-consistency.js" defer></script><script src="/comparisons.js" defer></script><script src="/targets.js" defer></script><script src="/task-queue.js" defer></script><script src="/retest.js" defer></script><script src="/assessment.js" defer></script><script src="/navigation.js" defer></script><script src="/app.js" defer></script></body></html>

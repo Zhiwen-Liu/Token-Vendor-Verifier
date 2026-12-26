@@ -46,6 +46,7 @@ window.TVVComparePerf = function ({root, rows, reference, single, assessment, st
   const base=reference && stageOf(reference);
   if (rows.some(r=>r.data.stages.some(s=>s.metrics?.some(m=>m.rank==='P5') || s.tps?.P5!=null))) levels.splice(1,0,'P5');
   if (!levels.includes(state.level)) state.level=mean;
+  if (state.metrics) state.metrics=Array.isArray(state.metrics)?state.metrics.filter(id=>metrics.some(m=>m.id===id)):[];
   if (!state.metrics?.length) state.metrics=metrics.slice(0,4).map(m=>m.id);
   const selected=state.metrics.map(id=>metrics.find(m=>m.id===id));
   const toolbar=el('div','','cmp-toolbar');

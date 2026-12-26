@@ -1,6 +1,6 @@
 // Compare upstream scores or measured results. Performance shares the snapshot dialogs.
 window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedback, showError, withButton,
-                                   catalog, reload, refreshPerf, importTask}) {
+                                   catalog, reload, refreshPerf, importTask, onBaselineNavigate}) {
   const el = id => q('#ev-' + id);
   const labels = {measured:'本地实测基线', perf_measured:'本地性能实测'};
   const tabs = [...q('#web-bl-eval-panel').querySelectorAll('[data-eval-source]')];
@@ -13,11 +13,11 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
   const fmt = v => v == null ? '无' : String(v);
   const upstream = window.TVVUpstream({
     mode:'eval', el, api, esc, catalog, reload, feedback, showError, withButton, popup,
-    select(version) {setVersions(version); el('diff').checked = false; render();}
+    select(version) {setVersions(version); el('diff').checked = false; render(); saveFilters();}
   });
   const versionName = upstream.name;
   const table = window.TVVEvalTable({
-    grid:el('grid'), models:el('models'), stats:el('stats'), hint:el('hint'), onCell:details
+    grid:el('grid'), models:el('models'), stats:el('stats'), hint:el('hint'), onCell:details, onSelect:saveFilters
   });
   let mode = 'official', entries = [], request = 0;
   const doc = () => catalog().versions.find(d => d.version === versions.value) || catalog().versions[0];
@@ -93,7 +93,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     return [...groups.values()].sort((a,b) => a.model.localeCompare(b.model));
   }
 
-  function render() {
+  function render(selection) {
     const official = mode === 'official';
     for (const tab of tabs) {
       tab.setAttribute('aria-pressed', String(tab.dataset.evalSource === mode));
@@ -115,7 +115,7 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
       for (const r of entries) if (!names.has(r.dataset)) names.set(r.dataset, r.dataset);
     }
     const rows = [...names].map(([dataset_id,dataset]) => ({dataset_id,dataset}));
-    table.render({mode, key:official ? d.version : origin.value, columns, rows, changesOnly});
+    table.render({mode, key:official ? d.version : origin.value, columns, rows, changesOnly, selection});
     el('ref').textContent = official ? upstream.reference(d) : '仅收录本地效果任务导入的成绩。';
     upstream.render(official);
   }
@@ -144,12 +144,27 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
   function open() {
     setVersions(versions.value);
     render();
-    refresh().catch(showError);
     upstream.read();
+    return refresh().catch(showError);
   }
-  versions.onchange = () => {el('diff').checked = false; render();};
-  origin.onchange = el('diff').onchange = render;
-  for (const tab of tabs) tab.onclick = () => selectMode(tab.dataset.evalSource);
+  function baselineRoute() {
+    const filters = mode === 'official' ? {version:versions.value, diff:el('diff').checked} : {origin:origin.value};
+    return {sub:mode, filters:{...filters, models:table.selection()}};
+  }
+  function restoreBaseline({sub, filters = {}}) {
+    mode = sub === 'measured' ? 'measured' : 'official';
+    if (mode === 'official') {
+      setVersions(filters.version);
+      el('diff').checked = !!previous() && filters.diff === true;
+    } else {
+      origin.value = [...origin.options].some(o => o.value === filters.origin) ? filters.origin : '';
+    }
+    render(filters.models ?? null);
+  }
+  function saveFilters() { onBaselineNavigate({replace:true}); }
+  versions.onchange = () => {el('diff').checked = false; render(); saveFilters();};
+  origin.onchange = el('diff').onchange = () => {render(); saveFilters();};
+  for (const tab of tabs) tab.onclick = () => {selectMode(tab.dataset.evalSource); onBaselineNavigate();};
   origin.innerHTML = option('', '全部来源') +
     ['official_test','vendor_test','task'].map(k => option(k,source(k))).join('');
 
@@ -246,5 +261,5 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
 
   el('history').onclick = () => history(mode);
   q('#pf-history').onclick = () => history('perf_measured');
-  return {open, imported:() => refresh('measured')};
+  return {open, baselineRoute, restoreBaseline, imported:() => refresh('measured')};
 };

@@ -1,14 +1,16 @@
-window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback, datasets, withButton}) {
+window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback, datasets, withButton, onBaselineNavigate = () => {}}) {
   let catalog, mode = 'interface';
   const labels = {seed:'原有初始值',manual:'手工',task:'待确认来源',official_test:'原厂 API 实测',vendor_test:'供应商实测',official:'上游副本'};
 
   const evalUI = window.TVVEvalBaselines({
+    onBaselineNavigate,
     q, api, esc, datasets, tasks, source, feedback, showError, withButton,
     catalog: () => catalog, reload, refreshPerf: () => perfUI.refresh(),
     importTask: id => importTask({dataset:{importTask:id}})
   });
 
   const perfUI = window.TVVPerfBaselines({
+    onBaselineNavigate,
     q, api, esc, tasks, feedback, withButton, showError, catalog: () => catalog,
     reload, source
   });
@@ -16,11 +18,10 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
     return labels[String(value || '').split(':')[0]] || '手工';
   }
 
+  const active = () => mode === 'eval' ? evalUI : mode === 'perf' ? perfUI : null;
   function show(tab) {
     mode = tab;
-    if (!catalog) return;
-    if (mode === 'eval') evalUI.open();
-    if (mode === 'perf') perfUI.open();
+    if (catalog) return active()?.open();
   }
 
   function importTask(button) {
@@ -53,6 +54,8 @@ window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback,
   }
 
   return {source, show, importTask,
+    baselineRoute: () => active()?.baselineRoute(),
+    restoreBaseline: route => catalog && active()?.restoreBaseline(route),
     async load() {
       await reload();
       show(mode);

@@ -1,5 +1,5 @@
 // Model assessments are independent of the polling task list and comparison session.
-window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError,retest,tasks,comparison}) {
+window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError,retest,tasks,comparison,onHistoryNavigate=()=>{}}) {
   const host = q('#qa-models');
   const modes = {consistency:'接口一致性', eval:'效果测试', perf:'性能测试'};
   const statuses = {consistent:'一致', different:'不一致', inconclusive:'无法验证', not_run:'未执行'};
@@ -49,12 +49,14 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
 
   async function refresh() {
     const token = ++sequence;
+    report = null;
     host.innerHTML = empty('正在读取有效批次…');
     try {
       const result = await api('/assessments');
       if (token !== sequence) return;
       catalog = result;
       list();
+      return token;
     } catch (err) {
       if (token === sequence) host.innerHTML = empty(err.message) + button('data-refresh','重试');
     }
@@ -70,7 +72,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       (c.status === 'different' && (c.severity === key || (key === 'default' && c.is_default)));
     const counts = {};
     for (const key of Object.keys(filters)) counts[key] = data.cases.filter(c => matches(c,key)).length;
-    if (!counts[caseFilter])
+    if (!Object.hasOwn(filters,caseFilter) || !counts[caseFilter])
       caseFilter = ['different','inconclusive','not_run','all'].find(key => counts[key]);
     const options = Object.entries(filters).map(([key,label]) =>
       `<button type="button" data-qa-filter="${key}" aria-pressed="${caseFilter === key}"${counts[key] ? '' : ' disabled'}>
@@ -225,7 +227,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     if (activeMode==='perf') comparison.performance(q('#qa-metrics'),report.sections.perf,perfSettings,performanceName);
   }
 
-  async function assess(id, choices = {}, focus) {
+  async function assess(id, choices = {}, focus, saved) {
     const token=++sequence;
     host.setAttribute('aria-busy','true');
     host.inert=true;
@@ -234,9 +236,10 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
       if (token!==sequence) return;
       if (!focus) {
         adoption.clear();
-        activeMode=null;
-        caseFilter=null;
-        perfSettings={};
+        activeMode=Object.hasOwn(modes,saved?.mode)?saved.mode:null;
+        caseFilter=saved?.caseFilter;
+        const {scene,level,metrics}=saved?.perf || {};
+        perfSettings={scene,level,metrics};
       } else if(report.sections.consistency?.task.id!==result.sections.consistency?.task.id) caseFilter=null;
       report=result;
       if (!report.sections[activeMode]) activeMode=Object.keys(modes).find(k=>report.sections[k]);
@@ -245,7 +248,8 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
         if (section) adoption.set(section.task.id,section.use_retests);
       }
       detail();
-      if (!focus) host.scrollIntoView({block:'start'});
+      if (!focus && !saved) host.scrollIntoView({block:'start'});
+      if (!saved) onHistoryNavigate({replace:!!focus});
     } catch (err) {
       if (token!==sequence) return;
       if (focus && report) detail();
@@ -286,9 +290,12 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
 
   host.addEventListener('change', e => {
     const el = e.target;
-    if (el.id === 'qa-model') {
+    if (e.composedPath().includes(q('#qa-metrics'))) {
+      onHistoryNavigate({replace:true});
+    } else if (el.id === 'qa-model') {
       model = el.value;
       list();
+      onHistoryNavigate({replace:true});
       q('#qa-model').focus({preventScroll:true});
     } else if (el.dataset.qaBatch) {
       const key = el.dataset.qaBatch;
@@ -306,17 +313,26 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   host.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.hasAttribute('data-list')) list();
-    if (b.hasAttribute('data-refresh')) refresh();
+    if (e.composedPath().includes(q('#qa-metrics')) && b.dataset.focus?.startsWith('perf-'))
+      onHistoryNavigate({replace:true});
+    if (b.hasAttribute('data-list')) {
+      list();
+      onHistoryNavigate();
+    }
+    if (b.hasAttribute('data-refresh')) refresh().then(token=>{
+      if (token===sequence) onHistoryNavigate({replace:true});
+    });
     if (b.dataset.assess) assess(b.dataset.assess);
     if (b.dataset.qaMode && b.dataset.qaMode!==activeMode) {
       activeMode=b.dataset.qaMode;
       detail();
+      onHistoryNavigate({replace:true});
       q(`[data-qa-mode="${activeMode}"]`).focus({preventScroll:true});
     }
     if (b.dataset.qaFilter) {
       caseFilter = b.dataset.qaFilter;
       q('#qa-cases').innerHTML = consistency(report.sections.consistency.data);
+      onHistoryNavigate({replace:true});
       q(`[data-qa-filter="${caseFilter}"]`).focus({preventScroll:true});
     }
     if (b.dataset.inspect || b.dataset.qaCase || b.dataset.viewTask) {
@@ -336,11 +352,51 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
     q('#qa-tasks').hidden = models;
     for (const key of ['tasks','models'])
       q(`[data-history-view="${key}"]`).setAttribute('aria-pressed',String(models === (key === 'models')));
-    if (models) refresh();
-    else { report = null; inspect = null; }
+    if (models) return refresh();
+    report = null;
+    inspect = null;
   }
-  q('[data-history-view="models"]').onclick = () => { if (host.hidden) switchView(true); };
-  q('[data-history-view="tasks"]').onclick = () => switchView(false);
+  q('[data-history-view="models"]').onclick = async () => {
+    if (!host.hidden) return;
+    const pending=switchView(true);
+    onHistoryNavigate();
+    if (await pending===sequence) onHistoryNavigate({replace:true});
+  };
+  q('[data-history-view="tasks"]').onclick = () => {
+    if (host.hidden) return;
+    switchView(false);
+    onHistoryNavigate();
+  };
+
+  // Only selections belong in browser history. Read all evidence and scores
+  // from the server again, pinned to the exact batches visible at navigation.
+  function historyRoute() {
+    if (host.hidden) return {sub:'tasks',filters:{}};
+    if (!report) return {sub:'models',filters:{model}};
+    const {scene,level,metrics}=perfSettings;
+    return {sub:'assessment',filters:{model,target:report.target.id,choices:picks(),
+      mode:activeMode,caseFilter,perf:{scene,level,metrics}}};
+  }
+  async function restoreHistory({sub,filters}) {
+    inspect=null;
+    inspectButton=null;
+    refreshOnReturn=false;
+    if (sub!=='models' && sub!=='assessment') return switchView(false);
+    model=filters?.model;
+    const token=await switchView(true);
+    if (token!==sequence || sub!=='assessment' || !filters?.target) return;
+    const target=catalog.targets.find(t=>t.id===filters.target && t.model===model);
+    if (!target) {
+      showError(new Error('原评估对象已不可用，请重新选择。'));
+      return;
+    }
+    const choices={};
+    for (const key of ['consistency','eval','perf','eval_ref','perf_ref','eval_retests','perf_retests']) {
+      const value=filters.choices?.[key];
+      if (typeof value==='string' || typeof value==='boolean') choices[key]=value;
+    }
+    await assess(target.id,choices,null,filters);
+  }
   function exportTask(id, format, control) {
     if (state.stage !== 4 || state.taskId !== id || !['html','xlsx'].includes(format)) return;
     return download(`/api/tasks/${encodeURIComponent(id)}/export?format=${format}`, control);
@@ -353,6 +409,7 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   });
   function stageChanged() {
     if (currentStage === state.stage && state.stage !== 4) return;
+    if (currentStage===3 && state.stage!==3) ++sequence;
     if (state.stage === 4) {
       // A comparison opened from an inspected report can itself open a report.
       // Keep the original assessment and its controls mounted throughout.
@@ -386,5 +443,5 @@ window.TVVAssessment = function ({q,api,state,displayDate,esc,viewTask,showError
   function followRelated(id) {
     if (inspect && report) inspect = id;
   }
-  return {exportMenu,exportTask,stageChanged,trackRetest,followRelated};
+  return {exportMenu,exportTask,stageChanged,trackRetest,followRelated,historyRoute,restoreHistory};
 };

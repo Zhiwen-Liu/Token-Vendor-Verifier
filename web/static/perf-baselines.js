@@ -1,5 +1,5 @@
 // Official admission bands and exact local test stages have different matching rules.
-window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, showError, catalog, reload, source}) {
+window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, showError, catalog, reload, source, onBaselineNavigate}) {
   const el = id => q('#pf-' + id);
   const tabs = [...q('#web-bl-perf-panel').querySelectorAll('[data-pf-source]')];
   const option = (key, text) => '<option value="' + esc(key) + '">' + esc(text) + '</option>';
@@ -16,7 +16,7 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
   let official = true, records = [], generation = 0, modelFilter = null;
   const upstream = window.TVVUpstream({
     mode:'perf', el, api, esc, catalog, reload, feedback, showError, withButton, popup,
-    select(version) {modelFilter = null; el('diff').checked = false; render(version);}
+    select(version) {modelFilter = null; el('diff').checked = false; render(version); saveFilters();}
   });
   const versions = upstream.versions;
   const current = () => versions().find(v => v.version === el('version').value) || versions()[0];
@@ -28,17 +28,18 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
     return input.value;
   }
 
-  function renderOfficial(target) {
+  function renderOfficial(target, filters) {
     const docs = versions();
     const choice = target || el('version').value;
     select('version', docs.map(d => [d.version, upstream.label(d.version)]),
       docs.some(d => d.version === choice) ? choice : upstream.active());
-    const band = select('band', Object.entries(catalog().bands));
+    const band = select('band', Object.entries(catalog().bands), filters.band);
     const doc = current(), older = docs[docs.indexOf(doc)+1];
     el('diff').disabled = !older;
     if (!older) el('diff').checked = false;
     const changesOnly = el('diff').checked;
     const models = unique([...Object.keys(doc.admission), ...Object.keys(changesOnly ? older.admission : {})]);
+    if (modelFilter && !models.some(m => modelFilter.has(m))) modelFilter = null;
     const chosen = models.filter(m => !modelFilter || modelFilter.has(m));
     el('models').textContent = '模型 ' + chosen.length + '/' + models.length;
     const rows = chosen.map(model => ({model, values:doc.admission[model]?.[band], previous:older?.admission[model]?.[band]}));
@@ -47,7 +48,7 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
     el('ref').textContent = upstream.reference(doc);
   }
 
-  function renderLocal() {
+  function renderLocal(filters) {
     el('local').hidden = !records.length;
     if (!records.length) {
       grid.innerHTML = '<p class="pf-empty">还没有本地实测基线。可从已完成的性能测试阶段导入，无需重新压测。</p>';
@@ -56,37 +57,37 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
     }
     const names = new Map();
     for (const row of records) names.set(row.model.toLowerCase(),row.model);
-    const model = select('model', [...names].sort((a,b) => a[0].localeCompare(b[0])));
+    const model = select('model', [...names].sort((a,b) => a[0].localeCompare(b[0])), filters.model);
     const candidates = records.filter(r => r.model.toLowerCase() === model);
     const size = b => parseInt(b) * (b.endsWith('m') ? 1024 : 1);
     const buckets = unique(candidates.map(r=>r.bucket)).sort((a,b) => size(a)-size(b));
-    const bucket = select('bucket', buckets.map(b=>[b,b.toUpperCase()]));
+    const bucket = select('bucket', buckets.map(b=>[b,b.toUpperCase()]), filters.bucket);
     const matching = candidates.filter(r=>r.bucket===bucket);
     const levels = unique(matching.map(r=>r.parallel)).sort((a,b)=>a-b);
-    const parallel = select('parallel',levels.map(p=>[String(p),p || '未知']));
+    const parallel = select('parallel',levels.map(p=>[String(p),p || '未知']), filters.parallel);
     const order = ['official_test','vendor_test','task'];
     const rows = matching.filter(r=>String(r.parallel)===parallel)
       .sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind) || a.object_name.localeCompare(b.object_name,'zh-CN')
          || a.channel.localeCompare(b.channel,'zh-CN',{numeric:true}));
     const factory = rows.filter(r=>r.kind==='official_test' && r.ready);
     const compareId = select('compare', [['',factory.length?'不对比':'暂无同场景原厂实测'],
-      ...factory.map(r=>[r.id,(r.provider_name || r.object_name) + (r.channel?' · 渠道 '+r.channel:'')])]);
+      ...factory.map(r=>[r.id,(r.provider_name || r.object_name) + (r.channel?' · 渠道 '+r.channel:'')])], filters.compare);
     el('compare').disabled = !factory.length;
     table.render({rows,official:false,compareId});
     el('hint').textContent = compareId ? '差值相对所选原厂实测。TPS 升高、TTFT 降低表示改善。' : '点击测试对象可查看来源、批次及缺项。';
     el('ref').textContent = '数据已就绪 ' + rows.filter(r=>r.ready).length + ' / ' + rows.length + ' 条';
   }
 
-  function render(target) {
+  function render(target, filters = {}) {
     for (const tab of tabs) tab.setAttribute('aria-pressed',String((tab.dataset.pfSource==='official')===official));
     el('upstream').hidden = el('check').hidden = !official;
     el('actions').hidden = el('local').hidden = official;
-    if (official) renderOfficial(target);
-    else renderLocal();
+    if (official) renderOfficial(target, filters);
+    else renderLocal(filters);
     upstream.render(official);
   }
 
-  async function refresh(series, scenario) {
+  async function refresh(series, scenario, filters) {
     const id = ++generation;
     const data = await api('/perf-baselines');
     if (id !== generation) return;
@@ -98,21 +99,41 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
       el('bucket').innerHTML = option(selected.bucket,selected.bucket);
       el('parallel').innerHTML = option(selected.parallel,selected.parallel);
     }
-    render();
+    render(undefined, filters);
   }
 
   function open() {
-    if (official) render();
-    else refresh().catch(showError);
     upstream.read();
+    if (official) return render();
+    return refresh().catch(showError);
   }
+  const selectors = ['model','bucket','parallel','compare'];
+  function baselineRoute() {
+    if (official) return {sub:'official', filters:{
+      version:el('version').value, band:el('band').value, diff:el('diff').checked,
+      models:modelFilter && [...modelFilter]
+    }};
+    return {sub:'measured', filters:Object.fromEntries(selectors.map(id => [id, el(id).value]))};
+  }
+  function restoreBaseline({sub, filters = {}}) {
+    const enteringLocal = official && sub === 'measured';
+    official = sub !== 'measured';
+    if (official) {
+      modelFilter = Array.isArray(filters.models) ? new Set(filters.models) : null;
+      el('diff').checked = filters.diff === true;
+    }
+    render(filters.version, filters);
+    if (enteringLocal) return refresh(undefined, undefined, filters).catch(showError);
+  }
+  function saveFilters() { onBaselineNavigate({replace:true}); }
   tabs.forEach(tab => tab.onclick = () => {
     official = tab.dataset.pfSource === 'official';
     render();
+    onBaselineNavigate();
     if (!official) refresh().catch(showError);
   });
-  for (const key of ['band','model','bucket','parallel','compare']) el(key).onchange = () => render();
-  for (const key of ['version','diff']) el(key).onchange = () => { modelFilter = null; render(); };
+  for (const key of ['band',...selectors]) el(key).onchange = () => {render(); saveFilters();};
+  for (const key of ['version','diff']) el(key).onchange = () => {modelFilter = null; render(); saveFilters();};
 
   function error(e) {
     el('error').hidden = false;
@@ -156,6 +177,7 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
         if (!set.size) throw new Error('请至少选择一个模型');
         modelFilter = set;
         render();
+        saveFilters();
       });
     for (const id of ['all','none']) el(id).onclick = () => {
       for (const input of el('picks').querySelectorAll('input')) input.checked = id==='all';
@@ -262,5 +284,5 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
     }).catch(e=>{if(verify.isConnected)error(e);});
   }
 
-  return {open,refresh,importTask};
+  return {open,refresh,importTask,baselineRoute,restoreBaseline};
 };

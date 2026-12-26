@@ -20,7 +20,7 @@
       try{data=text?JSON.parse(text):{};}catch{if(!response.ok)throw new Error('登录失败（HTTP '+response.status+'）');}
       if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'登录失败，请稍后重试');
       form.elements.password.value='';status.textContent='登录成功，正在进入控制台…';
-      window.location.replace('/');
+      window.location.replace('/'+window.location.hash);
     }catch(failure){
       error.textContent=failure instanceof TypeError?'暂时无法连接控制台，请稍后重试':failure.message;
       error.hidden=false;status.textContent='';
