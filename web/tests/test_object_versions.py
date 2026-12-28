@@ -2,6 +2,17 @@
 from web.tests.test_versioned_baselines import console
 
 
+def test_delete_requires_the_displayed_object_version_when_provided(console):
+    client, _, oid = console
+    original, = client.get('/api/objects').json()
+    path = '/api/objects/' + oid
+    new = client.patch(path, json={'name': 'new', 'url': 'https://changed.invalid/v1'}).json()
+    assert client.delete(path, params={'updated': original['updated']}).status_code == 409
+    assert client.get('/api/objects').json() == [new]
+    assert client.delete(path, params={'updated': new['updated']}).status_code == 200
+    assert client.get('/api/objects').json() == []
+
+
 def test_stale_object_cannot_be_probed_or_queued_but_replay_uses_its_snapshot(console):
     client, store, oid = console
     original, = client.get('/api/objects').json()

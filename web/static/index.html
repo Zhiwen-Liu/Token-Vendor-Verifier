@@ -120,8 +120,36 @@
 #tvv-concept .th-ts-rule-box{margin-top:8px;padding:9px 12px;border-radius:7px;background:var(--th-bg);border:1px solid var(--th-line);font-size:12px;color:var(--th-muted);line-height:1.6}
 #tvv-concept .th-evidence-pre{max-height:360px;overflow:auto;padding:10px;border-radius:6px;background:var(--th-bg);border:1px solid var(--th-line);font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:600px){#tvv-concept .th-interface-protocol-head{flex-wrap:wrap;gap:8px;padding:10px 12px}#tvv-concept .th-interface-protocol-toggle{flex-basis:100%;gap:8px}#tvv-concept .th-interface-protocol-actions{margin-left:20px}#tvv-concept .th-interface-protocol-body{padding:8px}}
+html:has(#th-delete-dialog[open]){overflow:hidden}
+#tvv-concept #th-delete-dialog{position:fixed;inset:0;margin:auto;width:min(430px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;overscroll-behavior:contain;padding:24px;border:1px solid var(--th-line);border-radius:14px;box-shadow:0 20px 75px #0b254540,0 4px 14px #223a5e12;background:var(--th-panel);color:var(--th-text);font:inherit;overflow-wrap:anywhere}
+#th-delete-dialog::backdrop{background:rgb(18 34 55 / 40%)}
+#tvv-concept #th-delete-title{display:flex;align-items:center;gap:9px;font-size:18px}
+#th-delete-title::before{content:'!';display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:light-dark(#ffebe8,#522527);color:light-dark(#be312a,#ffafa4);font-size:14px}
+#th-delete-who{margin:18px 0 12px;border-radius:8px;padding:12px 14px;background:var(--th-bg)}
+#th-delete-who strong{font-size:15px}
+#th-delete-detail{display:block;color:var(--th-muted);font-size:13px;white-space:pre-line;margin-top:2px}
+#th-delete-warning{color:var(--th-muted)}
+#tvv-concept #th-delete-error{margin-top:10px;color:light-dark(#bd2826,#ffaaa1)}
+#th-delete-dialog .th-delete-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}
+#tvv-concept #th-delete-dialog button{padding:7px 17px;border:1px solid var(--th-line);border-radius:7px;color:inherit;background:var(--th-panel);cursor:pointer}
+#tvv-concept #th-delete-dialog button:hover{background:var(--th-bg)}
+#tvv-concept #th-delete-dialog #th-delete-submit{color:#fff;background:#c9342c;border-color:#c9342c}
+#tvv-concept #th-delete-dialog #th-delete-submit:hover{background:#ae281f}
+#tvv-concept #th-delete-dialog button:focus-visible{outline:2px solid var(--th-accent);outline-offset:3px}
+#tvv-concept #th-delete-dialog button:disabled{opacity:.65;cursor:wait}
+@media(max-width:600px){#tvv-concept #th-delete-dialog{padding:20px}#th-delete-dialog button{min-height:42px}}
 </style>
 <div id="tvv-concept" aria-label="TVV 测试页面与接口配置保存" aria-busy="true">
+  <dialog id="th-delete-dialog" aria-labelledby="th-delete-title" aria-describedby="th-delete-who th-delete-warning">
+    <h2 id="th-delete-title"></h2>
+    <div id="th-delete-who"><strong id="th-delete-name"></strong><small id="th-delete-detail"></small></div>
+    <p id="th-delete-warning"></p>
+    <p id="th-delete-error" role="alert" hidden></p>
+    <div class="th-delete-actions">
+      <button type="button" id="th-delete-cancel" autofocus>取消</button>
+      <button type="button" id="th-delete-submit">确认删除</button>
+    </div>
+  </dialog>
   <div id="web-feedback" class="th-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></div>
   <button type="button" id="web-back-to-top" class="th-back-top" hidden title="返回顶部" aria-label="返回顶部">↑</button>
   <div class="th-window">
@@ -151,7 +179,6 @@
       <section class="th-panel" aria-labelledby="th-object-list-heading">
         <h3 id="th-object-list-heading">已保存测试对象</h3>
         <div class="th-table-wrap"><table class="th-object-table"><thead><tr><th scope="col">对象名称</th><th scope="col">接口基础地址</th><th scope="col">操作</th></tr></thead><tbody id="th-object-rows"><tr><td colspan="3">暂无测试对象，填写上方信息后保存。</td></tr></tbody></table></div>
-        <div id="th-delete-object-confirm" class="th-notice" role="group" aria-labelledby="th-delete-object-text" hidden><p id="th-delete-object-text"></p><div class="th-save-row"><button type="button" class="th-link-button th-task-delete" id="th-confirm-delete-object">确认删除</button><button type="button" class="th-link-button" id="th-cancel-delete-object">取消</button></div></div>
         <p class="th-note" id="th-object-list-message" aria-live="polite"></p>
       </section>
       </div>

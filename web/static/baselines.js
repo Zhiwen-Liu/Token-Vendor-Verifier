@@ -1,17 +1,17 @@
-window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback, datasets, withButton, onBaselineNavigate = () => {}}) {
+window.TVVBaselines = function ({q, api, esc, state, tasks, showError, feedback, datasets, withButton, confirmDelete, onBaselineNavigate = () => {}}) {
   let catalog, pending, mode = 'interface', selection = 0;
   const labels = {seed:'原有初始值',manual:'手工',task:'待确认来源',official_test:'原厂 API 实测',vendor_test:'供应商实测',official:'上游副本'};
 
   const evalUI = window.TVVEvalBaselines({
     onBaselineNavigate,
-    q, api, esc, datasets, tasks, source, feedback, showError, withButton,
+    q, api, esc, datasets, tasks, source, feedback, showError, withButton, confirmDelete,
     catalog: () => catalog, reload, refreshPerf: () => perfUI.refresh(),
     importTask: id => importTask({dataset:{importTask:id}})
   });
 
   const perfUI = window.TVVPerfBaselines({
     onBaselineNavigate,
-    q, api, esc, tasks, feedback, withButton, showError, catalog: () => catalog,
+    q, api, esc, tasks, feedback, withButton, confirmDelete, showError, catalog: () => catalog,
     reload, source
   });
   function source(value) {

@@ -1,7 +1,7 @@
 /* Interface consistency testing: 4 execution modes (compare archive / offline compare / record archive / live direct) + Archive Manager. */
 window.TVVInterface = function({
   root, api, esc, legacyProtocol, objects, objectsReady, replayTargetB, replay, isActive, isConfigVisible,
-  changed, showError, withButton, renderDropdown, setDropdown, getRetest, onBaselineNavigate = () => {},
+  changed, showError, withButton, confirmDelete, renderDropdown, setDropdown, getRetest, onBaselineNavigate = () => {},
   feedback, displayDate, tasks: getTasks, currentTask: getCurrentTask, exportTask, navigateToStage, onTaskCreated, selectLiveTarget, onTargetBChanged,
 }) {
   const q = s => root.querySelector(s);
@@ -821,7 +821,7 @@ window.TVVInterface = function({
     update();
   }
 
-  async function loadArchives(focusId) {
+  async function loadArchives(focusId, route) {
     const request = ++archiveRequest;
     try {
       const data = await api('/interface/archives');
@@ -837,7 +837,7 @@ window.TVVInterface = function({
       lastCatalogKey = '';
       if (meta) {
         update();
-        renderArchiveManager(focusId);
+        renderArchiveManager(focusId, route);
       }
     } catch (e) {
       if (request !== archiveRequest) return;
@@ -1044,8 +1044,8 @@ window.TVVInterface = function({
     root, api, esc, shortDate, displayDate, protocolOrder, fmtTokens, getTasks, configure:jumpToCaptureArchive,
     refresh:loadArchives, feedback, onBaselineNavigate,
   });
-  function renderArchiveManager(focusId) {
-    manager.render(archives, meta, focusId);
+  function renderArchiveManager(focusId, route) {
+    manager.render(archives, meta, focusId, null, route);
   }
 
   function confirmPlan(plan) {
@@ -1142,13 +1142,27 @@ window.TVVInterface = function({
         if (b.id === 'web-arc-dlg-close') { closeArchiveDialog(); return; }
 
         if (b.dataset.arcVersion) {
-          const action = b.dataset.action;
+          const {arcVersion:arcId, action, version, created} = b.dataset;
+          const arc = findArchive(arcId);
+          if (!arc) return;
+          const path = '/interface/archives/' + encodeURIComponent(arcId) + '/versions/' + encodeURIComponent(version);
+          if (action === 'delete') {
+            if (!await confirmDelete({
+              title:'确认删除历史版本？', name:arc.name,
+              detail:created+' · 版本 #'+version.slice(0,8),
+              warning:'所选历史版本将永久删除。当前存档和其他版本不受影响。',
+              remove:()=>api(path, 'POST', {action})
+            })) return;
+            await loadArchives(arcId);
+            feedback('已删除所选历史版本');
+            return;
+          }
           const name = action === 'clone' ? prompt('请填写新存档名称')?.trim() : undefined;
-          if (action === 'clone' ? !name : !confirm(action === 'restore' ? `将「${findArchive(b.dataset.arcVersion)?.name}」恢复到 ${b.dataset.created} 保存的版本？当前内容会自动备份。` : `永久删除「${findArchive(b.dataset.arcVersion)?.name}」在 ${b.dataset.created} 保存的版本？当前存档不变。`)) return;
+          if (action === 'clone' ? !name : !confirm(`将「${arc.name}」恢复到 ${created} 保存的版本？当前内容会自动备份。`)) return;
           await withButton(b, '处理中…', async () => {
-            const result = await api('/interface/archives/' + encodeURIComponent(b.dataset.arcVersion) + '/versions/' + encodeURIComponent(b.dataset.version), 'POST', {action,name});
-            await loadArchives(action === 'clone' ? result.id : b.dataset.arcVersion);
-            feedback({restore:'已恢复所选版本，原内容已自动备份', clone:'已另存为新存档', delete:'已删除所选历史版本'}[action]);
+            const result = await api(path, 'POST', {action,name});
+            await loadArchives(action === 'clone' ? result.id : arcId);
+            feedback({restore:'已恢复所选版本，原内容已自动备份', clone:'已另存为新存档'}[action]);
           });
           return;
         }
@@ -1197,19 +1211,27 @@ window.TVVInterface = function({
         }
         if (b.dataset.arcDelete) {
           const arc = findArchive(b.dataset.arcDelete); if (!arc) return;
-          if (!confirm('确定删除接口存档「' + arc.name + '」及其全部用例证据？已生成的历史对比报告不受影响。')) return;
-          await withButton(b, '删除中…', async () => {
-            await api('/interface/archives/' + encodeURIComponent(arc.id), 'DELETE');
-            await loadArchives(); feedback('接口存档已删除');
-          }); return;
+          if (!await confirmDelete({
+            title:'确认删除整份接口存档？', name:arc.name,
+            detail:[arc.model, Object.keys(arc.case_statuses).length+' 项用例',arc.version_count+' 个历史版本'].join(' · '),
+            warning:'此存档的全部用例证据和历史版本将永久删除。已生成的历史对比报告会保留。',
+            remove:()=>api('/interface/archives/' + encodeURIComponent(arc.id), 'DELETE')
+          })) return;
+          await loadArchives(); feedback('接口存档已删除'); return;
         }
         if (b.dataset.arcDelCase) {
           const arcId = b.dataset.arcDelCase, cid = b.dataset.caseId;
-          if (!confirm('确定从存档中删除用例 ' + cid + '？删后可随时补采。')) return;
-          await withButton(b, '删除中…', async () => {
-            await api('/interface/archives/' + encodeURIComponent(arcId) + '/cases/' + encodeURIComponent(cid), 'DELETE');
-            await loadArchives(); feedback('已删除该用例存档');
-          }); return;
+          const arc = findArchive(arcId);
+          if (!arc) return;
+          const route = manager.baselineRoute();
+          const label = meta?.catalogs[arc.profile]?.find(c => c.id === cid)?.name;
+          if (!await confirmDelete({
+            title:'确认删除存档中的用例？', name:arc.name,
+            detail:[label,cid].filter(Boolean).join(' · '),
+            warning:'只删除该用例的证据，其他用例会保留。之后可重新采集此项。',
+            remove:()=>api('/interface/archives/' + encodeURIComponent(arcId) + '/cases/' + encodeURIComponent(cid), 'DELETE')
+          })) return;
+          await loadArchives(arcId, route); feedback('已删除该用例存档'); return;
         }
       } catch (err) { showError(err); }
     });

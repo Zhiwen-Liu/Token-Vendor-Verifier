@@ -1,5 +1,5 @@
 // Compare upstream scores or measured results. Performance shares the snapshot dialogs.
-window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedback, showError, withButton,
+window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedback, showError, withButton, confirmDelete,
                                    catalog, reload, refreshPerf, importTask, onBaselineNavigate}) {
   const el = id => q('#ev-' + id);
   const labels = {measured:'本地实测基线', perf_measured:'本地性能实测'};
@@ -194,14 +194,18 @@ window.TVVEvalBaselines = function ({q, api, esc, datasets, tasks, source, feedb
     }
     popup(labels[r.scope], body + '<button type="button" class="ev-remove" id="ev-remove">删除这条成绩</button>');
     if (el('report')) el('report').onclick = () => dialog.close();
-    el('remove').onclick = () => popup('删除单条成绩', item('范围',labels[r.scope]) + item('模型',r.model) +
-      item('数据集',row.dataset) + item('分数',window.TVVScoreLabel(column, id)) + note('删除前自动保存快照，原始任务不会被删除。'),
-      '确认删除', async () => {
-        const params = new URLSearchParams({model:r.model,dataset:id,scope:r.scope,updated:r.updated});
-        await api('/baselines?' + params,'DELETE');
-        await modified();
-        feedback('已删除该项成绩');
-      });
+    el('remove').onclick = async () => {
+      const params = new URLSearchParams({model:r.model,dataset:id,scope:r.scope,updated:r.updated});
+      if (!await confirmDelete({
+        title:'确认删除这条成绩？', name:r.model,
+        detail:[labels[r.scope],row.dataset,window.TVVScoreLabel(column, id)].join(' · '),
+        warning:'删除前会自动保存快照。原始任务会保留。',
+        remove:()=>api('/baselines?' + params,'DELETE')
+      })) return;
+      dialog.close();
+      feedback('已删除该项成绩');
+      await modified().catch(showError);
+    };
   }
 
   el('import').onclick = () => {

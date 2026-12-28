@@ -1,5 +1,5 @@
 // Official admission bands and exact local test stages have different matching rules.
-window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, showError, catalog, reload, source, onBaselineNavigate}) {
+window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, confirmDelete, showError, catalog, reload, source, onBaselineNavigate}) {
   const el = id => q('#pf-' + id);
   const tabs = [...q('#web-bl-perf-panel').querySelectorAll('[data-pf-source]')];
   const option = (key, text) => '<option value="' + esc(key) + '">' + esc(text) + '</option>';
@@ -265,11 +265,16 @@ window.TVVPerfBaselines = function ({q, api, esc, tasks, feedback, withButton, s
       versionsNode.innerHTML='<h4>历史批次</h4>'+versions.map(r=>'<details><summary>'+esc(time(r.updated))+
         ' · #'+esc(r.task_id.slice(0,8))+'</summary>'+summary(r.values)+'</details>').join('');
     }).catch(e=>{if(versionsNode.isConnected)error(e);});
-    el('remove').onclick = ()=>popup('移除此场景',item('实测记录',row.label)+item('场景',row.scenario)+
-      note('只移除这一行。历史任务和其他场景不受影响，移除前自动保存快照。'),'确认移除',async()=>{
-        await api(path,'DELETE');
-        await changed(null,null,'已移除所选实测场景');
-      },()=>details(row));
+    el('remove').onclick = async () => {
+      if (!await confirmDelete({
+        title:'确认移除此实测场景？', action:'移除', name:row.label,
+        detail:row.scenario+' · 来源任务 #'+row.task_id.slice(0,8),
+        warning:'移除前会自动保存快照。历史任务和其他场景不受影响。',
+        remove:()=>api(path,'DELETE')
+      })) return;
+      dialog.close();
+      await changed(null,null,'已移除所选实测场景');
+    };
     const verify = el('verify');
     if (verify) verify.onclick = ()=>withButton(verify,'核对中…',async()=>{
       const check = await api('/perf-baselines/recover','POST',{id:row.id});

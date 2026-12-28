@@ -1246,8 +1246,12 @@ def create_app(data_dir=None, run_jobs=True):
         return put_object(data, object_id)
 
     @app.delete('/api/objects/{object_id}')
-    def delete_object(object_id: str):
+    def delete_object(object_id: str, updated: str | None = None):
         with store.lock, store.db:
+            if updated is not None and not store.db.execute(
+                'SELECT 1 FROM objects WHERE id=? AND updated=?', (object_id, updated)
+            ).fetchone():
+                raise HTTPException(409, '该测试对象已被修改或删除，请取消并刷新列表后重新确认。')
             store.db.execute('DELETE FROM target_models WHERE object_id=?', (object_id,))
             store.db.execute('DELETE FROM target_routes WHERE object_id=?', (object_id,))
             store.db.execute('DELETE FROM objects WHERE id=?', (object_id,))

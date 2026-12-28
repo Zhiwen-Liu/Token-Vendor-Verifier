@@ -28,7 +28,7 @@
   const fields=['th-judge-model','th-judge-url','th-sandbox','th-model','th-standard-model','th-protocol','th-provider-name','th-channel','th-perf-command','th-bucket','th-number','th-parallel','th-buckets','th-ladder','th-cooldown','th-success','th-warmup','th-warmup-max-tokens','th-tokenizer','th-limit','th-repeats','th-batch','th-timeout',...buckets.map(b=>'th-n-'+b)];
   let evalscopePolicy='1.9.0';
   const state={version:7,stage:1,mode:'consistency',historyTab:'consistency',datasets:[],all:false,fields:{},connections:[],connectionsLoaded:false,connectionId:'',taskId:'',replay:null,taskTab:'results'};
-  let editingId='',returnToTest=false,pendingDeleteId='';
+  let editingId='',returnToTest=false;
   const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const logPctRe=/^(?:\s*\[stderr\]\s*)?(?:[^\n|]{1,120}?:\s*(\d{1,3})%\|[^|\n]*\|.+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s*-\s*evalscope\s*-\s*INFO:\s*[A-Za-z_][A-Za-z0-9_]*\[[^\]\n]+\]\s+(\d{1,3})%\|\s*.*\[Elapsed:.*|(?:Downloading LFS objects|Filtering content|Uploading LFS objects|Updating files|Resolving deltas|Receiving objects|Checking out files|Compressing objects|Counting objects|Writing objects|Downloading|Fetching):\s*(\d{1,3})%\s*\([^)\n]+\).*)$/;
   const logIterRe=/^(?:\s*\[stderr\]\s*)?[^\n|]{1,120}?:\s*\d+(?:\.\d+)?[kMGT]?(?:it|B|iB|req|obj|sample|file)s?\s*\[[^\]\n]*(?:s\/it|it\/s|\?it\/s|benchmark\/s|s\/benchmark|B\/s|iB\/s|req\/s|s\/req|sample\/s|s\/sample)[^\]\n]*\]$/;
@@ -68,7 +68,7 @@
   }
   const references=window.TVVBaselines({
     q,api,esc,state,tasks:()=>tasks,showError,feedback:(m)=>feedback(m),
-    datasets, withButton, onBaselineNavigate
+    datasets, withButton, confirmDelete, onBaselineNavigate
   });
   const interfaceUI=window.TVVInterface({
     root,api,esc,
@@ -83,7 +83,7 @@
       update();save();invalidateChecks();environmentButtons();
       if(state.stage===2&&state.mode==='consistency')navigation.record();
     },
-    showError,withButton,renderDropdown,setDropdown,
+    showError,withButton,confirmDelete,renderDropdown,setDropdown,
     feedback:(m,k)=>feedback(m,k),
     displayDate:v=>displayDate(v),
     tasks:()=>tasks,
@@ -373,6 +373,53 @@
     pendingButtons.add(key);buttonBusy(button,true,label);button.disabled=true;
     try{return await action();}finally{pendingButtons.delete(key);buttonBusy(button,false);button.disabled=false;}
   }
+  const deleteDialog=q('#th-delete-dialog');
+  const cancelDelete=q('#th-delete-cancel'), submitDelete=q('#th-delete-submit');
+  cancelDelete.onclick=()=>deleteDialog.close('cancel');
+  deleteDialog.oncancel=event=>{if(submitDelete.disabled)event.preventDefault();};
+  deleteDialog.onclick=event=>{
+    if(event.target!==deleteDialog||submitDelete.disabled)return;
+    const box=deleteDialog.getBoundingClientRect();
+    if(event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom){
+      deleteDialog.close('cancel');
+    }
+  };
+  // Bind the request to the displayed snapshot. Refresh lists only after a
+  // successful mutation, so a refresh failure cannot offer a second delete.
+  async function confirmDelete({title,name,detail,warning,action='删除',remove}){
+    if(deleteDialog.open||submitDelete.onclick)return false;
+    q('#th-delete-title').textContent=title;
+    q('#th-delete-name').textContent=name;
+    q('#th-delete-detail').textContent=detail;
+    q('#th-delete-warning').textContent=warning;
+    const error=q('#th-delete-error');
+    error.hidden=true;
+    submitDelete.textContent='确认'+action;
+    deleteDialog.returnValue='cancel';
+    deleteDialog.showModal();
+    deleteDialog.scrollTop=0;
+    return new Promise(resolve=>{
+      deleteDialog.addEventListener('close',()=>{
+        submitDelete.onclick=null;
+        resolve(deleteDialog.returnValue==='deleted');
+      },{once:true});
+      submitDelete.onclick=async()=>{
+        if(!deleteDialog.open||submitDelete.disabled)return;
+        error.hidden=true;
+        cancelDelete.disabled=true;
+        try{
+          await withButton(submitDelete,action+'中…',remove);
+          deleteDialog.close('deleted');
+        }catch(err){
+          error.textContent=err.message||String(err);
+          error.hidden=false;
+        }finally{
+          cancelDelete.disabled=false;
+          if(deleteDialog.open)cancelDelete.focus();
+        }
+      };
+    });
+  }
   let leavingSession=false;
   function leaveSession(resume=false){leavingSession=true;root.hidden=true;window.location.replace('/login'+(resume?location.hash:''));}
   function showError(error){if(leavingSession)return;const message=String(error?.message||error);q('#web-error').textContent=message;q('#web-error').hidden=false;feedback(message,'error');}
@@ -608,11 +655,30 @@
       editConnection('');await loadObjects();q('#th-connection-message').textContent='测试对象已保存。';save();feedback('测试对象已保存');
     }finally{b.disabled=false;}
   }
-  async function deleteConnection(){
-    if(!pendingDeleteId)return;
-    await api('/objects/'+pendingDeleteId,'DELETE');
+  async function deleteConnection(id){
+    const object=state.connections.find(c=>c.id===id);
+    if(!object)return;
+    const path='/objects/'+encodeURIComponent(id)+'?updated='+encodeURIComponent(object.updated);
+    if(!await confirmDelete({
+      title:'确认删除测试对象？',name:object.name,
+      detail:[object.url,object.anthropic_url].filter(Boolean).join('\n'),
+      warning:'该对象保存的配置、密钥和模型映射会一并删除。已有历史任务会保留。',
+      remove:()=>api(path,'DELETE')
+    }))return;
     notifyObjectChange();
-    if(editingId===pendingDeleteId)editConnection('');pendingDeleteId='';q('#th-delete-object-confirm').hidden=true;await loadObjects();save();feedback('测试对象已删除');
+    if(editingId===id)editConnection('');
+    await loadObjects();save();feedback('已删除测试对象「'+object.name+'」');
+  }
+  async function deleteTask(id){
+    const task=tasks.find(t=>t.id===id);
+    if(!task||taskQueue.active(task))return;
+    if(!await confirmDelete({
+      title:'确认删除历史任务？',name:taskModelLabel(task)+' · #'+id.slice(0,8),
+      detail:taskTargetSummary(task)+'\n'+displayDate(task.created),
+      warning:'该任务及其报告、日志和结果文件将永久删除。',
+      remove:()=>api('/tasks/'+encodeURIComponent(id),'DELETE')
+    }))return;
+    await loadTasks();feedback('任务及报告已删除');
   }
   async function openArchiveTaskPicker(){
     await loadTasks();
@@ -1486,9 +1552,7 @@
       }
       if(b.dataset.editObject){returnToTest=false;editConnection(b.dataset.editObject);q('#th-connection-name').focus();return;}
       if(b.id==='th-cancel-edit'){editConnection('');return;}
-      if(b.dataset.deleteObject){pendingDeleteId=b.dataset.deleteObject;q('#th-delete-object-text').textContent='确定删除该测试对象？已有历史任务会保留。';q('#th-delete-object-confirm').hidden=false;return;}
-      if(b.id==='th-cancel-delete-object'){pendingDeleteId='';q('#th-delete-object-confirm').hidden=true;return;}
-      if(b.id==='th-confirm-delete-object'){await withButton(b,'删除中…',deleteConnection);return;}
+      if(b.dataset.deleteObject){await deleteConnection(b.dataset.deleteObject);return;}
       if(b.id==='web-start'){await startTask();return;}
       if(b.dataset.liveTask){state.taskTab='results';await viewTask(b.dataset.liveTask);return;}
       if(b.id==='web-check-connection'){await withButton(b,'检查中…',checkConnection);return;}
@@ -1538,7 +1602,7 @@
         if(target && target!==displayedTask()?.id)return;
       }
       if(b.dataset.replayTask){await withButton(b,'载入中…',()=>replayTask(b.dataset.replayTask));return;}
-      if(b.dataset.deleteTask){if(confirm('确定删除此任务及其报告？'))await withButton(b,'删除中…',async()=>{await api('/tasks/'+b.dataset.deleteTask,'DELETE');await loadTasks();feedback('任务及报告已删除');});return;}
+      if(b.dataset.deleteTask){await deleteTask(b.dataset.deleteTask);return;}
       if(b.dataset.cancelTask){await withButton(b,'取消中…',()=>cancelQueued(b.dataset.cancelTask));return;}
       if(b.dataset.stopTask){if(confirm('确定终止此任务？'))await withButton(b,'终止中…',async()=>{await api('/tasks/'+b.dataset.stopTask+'/stop','POST');await loadTasks();feedback('已请求终止任务','warning');});return;}
       if(b.dataset.pauseTask){await withButton(b,'暂停中…',async()=>{await api('/tasks/'+b.dataset.pauseTask+'/pause','POST');await loadTasks();feedback('任务已暂停');});return;}
@@ -1615,7 +1679,10 @@
   async function restorePage(route,entry,current){
     returnToTest=false;
     closeDropdowns();
-    for(const dialog of qa('dialog[open]'))dialog.close('cancel');
+    for(const dialog of qa('dialog[open]')){
+      if(dialog===deleteDialog&&submitDelete.disabled)continue;
+      dialog.close('cancel');
+    }
     if([3,4,7].includes(route.stage))q('#web-history-search').value=entry.search||'';
     if(route.stage===7){
       if(comparison.restoreNavigation(entry.comparisonId))return;
