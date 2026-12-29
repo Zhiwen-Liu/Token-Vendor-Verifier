@@ -12,6 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from tvv.perf.scripts.setup_tokenizer import configure_downloads
 from tvv.prepare_linux import runtime_env
+from . import eval_options
 
 ROOT = Path(__file__).resolve().parents[1]
 BUCKETS = ['1k', '9k', '16k', '32k', '64k', '128k', '200k', '512k', '1m']
@@ -46,12 +47,19 @@ def registry():
     for node in tree.body:
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name) and target.id in ('SUPPORTED_DATASETS', 'ALL_EXCLUDED_DATASETS'):
+                if isinstance(target, ast.Name) and target.id in ('SUPPORTED_DATASETS', 'ALL_EXCLUDED_DATASETS',
+                                                                  '_MVBENCH_SUBSETS', '_TVBENCH_SUBSETS', '_VIDEOMME_V2_SUBSETS'):
                     names[target.id] = ast.literal_eval(node.value)
+    _registry_cache['videos'] = {ds: names[f'_{ds.upper()}_SUBSETS'] for ds in eval_options.VIDEOS}
     value = (names['SUPPORTED_DATASETS'], names['ALL_EXCLUDED_DATASETS'])
     _registry_cache['stamp'] = stamp
     _registry_cache['value'] = value
     return value
+
+
+def video_subsets():
+    registry()
+    return _registry_cache['videos']
 
 
 def judge_defaults():
@@ -194,6 +202,8 @@ def normalize_spec(data):
     result['model'] = model
     options = {k: str(v).strip() for k, v in data.get('options', {}).items() if v is not None and str(v).strip()}
     allowed = {'perf-command', 'bucket', 'number', 'parallel', 'provider-name', 'channel', *PERF_ENV, *EVAL_FLAGS, *('n-' + b for b in BUCKETS)}
+    if result['mode'] == 'eval':
+        allowed.update(eval_options.KEYS)
     if options.keys() - allowed:
         raise ValueError('包含未支持的测试参数')
     if 'channel' in options:
@@ -249,7 +259,8 @@ def normalize_spec(data):
             raise ValueError('请选择框架支持的数据集')
         if 'swe_bench_pro' in chosen and 'sandbox' not in options:
             raise ValueError('SWE-Bench Pro 需要 Sandbox 配置')
-        options = {k: v for k, v in options.items() if k in ({'provider-name', 'channel'} | set(EVAL_FLAGS))}
+        options = {k: v for k, v in options.items() if k in {'provider-name', 'channel', *EVAL_FLAGS, *eval_options.KEYS}}
+        eval_options.validate(options, chosen)
     else:
         if result['protocol'] != 'openai':
             raise ValueError('当前 EvalScope 1.9.0 性能压测仅支持 OpenAI 兼容协议，请将接口协议切换为 OpenAI 兼容')

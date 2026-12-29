@@ -443,7 +443,13 @@ def _score_scope(row):
     fields = ['samples', 'metric', 'scope', 'unit', 'judge_key', 'limit', 'repeats']
     if row.get('temperature') is not None:
         fields.extend(('batch', 'temperature', 'max_tokens', 'thinking'))
-    return baselines.digest([row.get(k) for k in fields])
+    values = [row.get(k) for k in fields]
+    if row.get('advanced'):
+        values.append(row['advanced'])
+    elif row.get('thinking') == '不传' and 'thinking' in fields:
+        # Pre-override multimodal snapshots used the label 关闭 for an omitted field.
+        values[fields.index('thinking')] = '关闭'
+    return baselines.digest(values)
 
 
 def retest_source(store, task, tolerances, reference_id=''):

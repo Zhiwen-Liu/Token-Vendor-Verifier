@@ -169,6 +169,54 @@ def test_only_active_eval_fields_are_sent(console, config_page):
     expect(page.locator('#th-judge-url')).to_have_value('bad-url')
 
 
+def test_eval_advanced_draft_reset_and_selected_scopes(console, config_page):
+    _, _, oid = console
+    page, requests = config_page
+    page.click('[data-mode="eval"]')
+    dropdown(page, 'test-object', oid)
+    page.fill('#th-model', 'alias')
+    page.fill('#th-standard-model', 'glm-5.3-flashx')
+    page.check('[data-dataset="mvbench"]')
+    page.check('[data-dataset="hle"]')
+    summary = page.locator('#eval-advanced summary')
+    expect(page.locator('#eval-generation')).to_be_hidden()
+    summary.click()
+    expect(page.locator('#ea-tvbench-subset')).to_be_hidden()
+    page.select_option('#ea-include-multi-modal', 'true')
+    page.select_option('#ea-mvbench-subset', 'custom')
+    page.check('#eval-scopes input[value=object_shuffle]:visible')
+    page.select_option('#ea-temperature', 'manual')
+    page.fill('#ea-temperature-value', '0')
+    page.select_option('#ea-thinking', 'omit')
+    page.select_option('#ea-reasoning-effort', 'max')
+    page.fill('#th-limit', '3')
+    expect(summary).to_contain_text('已覆盖 6 项')
+    page.uncheck('[data-dataset="hle"]')
+    expect(summary).to_contain_text('已覆盖 5 项')
+    summary.click()
+    page.reload()
+    expect(summary).to_contain_text('已覆盖 5 项')
+    with page.expect_request('**/api/environment/readiness') as req:
+        page.click('#web-start')
+        expect(page.locator('#web-error')).to_contain_text('已拦截任务')
+    assert req.value.post_data_json['options'] == {'limit': '3', 'mvbench-subset': 'object_shuffle'}
+    opts = requests[-1][1]['options']
+    assert opts['temperature'] == '0' and opts['thinking'] == 'omit' and opts['reasoning-effort'] == 'max'
+    assert opts['mvbench-subset'] == 'object_shuffle' and 'include-multi-modal' not in opts
+    summary.click()
+    page.set_viewport_size({'width': 390, 'height': 790})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.click('#eval-advanced-reset')
+    expect(summary).to_contain_text('使用框架默认参数')
+    page.check('[data-dataset="hle"]')
+    expect(page.locator('#ea-include-multi-modal')).to_have_value('')
+    page.uncheck('[data-dataset="hle"]')
+    page.select_option('#ea-mvbench-subset', 'custom')
+    page.click('#web-start')
+    expect(page.locator('#web-error')).to_contain_text('至少选择一个子集')
+    assert len(requests) == 1
+
+
 def test_object_edit_in_another_tab_notifies_the_open_form(console, config_page):
     client, _, oid = console
     page, requests = config_page

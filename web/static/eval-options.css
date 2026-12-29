@@ -1,0 +1,25 @@
+#tvv-concept #eval-advanced summary{color:var(--th-text);font-weight:600;cursor:pointer}
+#eval-advanced-count{color:var(--th-muted);font-weight:400;margin-left:4px}
+#eval-advanced .ea-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px}
+#eval-advanced h4{font-size:14px;line-height:1.6;margin:20px 0 8px}
+#eval-advanced .ea-heading h4{margin:0}
+#eval-advanced .ea-scope-controls,#tvv-concept #eval-generation{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 16px}
+#eval-advanced .ea-scope-controls{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+@media(min-width:941px){
+  #tvv-concept #eval-advanced>.th-fields{grid-template-columns:repeat(4,minmax(0,1fr))}
+  #tvv-concept #eval-advanced>#eval-generation{grid-template-columns:repeat(12,minmax(0,1fr))}
+  #eval-generation>.th-field{grid-column:span 4}
+  #eval-generation>.th-field:nth-child(n+7){grid-column:span 3}
+}
+#eval-advanced .ea-scope{border-top:1px solid var(--th-line);padding:14px 0}
+#eval-advanced .ea-scope:last-child{padding-bottom:0}
+#eval-advanced .ea-manual{display:flex;gap:8px}
+#eval-advanced .ea-manual select{flex:1 1 138px;min-width:0}
+#eval-advanced .ea-manual input{flex:1 1 96px;min-width:0}
+#eval-advanced input[type=date]{min-height:39px;min-width:0;width:100%;background:var(--th-panel);color:var(--th-text);border-radius:7px;border:1px solid var(--th-line);padding:8px 10px}
+#eval-advanced .ea-subsets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,178px),1fr));gap:6px;margin-top:10px}
+#eval-advanced .ea-subsets label{display:flex;align-items:center;gap:8px;font-size:13px;padding:6px 8px;cursor:pointer;background:var(--th-bg);border-radius:6px}
+#eval-advanced .ea-subsets input{margin:0;flex:none;accent-color:var(--th-accent)}
+#eval-advanced .ea-subsets label:has(:checked){color:var(--th-accent);background:var(--th-tint)}
+@media(max-width:940px){#tvv-concept #eval-generation{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){#tvv-concept #eval-generation{grid-template-columns:minmax(0,1fr)}}

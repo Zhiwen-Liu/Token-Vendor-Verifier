@@ -4,9 +4,24 @@ import json
 import math
 import re
 
-from . import baselines, compare_origin, engine
+from . import baselines, compare_origin, engine, eval_options
 from .baseline_restore import source_scope
 from .task_report import _DATASET_LABELS
+
+
+def _generation(ds, effective):
+    values = {}
+    for k, label in eval_options.LABELS.items():
+        key = k.replace('-', '_')
+        if key not in effective or key in ('temperature', 'max_tokens', 'thinking'):
+            continue
+        value = effective[key]
+        if key == 'stream':
+            value = '开启' if value else '关闭'
+        values[label] = '不传' if value == 'omit' else str(value)
+    if 'dataset_args' in effective and (scope := eval_options.scope(ds, effective)):
+        values['配置范围'] = scope
+    return values
 
 
 def _text(value):
@@ -116,12 +131,16 @@ def _task_scores(store, task):
             samples=samples, skipped=_count(record.get('skipped_count')),
             limit=_count(opts.get('limit')), repeats=_count(opts.get('repeats', effective.get('repeats', config.get('default_repeats')))),
             batch=_count(opts.get('batch', effective.get('batch', config.get('default_eval_batch_size')))),
-            temperature=effective.get('temperature'), max_tokens=effective.get('max_tokens'), thinking=effective.get('thinking'),
+            temperature='不传' if effective.get('temperature') == 'omit' else effective.get('temperature'),
+            max_tokens='不传' if effective.get('max_tokens') == 'omit' else effective.get('max_tokens'),
+            thinking='不传' if effective.get('thinking') in ('omit', '关闭') else effective.get('thinking'),
             default_repeats=_count(config.get('default_repeats')),
             metric=metric, subsets=[name for name, _ in subsets], scope=baselines.digest(subsets),
             judge=judge, judge_key=baselines.digest([judge, address]) if judge else '',
             judge_service=('服务 ' + baselines.digest(address)[:8] if address else '未留存') if judge else '',
         )
+        if extra := _generation(ds, effective):
+            score['advanced'] = extra
         if ds not in present:
             score.update(score=None, problem='未留存评测结果')
         elif record.get('success') is not True:
@@ -138,6 +157,10 @@ def _task_scores(store, task):
         if values:
             params[label] = (next(iter(values.values())) if len(set(values.values())) == 1
                              else '、'.join(f'{name} {v}' for name, v in values.items()))
+    for label in dict.fromkeys(k for r in scores.values() for k in r.get('advanced', {})):
+        values = {r['name']: r['advanced'][label] for r in scores.values() if label in r.get('advanced', {})}
+        params[label] = (next(iter(values.values())) if label != '配置范围' and len(set(values.values())) == 1
+                         else '、'.join(f'{name} {v}' for name, v in values.items()))
     return dict(scores=list(scores.values()), config=params, rules=_text(provenance.get('rules')),
                 evalscope=_text(provenance.get('evalscope')))
 

@@ -4,7 +4,7 @@ import json
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import assessment, assessment_api, baselines, engine, retest_interface, retest_perf
+from . import assessment, assessment_api, baselines, engine, eval_options, retest_interface, retest_perf
 
 
 class Selection(BaseModel):
@@ -131,7 +131,7 @@ def prepare(store, task, selection):
             extra['retest_scenes'] = [r['scene'] for r in rows]
             spec = retest_perf.restrict(spec, extra['retest_scenes'])
         else:
-            spec = dict(spec, datasets=ids, all=False)
+            spec = dict(spec, datasets=ids, all=False, options=eval_options.restrict(spec['options'], ids))
         normalized = engine.normalize_spec(spec)
         if normalized['options'] != spec['options'] or (mode == 'eval' and normalized['datasets'] != ids):
             raise ValueError('原任务参数不再兼容，请新建测试')

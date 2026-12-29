@@ -138,6 +138,8 @@ window.TVVCompareEval = function ({root, rows, reference, state, refresh, nameCe
     ['重复次数',v=>v.repeats],['裁判模型',v=>v.judge||'—'],['裁判服务',v=>v.judge?v.judge_service:'—'],
     ['评测子集',v=>v.subsets?.join('、')],['计分指标',v=>v.metric]
   ];
+  const extra=new Set(rows.flatMap(row=>row.data.scores.flatMap(v=>Object.keys(v.advanced||{}))));
+  for(const label of extra)fields.push([label,v=>v.advanced?.[label]??(v.advanced&&label!=='配置范围'?'不传':null)]);
   for(const config of configs) for(const [label] of fields) delete config[label];
   for (const id of chosen) {
     const records=rows.map(row=>scores.get(row.id).get(id));

@@ -153,6 +153,7 @@
   };
   for(const [id,rule] of Object.entries(defaultRules)){const small=document.createElement('small');small.className='th-default';small.textContent=rule;q('#'+id).parentElement.appendChild(small);}
   function selected(){return datasets.filter(d=>state.all?!excluded.includes(d.id):state.datasets.includes(d.id));}
+  const evalAdvanced=window.TVVEvalOptions({q,selected});
   function baseAddress(value){
     const url=new URL(value);
     url.pathname=url.pathname.replace(/\/+$/,'').replace(/\/(chat\/completions|messages|responses)$/i,'')||'/';
@@ -243,6 +244,7 @@
     if(perf)syncTokenizer();
     q('#th-single-fields').hidden=all;q('#th-matrix-fields').hidden=!all;
     const chosen=selected();
+    if(!perf)evalAdvanced.update();
     q('#th-judge-fields').hidden=!chosen.some(d=>d.judge);
     q('#th-sandbox-field').hidden=!chosen.some(d=>d.sandbox);
     const deps=[];
@@ -256,8 +258,10 @@
     if(mmVideo.length)notes.push('⚠️ '+mmVideo.map(d=>d.name).join('、')+' 为视频多模态数据集，需要模型支持视频输入，纯文本模型不适用。');
     if(mmImage.length)notes.push('⚠️ '+mmImage.map(d=>d.name).join('、')+' 为图像多模态数据集，需要模型支持图像输入，纯文本模型不适用。');
     if(chosen.some(d=>d.id==='aime26'))notes.push('AIME2026 在框架中标记为已废弃，数学类改用 ArXiv-Math。');
-    if(chosen.some(d=>d.id==='mvbench'))notes.push('MVBench 默认子集为 action_antonym。');
-    if(chosen.some(d=>d.id==='tvbench'))notes.push('TVBench 默认子集为 action_count。');
+    const limits=evalAdvanced.read();
+    if(limits['include-multi-modal']==='true')notes.push('HLE 已包含图文题，需要模型支持图像输入。');
+    if(chosen.some(d=>d.id==='mvbench')&&!limits['mvbench-subset'])notes.push('MVBench 默认仅测 action_antonym（1/20），可在高级配置更改。');
+    if(chosen.some(d=>d.id==='tvbench')&&!limits['tvbench-subset'])notes.push('TVBench 默认仅测 action_count（1/10），可在高级配置更改。');
     q('#th-dependencies').hidden=!notes.length;q('#th-dependencies').textContent=notes.join(' ');
     if(perf){
       const bucket=q('#th-bucket').value;
@@ -435,7 +439,7 @@
   }
   function save(tabOnly=false){
     for(const id of fields)state.fields[id]=q('#'+id).value;
-    const draft={mode:state.mode,datasets:state.datasets,all:state.all,fields:state.fields,connectionId:state.connectionId,interface:interfaceUI.snapshot()};
+    const draft={mode:state.mode,datasets:state.datasets,all:state.all,fields:state.fields,connectionId:state.connectionId,interface:interfaceUI.snapshot(),evalAdvanced:evalAdvanced.read({draft:true})};
     try{
       // Replays belong to this tab. Only persist the source ID, never its snapshot or keys.
       if(state.replay){
@@ -832,6 +836,7 @@
       if(val)options[id.slice(3)]=val;
     }
     if(state.mode==='perf'&&target.standard_model)options['admission-model']=target.standard_model;
+    if(state.mode==='eval')Object.assign(options,evalAdvanced.read());
     const body={...target,independent:true,protocol:q('#th-protocol').value||'openai',datasets:state.mode==='eval'?state.datasets:[],all:state.mode==='eval'?state.all:false,options};
     if(state.mode==='eval'&&needsJudge&&q('#web-judge-key').value)body.judge_api_key=q('#web-judge-key').value;
     return body;
@@ -849,6 +854,7 @@
     }
     const b=q('#web-start');starting=true;b.disabled=true;q('#web-error').hidden=true;
     try{
+      if(state.mode==='eval')evalAdvanced.validate();
       const body=taskBody(),replayId=state.replay?.id;
       if(state.mode==='consistency'&&interfaceUI.operation()==='offline_compare'){
         buttonBusy(b,true,'正在离线对比…');
@@ -911,7 +917,7 @@
   }
   function environmentBody(){
     const body=taskBody();
-    const keep=new Set(['bucket','buckets','perf-command','tokenizer','limit','sandbox']);
+    const keep=new Set(['bucket','buckets','perf-command','tokenizer','limit','sandbox',...evalAdvanced.dataKeys(selected().map(d=>d.id))]);
     const options=Object.fromEntries(Object.entries(body.options||{}).filter(([k])=>keep.has(k)));
     return {mode:body.mode,model:body.standard_model||body.model,datasets:body.datasets,all:body.all,options};
   }
@@ -1063,6 +1069,7 @@
     return environmentJob;
   }
   async function runEnvironment(prepare,scope='environment',fromFlow=false,version=null,bodyOverride=null){
+    if(!bodyOverride&&scope==='data'&&state.mode==='eval')evalAdvanced.validate();
     if(!fromFlow)environmentFlowScopes=new Set();
     const myGen=++envFollowGen;
     const reqBody=bodyOverride||environmentBody();
@@ -1093,7 +1100,7 @@
   async function ensureEvalReadyForTask(task,datasetsOverride=null){
     const spec=task.spec||{};
     if(spec.mode!=='eval')return;
-    const keep=new Set(['limit','sandbox']);
+    const keep=new Set(['limit','sandbox',...evalAdvanced.dataKeys(datasetsOverride||spec.datasets||[])]);
     const options=Object.fromEntries(Object.entries(spec.options||{}).filter(([k])=>keep.has(k)));
     const checkBody={mode:'eval',model:spec.model||'',datasets:datasetsOverride||spec.datasets||[],all:false,options};
     return ensureReady(checkBody);
@@ -1171,6 +1178,7 @@
   async function replayTask(id){
     const task=await api('/tasks/'+id);state.replay=task;state.mode=task.spec.mode;state.datasets=task.spec.datasets;state.all=task.spec.all;state.connectionId=task.spec.object_id;
     for(const field of fields)q('#'+field).value=field==='th-model'?task.spec.model:field==='th-protocol'?(task.spec.protocol||''):task.spec.options[field.slice(3)]||'';
+    if(task.spec.mode==='eval')evalAdvanced.restore(task.spec.options);
     q('#th-standard-model').value=task.spec.standard_model||task.spec.options['admission-model']||task.spec.options['archive-standard-model']||(task.spec.options.operation==='compare'&&task.spec.options['sync-archive-standard-model'])||'';
     if(task.spec.mode==='consistency')interfaceUI.replay(task);
     targetUI.a.restore();
@@ -1415,6 +1423,7 @@
     const labels={'perf-command':'执行方式',bucket:'输入长度',number:'请求数',parallel:'并发数',buckets:'输入长度列表',ladder:'并发梯度',cooldown:'档间冷却（秒）',success:'成功率早停阈值（%）',warmup:'预热请求数','warmup-max-tokens':'预热 max_tokens','admission-model':'准入判定模型','admission-ratio':'分桶准入比例',tokenizer:'Tokenizer',limit:'每数据集题数上限',repeats:'重复次数',batch:'同时评测题数','provider-name':'供应商名称',channel:'指定渠道',timeout:'单请求超时（秒）','judge-model':'裁判模型','judge-url':'裁判基础地址',sandbox:'Sandbox 配置',operation:'接口测试操作',profile:'厂商测试套件',reference:'参考基准','output-tokens':'输出 Token 上限','archive-id':'写入目标存档 ID','archive-name':'新建存档名称','archive-tag':'存档标签','archive-notes':'存档备注','skip-existing':'跳过已有有效存档','sync-archive-id':'同步写入存档 ID','sync-archive-name':'同步新建存档名称','sync-archive-tag':'同步存档标签'};
     if(t.retest_scenes)view.复测场景=t.retest_scenes.map(s=>s.bucket.toUpperCase()+' × 并发 '+s.parallel+' · '+s.number+' 请求').join('、');
     for(const [key,value] of Object.entries(t.spec.options)){
+      if(t.spec.mode==='eval'&&t.measurement?.config&&evalAdvanced.known(key))continue;
       if(t.retest_scenes&&(['buckets','ladder','bucket','number','parallel'].includes(key)||key.startsWith('n-')))continue;
       if(key==='channel'&&!value || key==='admission-model'&&value===t.spec.standard_model)continue;
       if(t.independent&&['warmup','tokenizer','warmup-max-tokens','success','cooldown','limit','timeout','repeats','batch','judge-model'].includes(key))continue;
@@ -1652,7 +1661,11 @@
     if(el.dataset.dataset){state.datasets=el.checked?[...new Set([...state.datasets,el.dataset.dataset])]:state.datasets.filter(id=>id!==el.dataset.dataset);updateDatasetSelection();}
     update();save();invalidateChecks();
   });
-  root.addEventListener('input',e=>{if(e.target.id==='web-history-search'){renderHistory();navigation.record({replace:true});return;}if(fields.includes(e.target.id)||e.target.id==='web-judge-key'){update();invalidateChecks();}});
+  root.addEventListener('input',e=>{
+    if(e.target.id==='web-history-search'){renderHistory();navigation.record({replace:true});return;}
+    if(fields.includes(e.target.id)||e.target.id==='web-judge-key'){update();invalidateChecks();}
+    else if(e.target.closest('#eval-advanced'))evalAdvanced.update();
+  });
   function onBaselineNavigate(options){
     if(state.stage===6)navigation.record(options);
   }
@@ -1794,6 +1807,7 @@
           datasets.push({id,name:fb.name||cfg.label||id,repeats:cfg.default_repeats??fb.repeats??1,batch:cfg.default_eval_batch_size??fb.batch??10,judge:fb.judge||['hle','simple_qa'].includes(id),docker:Boolean(cfg.requires_docker||fb.docker),sandbox:Boolean(cfg.requires_sandbox||fb.sandbox),swebench:Boolean(cfg.requires_swebench||fb.swebench),enclave:Boolean(cfg.requires_ms_enclave||fb.enclave),multimodal:cfg.multimodal||fb.multimodal,min_evalscope:fb.min_evalscope});
         }
         if(Array.isArray(meta.all_excluded)){excluded.length=0;excluded.push(...meta.all_excluded);}
+        evalAdvanced.mount(meta.eval_options,datasets,saved?.evalAdvanced);
         renderDatasets();update();
       }
       if(!meta.engine.ready){q('#web-status').textContent='页面已就绪。可在下方分别检查、准备运行环境和数据。';q('#web-status').hidden=false;}

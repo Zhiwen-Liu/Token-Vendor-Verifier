@@ -3,7 +3,7 @@ import json
 import shutil
 from pathlib import Path
 
-from . import engine, environment, retest_perf
+from . import engine, environment, eval_options, retest_perf
 
 
 def validate_tokenizer(spec):
@@ -21,13 +21,14 @@ def freeze(spec, provenance):
         for ds in spec['datasets']:
             cfg = provenance['datasets'][ds]
             multimedia = cfg.get('multimodal')
-            rows[ds] = dict(
+            row = dict(
                 repeats=int(opts.get('repeats', cfg.get('default_repeats', 1))),
                 batch=int(opts.get('batch', cfg.get('default_eval_batch_size', 10))),
                 temperature=cfg.get('default_temperature', 1.0),
                 max_tokens=8192 if multimedia else (98304 if 'kimi' in model else 131072),
-                thinking='关闭' if multimedia else ('adaptive' if 'minimax' in model else 'enabled'),
+                thinking='omit' if multimedia else ('adaptive' if 'minimax' in model else 'enabled'),
             )
+            rows[ds] = eval_options.freeze(ds, opts, row, multimedia)
         return dict(datasets=rows, judge=engine.judge_config(opts) if engine.requires_judge(spec) else {})
 
     explicit = opts.get('tokenizer')

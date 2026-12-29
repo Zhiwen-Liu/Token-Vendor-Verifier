@@ -13,6 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from web.diagnostics import failure_details
+from web import eval_options, measurement_eval
 from tvv.perf.scripts.setup_tokenizer import configure_downloads, resolve_tokenizer
 
 
@@ -133,6 +134,7 @@ def load_data(name, options, prepare=False):
     args = native.parse_args()
     # Explicit preparation may repair an incomplete snapshot; checks remain offline.
     command, _ = native.build_eval_command(args, name, use_cached_tau2=not prepare)
+    measurement_eval.apply_dataset_args(command, name, eval_options.dataset_args(name, options))
     from evalscope.arguments import add_argument
     from evalscope.config import TaskConfig
     from evalscope.api.registry import get_benchmark
@@ -147,7 +149,7 @@ def load_data(name, options, prepare=False):
         adapter.pull_remote_images_if_available = False
     # 判断是否为多模态数据集（需要遍历样本验证媒体文件）
     ds_config = native.SUPPORTED_DATASETS.get(name, {})
-    is_multimodal = bool(ds_config.get('multimodal'))
+    is_multimodal = bool(ds_config.get('multimodal')) or (name == 'hle' and options.get('include-multi-modal') == 'true')
 
     if not is_multimodal:
         config.limit = 3

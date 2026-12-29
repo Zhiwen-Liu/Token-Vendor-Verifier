@@ -34,7 +34,7 @@ from .environment import Environment
 from .progress import format_log, task_progress, perf_stages, perf_outcome
 from . import archive_versions, baseline_restore, baselines, perf_measurements, __version__
 from .upstream import OfficialUpdates
-from . import job_process, retest, targets
+from . import eval_options, job_process, retest, targets
 from .scheduler import Scheduler
 
 
@@ -988,7 +988,11 @@ def create_app(data_dir=None, run_jobs=True):
     @app.get('/api/meta')
     def meta():
         datasets, excluded = engine.registry()
-        return {'version': __version__, 'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(), 'framework_commit': baselines.git_revision(), 'default_protocol': 'openai', 'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
+        return {'version': __version__, 'datasets': datasets, 'all_excluded': excluded, 'engine': engine.readiness(),
+                'eval_options': {'subsets': eval_options.choices(), 'keys': eval_options.DATASET_KEYS,
+                                 'labels': eval_options.LABELS, 'choices': eval_options.CHOICES},
+                'framework_commit': baselines.git_revision(), 'default_protocol': 'openai',
+                'judge_defaults': engine.judge_defaults(), 'perf_metrics': PERF_METRICS, 'evalscope_policy': environment.version_policy()}
 
     @app.get('/api/interface/catalog')
     def interface_catalog():
@@ -1568,6 +1572,8 @@ def create_app(data_dir=None, run_jobs=True):
         if frozen_retest is not None:
             retest.snapshot(store.directory / 'tasks' / task_id, frozen_retest)
         if baseline is not None:
+            if spec['mode'] == 'eval' and eval_options.KEYS.intersection(spec['options']) and 'execution' not in payload:
+                payload['execution'] = measurements.freeze(spec, provenance)
             baselines.save_snapshot(store.directory / 'tasks' / task_id, payload, baseline)
         if reference is not None and reference.get('identity'):
             payload['reference_identity'] = reference['identity']
@@ -1702,7 +1708,7 @@ def create_app(data_dir=None, run_jobs=True):
         data = TaskInput(object_id=source['spec']['object_id'], model=source['spec']['model'],
                          mode=source['spec']['mode'], protocol=source['spec']['protocol'],
                          datasets=failed_datasets, all=False,
-                         options=source['spec']['options'])
+                         options=eval_options.restrict(source['spec']['options'], failed_datasets))
         return enqueue(data, task_id, retry_of=task_id)
 
     @app.get('/api/tasks')

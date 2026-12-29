@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 
-from . import engine
+from . import engine, eval_options
 from .diagnostics import failure_details
 from .progress import format_log
 from tvv.prepare_linux import inspect_component
@@ -141,7 +141,7 @@ def runtime_spec(spec):
     return {'mode': spec['mode'], 'model': (spec.get('standard_model') or spec.get('model', '')) if spec['mode'] == 'perf' else '',
             'datasets': spec.get('datasets', []) if spec['mode'] == 'eval' else [],
             'options': {k: v for k, v in spec.get('options', {}).items()
-                        if k in ('bucket', 'buckets', 'perf-command', 'tokenizer', 'limit')}}
+                        if k in ('bucket', 'buckets', 'perf-command', 'tokenizer', 'limit') or k in eval_options.DATASET_KEYS}}
 
 
 def fingerprint(spec):

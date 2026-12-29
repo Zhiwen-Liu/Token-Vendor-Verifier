@@ -219,6 +219,7 @@ def _score_rows(data, assessed, batch):
                '重复次数': score.get('repeats'),
                '评测并发': score.get('batch'), '温度': score.get('temperature'),
                '输出上限': score.get('max_tokens'), '思考模式': score.get('thinking'),
+               **score.get('advanced', {}),
                '异常': score.get('problem')}
         if assessed:
             ratio = score['unit'] == '%'
